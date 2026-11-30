@@ -25,6 +25,7 @@ sensing.init_sensors() as a parameter, so no module needs to reach back into
 one that imports it. Any of the three can be imported first in a test.
 """
 import logging
+import os
 import sys
 import types
 from pathlib import Path
@@ -279,13 +280,19 @@ class FakeMoteusController:
         self.stop_count = 0
 
     async def set_stop(self, **kwargs) -> None:
-        # Sent once when the command loop starts, to clear a latched watchdog timeout. Not recorded in `commands`
+        # Sent when the command loop starts, and whenever a reply shows position timeout mode, to clear a latched
+        # watchdog timeout. Not recorded in `commands`. Like the real moteus, a stop leaves it stopped (mode 0)
         self.stop_count += 1
+        self.mode = 0
 
     async def set_position(self, **kwargs) -> FakeMoteusResult:
         if self.raise_on_set_position is not None:
             raise self.raise_on_set_position
         self.commands.append(kwargs)
+        # Like the real moteus, a position command takes it from stopped into position mode (10). Any other mode a
+        # test sets (fault, position timeout) is kept until a stop
+        if self.mode == 0:
+            self.mode = 10
         return FakeMoteusResult({
             _MOTEUS_REGISTERS.MODE: self.mode,
             _MOTEUS_REGISTERS.FAULT: self.fault,
@@ -301,6 +308,12 @@ class FakePygameSurface:
 
     def __init__(self, size=(800, 600)):
         self._size = size
+        self.fill_color: Optional[tuple] = None  # last color passed to fill(), None if never filled
+        self.fill_rects: list = []  # rect passed to each fill(), None for the whole surface
+
+    def fill(self, color, rect=None):
+        self.fill_color = tuple(color)
+        self.fill_rects.append(rect)
 
     def get_size(self):
         return self._size
@@ -398,6 +411,12 @@ class PygameHarness:
         self.mixer_settings: Optional[tuple[int, int, int]] = None  # mixer.get_init(): (frequency, format, channels), None until mixer.init()
         self.rendered: list = []  # strings rendered with pygame.font (the CPR timer)
         self.display_updates: int = 0  # partial display.update() calls (the CPR timer)
+        self.mouse_visible: bool = True  # pygame.mouse.set_visible(), shown until hidden like the real cursor
+        self.mouse_cursor: Optional[tuple] = None  # args of the last pygame.mouse.set_cursor(), None if never set
+        self.mouse_error: Optional[Exception] = None  # makes pygame.mouse calls fail
+        # SDL_VIDEODRIVER at each pygame.display.init(); `display_init_error` makes it fail like a missing driver
+        self.display_init_drivers: list = []
+        self.display_init_error: Optional[Exception] = None
 
         self.init_error: Optional[Exception] = None
         self.display_error: Optional[Exception] = None
@@ -544,14 +563,31 @@ def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
     def display_flip():
         pass
 
+    def display_init():
+        pg.display_init_drivers.append(os.environ.get("SDL_VIDEODRIVER"))
+        if pg.display_init_error is not None:
+            raise pg.display_init_error
+
     def display_update(rects=None):
         pg.display_updates += 1
 
     display_ns = types.SimpleNamespace(
         Info=display_info, set_mode=display_set_mode, set_caption=display_set_caption, flip=display_flip,
-        update=display_update,
+        update=display_update, get_driver=lambda: "fake", init=display_init,
     )
     font_ns = types.SimpleNamespace(Font=lambda name, size: FakePygameFont(pg))
+
+    def mouse_set_visible(visible):
+        if pg.mouse_error is not None:
+            raise pg.mouse_error
+        pg.mouse_visible = bool(visible)
+
+    def mouse_set_cursor(*args):
+        if pg.mouse_error is not None:
+            raise pg.mouse_error
+        pg.mouse_cursor = args
+
+    mouse_ns = types.SimpleNamespace(set_visible=mouse_set_visible, set_cursor=mouse_set_cursor)
 
     def image_load(path):
         if pg.image_load_error is not None:
@@ -577,6 +613,7 @@ def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
         mixer=mixer_ns,
         display=display_ns,
         font=font_ns,
+        mouse=mouse_ns,
         image=image_ns,
         transform=transform_ns,
         event=event_ns,

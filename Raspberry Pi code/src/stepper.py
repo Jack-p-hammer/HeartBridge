@@ -17,13 +17,13 @@ import logging
 # Internal imports
 from Enums.error_codes import ErrorCode
 
-# TODO: Set actual GPIO pin numbers to match the hardware hat
+# These are real pins
 STEPPER_STEP_PIN: int = 20
 STEPPER_DIR_PIN: int = 21
 STEPPER_SLEEP_PIN: int = 16
 STEPPER_SLEEP_ACTIVE_LOW: bool = False  # Most stepper drivers (A4988, DRV8825, TMC2209) enable on a LOW EN pin
 
-# --- Mechanical constants (PLACEHOLDERS, TODO: replace with real hardware values) ---
+# --- Mechanical constants ---
 LEAD_SCREW_PITCH_M: float = 0.0254*0.1  # meters of carriage travel per lead screw revolution (the lead; equals pitch only for single-start screws)
 # Signed: the 1:1 gear train reverses rotation, so negative. This sign is the only place the steppers' direction is set;
 # flip it to reverse them. Carriage positions and step counts are always positive down
@@ -32,17 +32,16 @@ STEPPER_FULL_STEPS_PER_REV: int = 200  # 1.8 degree steppers
 STEPPER_MICROSTEPS: int = 1  # Microstepping set on the drivers
 STEPS_PER_M: float = STEPPER_FULL_STEPS_PER_REV * STEPPER_MICROSTEPS * abs(STEPPER_GEAR_RATIO) / LEAD_SCREW_PITCH_M  # magnitude, direction comes from the DIR pin
 
-# DIR pin level that drives the carriage down: high drives down through a non-reversing gear train, so the gear train's
-# reversal makes it low. TODO: Verify against wiring
+# DIR pin level that drives the carriage down. High, as wired (verified on hardware), with the gear train's reversal
 STEPPER_DIR_DOWN_LEVEL: int = 1
 
-LEAD_SCREW_TRAVEL_M: float = 0.12  # meters, usable carriage travel from home (startup) position, 8" placeholder
+LEAD_SCREW_TRAVEL_M: float = .09-(2*.0254) #(ACTUAL MAX EXTENSION: 0.12)  # meters, usable carriage travel from home (startup) position, 8" placeholder
 
 # --- Motion constants ---
 CHUNK_DURATION_S: float = 0.04  # Duration of each queued chunk of steps
 CHUNK_QUEUE_DEPTH: int = 2  # Chunks kept queued, CHUNK_DURATION_S * CHUNK_QUEUE_DEPTH must exceed main.py LOOP_TICK_SEC plus jitter or motion stutters
-ZEROING_VELOCITY_MPS: float = 0.04  # meters per second, carriage velocity while seeking the chest during zeroing
-RETRACT_VELOCITY_MPS: float = 2*ZEROING_VELOCITY_MPS  # meters per second, carriage velocity when retracting to home
+ZEROING_VELOCITY_MPS: float = 0.0135  #(starting 0.04) meters per second, carriage velocity while seeking the chest during zeroing
+RETRACT_VELOCITY_MPS: float = ZEROING_VELOCITY_MPS  # meters per second, carriage velocity when retracting to home
 STEPPER_ACCEL_MPS2: float = 0.2  # meters per second^2, ramp limit so the steppers don't stall. TODO: Tune
 STEP_PULSE_HIGH_US: int = 5  # STEP high time, most drivers need 1-2us
 
@@ -190,6 +189,36 @@ def reset_extended_steps() -> None:
     """Zero the extending step count, once the carriage has been retracted by that many steps"""
     global extended_steps
     extended_steps = 0
+    
+    
+def enable_steppers() -> ErrorCode:
+    """Enable the stepper drivers by taking the SLEEP pin active. The drivers are enabled for the whole run, so this is only needed if they were disabled for some reason.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE on a pigpio failure
+    """
+    global _pi
+    try:
+        _pi.write(STEPPER_SLEEP_PIN, 0 if STEPPER_SLEEP_ACTIVE_LOW else 1)
+    except Exception as e:
+        logging.error(f"Failed to enable stepper drivers: {e}")
+        return ErrorCode.ERROR_MOTOR_FAILURE
+    return ErrorCode.NORMAL_OPERATION
+
+
+def disable_steppers() -> ErrorCode:
+    """Disable the stepper drivers by taking the SLEEP pin inactive. The drivers are enabled for the whole run, so this is only needed if they were enabled for some reason.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE on a pigpio failure
+    """
+    global _pi
+    try:
+        _pi.write(STEPPER_SLEEP_PIN, 1 if STEPPER_SLEEP_ACTIVE_LOW else 0)
+    except Exception as e:
+        logging.error(f"Failed to disable stepper drivers: {e}")
+        return ErrorCode.ERROR_MOTOR_FAILURE
+    return ErrorCode.NORMAL_OPERATION
 
 
 # -------- PRIVATE FUNCTIONS --------

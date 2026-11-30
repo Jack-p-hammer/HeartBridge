@@ -28,13 +28,21 @@ LASER_PIN = 12
 LASER_PWM_SCALE: int = 1000000
 # For now, 25 kHz PWM
 LASER_PWM_FREQUENCY:int = 25000
-LASER_PWM_DUTY_CYCLE: float = 0.5  # 50% duty cycle for now
+LASER_PWM_DUTY_CYCLE: float = 1  # 50% duty cycle for now
 
 # After a release is accepted, ignore both buttons for a time
 BUTTON_TIMEOUT_SEC: float = 1.0
 
 # Default audio repeat delay for prompts that don't have a specific one
 DEFAULT_AUDIO_REPEAT_DELAY: float = 1.0
+
+# The prompt .wav files end in silence, so audio_finished() reports the prompt finished this long before its file
+# ends, as soon as the speech does. Measured below -50 dBFS on 2026-11-18: 0.85 to 0.89 s for every prompt except
+# kneelFailure.wav (0.32 s) and compressionsPrep.wav (silent throughout). Uses the shortest of the prompts the demo
+# waits on before enabling Next: unfoldExpose.wav (0.846 s, rounded down), alignment.wav (0.863 s) and
+# zeroingPrep.wav (0.874 s). startup.wav (0.864 s), also waited on, has more. kneelFailure.wav isn't waited on; if it
+# ever is, it would be reported finished about 0.53 s before its speech ends. Re-measure if the audio files change
+AUDIO_TRAILING_SILENCE_SEC: float = 0.84
 
 # Declare paths for images and audio files relative to this script's directory
 IMAGES = Path(__file__).resolve().parent / "Images"
@@ -51,7 +59,7 @@ class Image(Enum):
     UNFOLD_4 = IMAGES / "unfold_4.jpg"
     CUT_CLOTHES = IMAGES / "cutClothing.jpg"
     ALIGNMENT = IMAGES / "alignment.jpg"
-    KNEELING = IMAGES / "kneeling.jpg"
+    KNEELING = IMAGES / "zeroingPrep.jpg"
     ZEROING = IMAGES / "zeroing.jpg"          
     COMPRESSION_PREP = IMAGES / "compressionsConfirm.jpg"
     COMPRESSION = IMAGES / "compressions.jpg"
@@ -66,7 +74,7 @@ class AudioPrompt(Enum):
     UNFOLD = AUDIO / "unfoldExpose.wav"
     CUT_CLOTHES = AUDIO / "cutClothing.wav"
     ALIGNMENT = AUDIO / "alignment.wav"
-    KNEELING = AUDIO / "kneeling.wav"
+    KNEELING = AUDIO / "zeroingPrep.wav"
     ZEROING = AUDIO / "zeroing.wav"
     COMPRESSION_PREP = AUDIO / "compressionsPrep.wav"
     COMPRESSION = AUDIO / "compressions.wav"
@@ -96,6 +104,10 @@ _background: pygame.Surface | None = None   # scaled copy of the current image, 
 _timer_font: pygame.font.Font
 _timer_rect: pygame.Rect | None = None      # screen area covered by the last drawn timer
 TIMER_COLOR: tuple[int, int, int] = (0, 0, 0)   # black, to match the text in the images
+
+# Battery voltage overlay state, drawn on the black screen (clear_screen())
+_voltage_rect: pygame.Rect | None = None    # screen area covered by the last drawn voltage, None if not shown
+VOLTAGE_COLOR: tuple[int, int, int] = (255, 255, 255)   # white, to show on the black screen
 
 def init_Pi() -> ErrorCode:
     """Initialize pigpio daemon and return the pi instance.
@@ -142,6 +154,26 @@ def _use_local_display() -> None:
     os.environ["DISPLAY"] = ":0"    # X11 fallback (older desktops / Xwayland)
 
 
+def _prefer_wayland_display() -> None:
+    """Use pygame's native Wayland video driver on a Wayland desktop (the Pi's), falling back to X11.
+
+    pygame picks X11 by default whenever DISPLAY is set, which on the Pi runs it through Xwayland, where the desktop
+    kept showing the mouse cursor even with it hidden and transparent. A native Wayland window hides it.
+    Skipped when SDL_VIDEODRIVER is already set, so a driver can still be forced from the environment.
+    """
+    if sys.platform != "linux":
+        return
+    if not os.environ.get("WAYLAND_DISPLAY") or "SDL_VIDEODRIVER" in os.environ:
+        return
+    os.environ["SDL_VIDEODRIVER"] = "wayland"
+    try:
+        pygame.display.init()
+    except Exception as e:
+        # e.g. pygame built without Wayland support. pygame.init() then starts the display with the default (X11)
+        logging.warning(f"Wayland video driver unavailable, falling back to X11: {e}")
+        del os.environ["SDL_VIDEODRIVER"]
+
+
 def init_HMI(pi_instance: pigpio.pi) -> ErrorCode:
     """Initialize screens, audio, lasers, and buttons.
 
@@ -160,6 +192,7 @@ def init_HMI(pi_instance: pigpio.pi) -> ErrorCode:
     # Initialize Pygame and audio mixer for sound playback
     try:
         _use_local_display()
+        _prefer_wayland_display()
         pygame.init()
         pygame.mixer.init(frequency=44100, channels=1, buffer=2048)
         # Reserve a dedicated channel for audio prompts
@@ -181,6 +214,16 @@ def init_HMI(pi_instance: pigpio.pi) -> ErrorCode:
     except Exception as e:
         logging.error(f"Display initialization failed: {e}")
         return ErrorCode.ERROR_INIT_FAILURE
+
+    # Touchless kiosk display: no mouse cursor over the prompts in any state. Both hidden and swapped for a fully
+    # transparent cursor (8x8, every pixel transparent), in case either is ignored. Under X11 (Xwayland) on the Pi the
+    # desktop still showed it, hence _prefer_wayland_display(). Cosmetic, so a failure is logged, not fatal
+    try:
+        logging.debug(f"Video driver: {pygame.display.get_driver()}")
+        pygame.mouse.set_cursor((8, 8), (0, 0), (0,) * 8, (0,) * 8)
+        pygame.mouse.set_visible(False)
+    except Exception as e:
+        logging.warning(f"Failed to hide the mouse cursor: {e}")
 
     # Initialize GPIO pins for buttons, LEDs, and lasers
     try:
@@ -239,7 +282,7 @@ def set_image(image: Image) -> ErrorCode:
     Returns:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_UNKNOWN_IMAGE if failed
     """
-    global _screen, _background, _timer_rect
+    global _screen, _background, _timer_rect, _voltage_rect
     try:
         surf = pygame.image.load(image.value)
         surf = pygame.transform.scale(surf, _screen.get_size())
@@ -247,6 +290,7 @@ def set_image(image: Image) -> ErrorCode:
         # Keep the image so draw_timer can erase its old text; the new image already covers it
         _background = surf
         _timer_rect = None
+        _voltage_rect = None
         pygame.display.flip()
     except Exception as e:
         logging.error(f"Failed to set image {image.name}: {e}")
@@ -271,6 +315,75 @@ def clear_screen() -> ErrorCode:
         logging.error(f"Failed to clear screen: {e}")
         return ErrorCode.ERROR_PYGAME_FAILURE
     return ErrorCode.NORMAL_OPERATION
+
+def clear_screen() -> ErrorCode:
+    """Fill the screen with black, removing the current image and any CPR timer or voltage drawn over it
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_PYGAME_FAILURE if failed
+    """
+    global _screen, _background, _timer_rect, _voltage_rect
+    try:
+        _screen.fill((0, 0, 0))
+        # No image to erase old timer text with; the black fill already covers it
+        _background = None
+        _timer_rect = None
+        _voltage_rect = None
+        pygame.display.flip()
+    except Exception as e:
+        logging.error(f"Failed to clear screen: {e}")
+        return ErrorCode.ERROR_PYGAME_FAILURE
+    return ErrorCode.NORMAL_OPERATION
+
+
+def draw_voltage(voltage_v: float | None) -> ErrorCode:
+    """Draw the battery voltage in the middle of the black screen (clear_screen()), or erase it.
+    Only the text's area of the screen is updated, but callers should only redraw when the displayed value changes.
+    Old text is erased by filling it with black, so this is only for the black screen, not over an image.
+
+    Args:
+        voltage_v (float | None): Battery voltage to show, in volts, or None to erase it
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_PYGAME_FAILURE if failed
+    """
+    global _screen, _voltage_rect, _timer_font
+    try:
+        dirty = _voltage_rect
+        if _voltage_rect is not None:
+            _screen.fill((0, 0, 0), _voltage_rect)
+        _voltage_rect = None
+
+        if voltage_v is not None:
+            text_surf = _timer_font.render(f"Battery: {voltage_v:.1f} V", True, VOLTAGE_COLOR)
+            new_rect = text_surf.get_rect(center=(_screen.get_width() // 2, _screen.get_height() // 2))
+            _screen.blit(text_surf, new_rect)
+            dirty = new_rect if dirty is None else new_rect.union(dirty)
+            _voltage_rect = new_rect
+
+        if dirty is not None:
+            pygame.display.update(dirty)
+    except Exception as e:
+        logging.error(f"Failed to draw battery voltage: {e}")
+        return ErrorCode.ERROR_PYGAME_FAILURE
+    return ErrorCode.NORMAL_OPERATION
+
+
+def stop_audio() -> ErrorCode:
+    """Stop the audio prompt that's playing, if any. audio_finished() then reports True
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_PYGAME_FAILURE if failed
+    """
+    global _audio_channel, _audio_length
+    try:
+        _audio_channel.stop()
+        _audio_length = 0.0
+    except Exception as e:
+        logging.error(f"Failed to stop audio: {e}")
+        return ErrorCode.ERROR_PYGAME_FAILURE
+    return ErrorCode.NORMAL_OPERATION
+
 
 def draw_timer(elapsed_sec: float) -> ErrorCode:
     """Draw elapsed CPR time in the bottom right corner over the current image.
@@ -414,7 +527,7 @@ def enable_lasers() -> ErrorCode:
 
 
 def disable_lasers() -> ErrorCode:
-    """Disables alignment lasers
+    """Disables alignment lasers: stops the PWM and drives the laser pin low, the same state init_HMI() leaves it in
 
     Returns:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_PI_DAEMON_FAILURE if failed
@@ -427,6 +540,10 @@ def disable_lasers() -> ErrorCode:
         if error_num < 0:
             logging.error(f"Failed to disable lasers: {error_num}")
             return ErrorCode.ERROR_PI_DAEMON_FAILURE
+        # Then drive the pin low as an output, so the lasers are held off rather than relying on how pigpio leaves the
+        # pin once PWM stops. enable_lasers() switches it back to PWM, just as after init_HMI()
+        _pi.set_mode(LASER_PIN, pigpio.OUTPUT)
+        _pi.write(LASER_PIN, 0)
     except Exception as e:
         logging.error(f"Failed to communicate with pigpio daemon: {e}")
         return ErrorCode.ERROR_PI_DAEMON_FAILURE
@@ -434,17 +551,18 @@ def disable_lasers() -> ErrorCode:
 
 
 def audio_finished() -> bool:
-    """Check if the current audio prompt has completed its first loop.
-    Playback continues looping regardless; this only reports elapsed time.
+    """Check if the current audio prompt has finished playing once: its speech, not the silence at the end of its file
+    (AUDIO_TRAILING_SILENCE_SEC). Playback continues looping regardless; this only reports elapsed time.
 
     Returns:
-        bool: True once one full loop has elapsed (or no audio is set), False otherwise
+        bool: True once the first play's speech has finished (or no audio is set), False otherwise
     """
     global _audio_start_time, _audio_length
 
     if _audio_length == 0.0:
         return True
-    return (time.monotonic() - _audio_start_time) >= _audio_length
+    speech_length: float = max(0.0, _audio_length - AUDIO_TRAILING_SILENCE_SEC)
+    return (time.monotonic() - _audio_start_time) >= speech_length
 
 
 # The next and pause buttons each share a ground connection with their built-in LED.

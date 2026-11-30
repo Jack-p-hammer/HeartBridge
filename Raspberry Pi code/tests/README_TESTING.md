@@ -62,13 +62,27 @@ Format: `case -> result`.
   absolute-zero read raises -> ERROR_INIT_FAILURE. healthy hardware ->
   NORMAL_OPERATION, rotary absolute zero captured. the DEPRICATED ToF and
   force sensor (ADC) missing or failing -> still NORMAL_OPERATION, ADC never read.
+  accelerometer enabled at IMU_REPORT_INTERVAL_US. an older bno08x library
+  without report_interval -> falls back to its default, still NORMAL_OPERATION.
 - read_IMU(): IMU accel -> same value.
 - read_sensors(): within limits, in every mode -> NORMAL_OPERATION. chest
   contact (sensing._chest_contact_detected(), patched) while zeroing ->
   ZEROING_FINISHED, even with the IMU out of range; outside zeroing -> ignored.
-  IMU beyond tolerance ->
-  ERROR_IMU_KNEEL_FAILURE. invalid mode, or rotary/IMU raises mid-operation
+  IMU beyond tolerance -> ERROR_IMU_KNEEL_FAILURE with KNEEL_CHECK_ENABLED on,
+  NORMAL_OPERATION while it's only logging. invalid mode, or rotary/IMU raises mid-operation
   -> ERROR_SENSOR_FAILURE. ToF/ADC failing -> ignored, ADC never read.
+- IMU log (CSVs in pytest's tmp_path, never Logs/): header of
+  IMU_LOG_COLUMNS, then one row per read_sensors() call with its mode, kneel
+  check verdict, accel, plunger travel from the startup position and motor
+  current (blank if the controller has none). the kneel check's own verdict is
+  logged even when chest contact makes the read return ZEROING_FINISHED. no
+  path -> no log. a write that fails -> logged, logging stops, read_sensors()
+  result unchanged. a log that can't be opened -> logged, init still
+  NORMAL_OPERATION. a repeat init_sensors() starts a new file. close_imu_log()
+  safe to repeat. saved to disk (fsync) on the first row, every mode change,
+  every new kneel failure, and every IMU_LOG_FSYNC_SEC.
+- kneel check logging: while only logging, a stretch of failures is one log
+  line (and passing again is one more). enforced, every failure is logged.
 - zero_position(): zeroing finished -> rotary position captured, absolute
   zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
 - zero_rotary_encoder(): read raises -> ERROR_SENSOR_FAILURE, never raises.
@@ -143,7 +157,8 @@ Format: `case -> result`.
   up, continuous, velocity matches the position's rate of change.
 - compressions()/pause_compressions(): healthy / sensor failure / motor
   failure -> NORMAL_OPERATION / ERROR_SENSOR_FAILURE / ERROR_MOTOR_FAILURE.
-  IMU kneel failure -> passed through unchanged, not ERROR_SENSOR_FAILURE.
+  IMU kneel failure (KNEEL_CHECK_ENABLED on) -> passed through unchanged, not
+  ERROR_SENSOR_FAILURE.
   pigpio failure in the stepper update -> ERROR_MOTOR_FAILURE.
 - abort_compressions(): no sensing init needed -> NORMAL_OPERATION.
 - stepper.set_target(): out of travel, NaN, non-positive velocity, or wrong
@@ -157,7 +172,9 @@ Format: `case -> result`.
   ERROR_STATE_MAP.
 - Fatal fast exit: HMI init failure / unknown image / pigpio daemon failure
   in STARTUP -> motor aborted (each of the three verifies abort_compressions()
-  was called), SystemExit(1).
+  was called), SystemExit(1). the IMU log is closed after the motor abort.
+- IMU log path: init_sensors() gets Logs/imu_<RUN_TIMESTAMP>.csv, next to and
+  with the same timestamp as the run's heartBridge_<RUN_TIMESTAMP>.log.
 - State chain, Next held: STARTUP -> UNFOLD_CUT_CLOTHES -> ALIGNMENT ->
   ZEROING_PREP -> ZEROING. zeroing finished -> COMPRESSION_PREP, else stays.
   zeroing finished but sensing.zero_position() fails -> ABORT, not

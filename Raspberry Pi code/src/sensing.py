@@ -7,11 +7,20 @@ Contact detection only uses the moteus, not the carriage steppers.
 
 All functions that read sensors return a value assuming a successful read. All reading validation functions return an error code indicating whether the readings are valid or not. Therefore, try/except blocks are used when calling the read functions, all of which is done through the read_sensors() function, which is called by the main loop.
 
+Every IMU read in read_sensors() is also written to a CSV (Logs/imu_<timestamp>.csv, opened by init_sensors()) for
+review after a run. scripts/plot_imu_log.py plots one.
+
 BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_zero_position VARIABLES
 """
 # External imports
+import atexit
+import csv
 import dataclasses
+import os
+import threading
 import time
+from pathlib import Path
+from typing import Any, TextIO
 import pigpio
 import board
 import busio
@@ -22,7 +31,7 @@ from adafruit_bno08x.i2c import BNO08X_I2C
 
 # Internal imports
 from Enums.error_codes import ErrorCode
-from moteus_thread import MoteusThread
+from moteus_thread import MoteusThread, BLDC_ROTATIONS_PER_M
 from Enums.control_modes import ControlMode
 
 # Global variables for shared sensor instances
@@ -93,10 +102,52 @@ compression_limits = SensorLimits(
     accel = (0.0, 0.0, 9.81) # TODO: Determine method to set this based on IMU orientation. Assuming the IMU is oriented such that gravity is along the z-axis
 )
 
+# IMU kneel check. While False, the check still runs on every read_sensors() call and its verdict goes to the IMU log,
+# but a failure doesn't stop compressions. Off while collecting data to choose real limits from: the placeholder limits
+# above trip on any real reading, since accelerometer noise keeps x and y from ever reading exactly 0.
+# With it off, only run on the bench or a manikin, with someone on the Pause button. TODO: Turn on once the limits are set
+KNEEL_CHECK_ENABLED: bool = False
 
-def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
-    """Initialize the shared GPIO and sensor hardware used by the system."""
+# IMU log: every IMU read in read_sensors() becomes one row of a CSV, see init_sensors(imu_log_path) and _log_imu_row()
+# Accelerometer report period. Faster than the main loop's 50 ms tick, so each read gets a fresh sample. At the library's
+# 50 ms default the sensor and the loop run at the same rate and drift against each other, repeating or skipping samples
+IMU_REPORT_INTERVAL_US: int = 20_000
+IMU_LOG_FSYNC_SEC: float = 5.0  # seconds between saves to the SD card, bounds what a power cut can lose
+IMU_LOG_COLUMNS: list[str] = [
+    "t_mono",          # time.monotonic() of the read, same clock as MotorState.timestamp
+    "t_unix",          # time.time() of the read, same clock as the moteus_raw_*.log stamps
+    "mode",            # ControlMode read_sensors() was called with
+    "kneel_check",     # "pass" or "fail": the kneel check's own verdict, whatever read_sensors() went on to return
+    "kneel_enforced",  # 1 if a failure stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
+    "ax", "ay", "az",  # accelerometer, m/s^2
+    "motor_pos_m",     # plunger travel down from the startup position (rotary absolute zero), meters
+    "motor_iq_a",      # motor q-axis current, amps. Blank if the motor controller can't give one
+]
+
+# IMU log state, see _open_imu_log()
+_imu_log_file: TextIO | None = None
+_imu_log_writer: Any = None  # csv.writer for _imu_log_file
+_imu_log_last_mode: ControlMode | None = None  # mode of the last row. A mode change saves the log to the SD card
+_imu_log_last_fsync: float = 0.0  # time.monotonic() of the last save to the SD card
+_imu_log_fsync_thread: threading.Thread | None = None  # see _request_imu_log_fsync()
+_imu_log_atexit_registered: bool = False
+_kneel_check_failing: bool = False  # verdict of the last kneel check, so log-only mode logs only the changes
+
+
+def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Path | None = None) -> ErrorCode:
+    """Initialize the shared GPIO and sensor hardware used by the system.
+
+    Args:
+        motor_controller (MoteusThread): The shared moteus controller instance, from actuation.py
+        pi (pigpio.pi): The shared pigpio instance, from HMI.py
+        imu_log_path (Path | None): CSV to log every IMU read to (see _log_imu_row()), or None for no log
+
+    Returns:
+        ErrorCode: Normal if every sensor came up, ERROR_INIT_FAILURE otherwise. The IMU log failing to open is logged
+        but doesn't fail init
+    """
     global _pi, _vl53, _bno, _i2c
+    global _kneel_check_failing
     global rotary_absolute_zero_position, ToF_absolute_zero_position, force_zero_value
     global rotary_zero_position, ToF_zero_position
     global _motor_controller, _pi
@@ -127,7 +178,7 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
     try:
         _bno = BNO08X_I2C(_i2c)
         # Enable the accelerometer report used for kneel detection
-        _bno.enable_feature(adafruit_bno08x.BNO_REPORT_ACCELEROMETER)
+        _enable_imu_accelerometer()
     except Exception as e:
         logging.error(f"BNO085 initialization failed: {e}")
         return ErrorCode.ERROR_INIT_FAILURE
@@ -158,6 +209,15 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
     
     # TODO: Zero the IMU?
 
+    _kneel_check_failing = False
+    if not KNEEL_CHECK_ENABLED:
+        logging.warning("IMU kneel check is OFF (log only): a kneel failure won't stop compressions. "
+                        "Set KNEEL_CHECK_ENABLED in sensing.py to turn it on")
+
+    # The IMU log is for review after a run, so it failing to open doesn't stop the machine
+    if imu_log_path is not None:
+        _open_imu_log(imu_log_path)
+
     logging.info("Sensors initialized")
     return ErrorCode.NORMAL_OPERATION
 
@@ -184,7 +244,7 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
     # TODO: Decide whether to store most recent sensor readings in a global variable for use by other functions, or just poll the sensors when needed. For now, just read and validate the sensors.
     # The rotary reading isn't validated against anything since the ToF was removed, but reading it still catches a lost moteus
     try:
-        read_rotary_encoder()
+        rotary_position: float = read_rotary_encoder()
     except Exception as e:
         logging.error(f"Rotary encoder read failed: {e}")
         return ErrorCode.ERROR_SENSOR_FAILURE
@@ -203,11 +263,17 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
 
     # Check readings against limits for the current control mode
     check_result: ErrorCode = check_sensor_error(sensor_limits, current_accel)
+    kneel_check_failed: bool = check_result == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+
+    # Log the read with the kneel check's own verdict, before chest contact below can change what's returned
+    _log_imu_row(control_mode, current_accel, kneel_check_failed, rotary_position)
+    _report_kneel_check(kneel_check_failed, current_accel, sensor_limits)
+
     if(check_result == ErrorCode.NORMAL_OPERATION):
         validation_error = ErrorCode.NORMAL_OPERATION
-    elif(check_result == ErrorCode.ERROR_IMU_KNEEL_FAILURE):
-        # Pass through IMU kneel failure error code
-        validation_error = ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    elif(kneel_check_failed):
+        # Pass through IMU kneel failure error code, unless the check is only logging (KNEEL_CHECK_ENABLED)
+        validation_error = ErrorCode.ERROR_IMU_KNEEL_FAILURE if KNEEL_CHECK_ENABLED else ErrorCode.NORMAL_OPERATION
 
     # Zeroing Case: Check for successful zeroing (chest contact)
     if (control_mode == ControlMode.ZEROING and
@@ -337,9 +403,7 @@ def check_sensor_error(sensor_limits: SensorLimits, accel: tuple[float, float, f
     for accel_tuple_index in range(3):
         # TODO: Check is abs is correct for all 3 cases
         if abs(accel[accel_tuple_index]) > abs(sensor_limits.accel[accel_tuple_index]):
-            logging.error(
-                f"IMU reading out of range: Read {accel[accel_tuple_index]}, Limit {sensor_limits.accel[accel_tuple_index]} for direction {accel_tuple_index}"
-            )
+            # Logged by _report_kneel_check(), which knows whether the check is only logging
             return ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
     return ErrorCode.NORMAL_OPERATION
@@ -485,6 +549,175 @@ def read_IMU() -> tuple[float, float, float] | None:
     global _bno
     accel_reading: tuple[float, float, float] | None = _bno.acceleration
     return accel_reading
+
+
+def _enable_imu_accelerometer() -> None:
+    """Turn on the BNO085's accelerometer report, every IMU_REPORT_INTERVAL_US. Older versions of
+    adafruit-circuitpython-bno08x (e.g. 1.2.0) have no report_interval argument. Those fall back to the library's 50 ms
+    default with a warning, instead of failing init.
+    """
+    global _bno
+    try:
+        _bno.enable_feature(adafruit_bno08x.BNO_REPORT_ACCELEROMETER, report_interval=IMU_REPORT_INTERVAL_US)
+    except TypeError:
+        logging.warning("This adafruit-circuitpython-bno08x has no report_interval, so the IMU reports every 50 ms and "
+                        "some IMU log rows will repeat a sample. Upgrade the library to fix it")
+        _bno.enable_feature(adafruit_bno08x.BNO_REPORT_ACCELEROMETER)
+
+
+def _report_kneel_check(failed: bool, accel: tuple[float, float, float], sensor_limits: SensorLimits) -> None:
+    """Log the kneel check's verdict. With the check on (KNEEL_CHECK_ENABLED), every failure is logged, since each one
+    stops compressions. While it's only logging, only the changes are, so a stretch of failing reads (every read, with
+    the placeholder limits) doesn't flood the log at the main loop's rate. The IMU log has every read. A new failure
+    also saves the IMU log to the SD card.
+    """
+    global _kneel_check_failing
+    reading: str = f"accel ({accel[0]:.3f}, {accel[1]:.3f}, {accel[2]:.3f}) m/s^2, limits {sensor_limits.accel}"
+    if failed and KNEEL_CHECK_ENABLED:
+        logging.error(f"IMU kneel check failed: {reading}")
+    elif failed and not _kneel_check_failing:
+        logging.warning(f"IMU kneel check failing (log only, compressions continue): {reading}")
+    elif not failed and _kneel_check_failing:
+        logging.info(f"IMU kneel check passing again: {reading}")
+
+    if failed and not _kneel_check_failing:
+        _request_imu_log_fsync()
+    _kneel_check_failing = failed
+
+
+# --- IMU log ---------------------------------------------------------------------------------------------------------
+
+def _open_imu_log(path: Path) -> None:
+    """Start a new IMU log at path and write the header row, closing any log already open (a repeat init_sensors()).
+    The file is line buffered, so every row reaches the OS as it's written and a crash of this program loses nothing.
+    A power cut can still lose what the OS hasn't saved to the SD card yet, see _request_imu_log_fsync(). If the file
+    can't be opened, that's logged and the machine runs without the log.
+
+    Args:
+        path (Path): CSV file to create, its folder is created if needed
+    """
+    global _imu_log_file, _imu_log_writer, _imu_log_last_mode, _imu_log_last_fsync, _imu_log_atexit_registered
+
+    close_imu_log()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _imu_log_file = open(path, "w", newline="", buffering=1)
+        _imu_log_writer = csv.writer(_imu_log_file, lineterminator="\n")
+        _imu_log_writer.writerow(IMU_LOG_COLUMNS)
+    except OSError as e:
+        logging.error(f"Couldn't open the IMU log at {path}, IMU reads won't be logged: {e}")
+        close_imu_log()
+        return
+
+    _imu_log_last_mode = None
+    _imu_log_last_fsync = time.monotonic()
+    # So sys.exit() (main.py's fatal error path) and any other normal exit still save the end of the log
+    if not _imu_log_atexit_registered:
+        atexit.register(close_imu_log)
+        _imu_log_atexit_registered = True
+    logging.info(f"Logging IMU reads to {path}")
+
+
+def _log_imu_row(control_mode: ControlMode, accel: tuple[float, float, float], kneel_check_failed: bool,
+                 rotary_position: float) -> None:
+    """Write one IMU read to the IMU log as a row of IMU_LOG_COLUMNS, if a log is open. Never raises: if the write
+    fails, that's logged and IMU logging stops for the rest of the run, but the machine carries on. Saves the log to the
+    SD card when the mode changes, and every IMU_LOG_FSYNC_SEC.
+
+    Args:
+        control_mode (ControlMode): Mode read_sensors() was called with
+        accel (tuple[float, float, float]): IMU accelerometer reading in m/s^2 (x, y, z)
+        kneel_check_failed (bool): The kneel check's verdict for this reading
+        rotary_position (float): Motor rotary position in rotations, from the same read_sensors() call
+    """
+    global _imu_log_last_mode
+
+    if _imu_log_writer is None:
+        return
+
+    try:
+        motor_pos_m: float = (rotary_position - rotary_absolute_zero_position) / BLDC_ROTATIONS_PER_M
+        _imu_log_writer.writerow([
+            f"{time.monotonic():.4f}",
+            f"{time.time():.4f}",
+            control_mode.name,
+            "fail" if kneel_check_failed else "pass",
+            int(KNEEL_CHECK_ENABLED),
+            f"{accel[0]:.4f}", f"{accel[1]:.4f}", f"{accel[2]:.4f}",
+            f"{motor_pos_m:.5f}",
+            _motor_current_for_log(),
+        ])
+    except Exception as e:
+        logging.error(f"IMU log write failed, IMU logging stopped for this run: {e}")
+        close_imu_log()
+        return
+
+    if control_mode != _imu_log_last_mode or time.monotonic() - _imu_log_last_fsync >= IMU_LOG_FSYNC_SEC:
+        _request_imu_log_fsync()
+    _imu_log_last_mode = control_mode
+
+
+def _motor_current_for_log() -> str:
+    """Motor q-axis current for the IMU log's motor_iq_a column, blank if the motor controller can't give one."""
+    try:
+        return f"{_motor_controller.get_motor_current():.4f}"
+    except Exception:
+        return ""
+
+
+def _request_imu_log_fsync() -> None:
+    """Save the IMU log to the SD card (os.fsync) in a background thread. Without it, Linux can hold up to about 30 s of
+    writes in memory, all lost in a power cut. An fsync can take tens of ms on an SD card, which would stretch the main
+    loop's 50 ms tick, so it never runs on the main thread. Skipped if the last one is still running; the next one
+    covers what it missed.
+    """
+    global _imu_log_fsync_thread, _imu_log_last_fsync
+
+    _imu_log_last_fsync = time.monotonic()
+    if _imu_log_file is None:
+        return
+    if _imu_log_fsync_thread is not None and _imu_log_fsync_thread.is_alive():
+        return
+    _imu_log_fsync_thread = threading.Thread(target=_fsync_quietly, args=(_imu_log_file.fileno(),), daemon=True,
+                                             name="imu-log-fsync")
+    _imu_log_fsync_thread.start()
+
+
+def _fsync_quietly(fd: int) -> None:
+    """os.fsync() for _request_imu_log_fsync()'s thread. Errors are ignored: close_imu_log() does a last one itself."""
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+
+
+def close_imu_log() -> None:
+    """Save the IMU log to the SD card and close it. Does nothing if no log is open, so it's safe to call more than
+    once. init_sensors() registers it with atexit, so a normal exit (including sys.exit()) always closes the log.
+    """
+    global _imu_log_file, _imu_log_writer, _imu_log_fsync_thread
+
+    log_file: TextIO | None = _imu_log_file
+    _imu_log_file = None
+    _imu_log_writer = None
+    if log_file is None:
+        return
+
+    # Let a background save finish first, so it isn't left running on a closed file
+    if _imu_log_fsync_thread is not None:
+        _imu_log_fsync_thread.join(timeout=1.0)
+        _imu_log_fsync_thread = None
+
+    try:
+        log_file.flush()
+        os.fsync(log_file.fileno())
+    except (OSError, ValueError) as e:
+        logging.error(f"Couldn't save the IMU log to disk: {e}")
+    finally:
+        try:
+            log_file.close()
+        except (OSError, ValueError):
+            pass
 
 
 def zero_rotary_encoder() -> ErrorCode:

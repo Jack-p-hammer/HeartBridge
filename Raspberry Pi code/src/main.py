@@ -27,6 +27,8 @@ LOG_DIR = Path(__file__).resolve().parent.parent / "Logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)  # Ensure logs directory exists
 RUN_TIMESTAMP = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 LOG_FILE = LOG_DIR / f"heartBridge_{RUN_TIMESTAMP}.log"
+# Every IMU read during zeroing, compressions and pause, see sensing.py. Plot one with scripts/plot_imu_log.py
+IMU_LOG_FILE = LOG_DIR / f"imu_{RUN_TIMESTAMP}.csv"
 
 # Maps error codes to the state they should force the machine into
 ERROR_STATE_MAP = {
@@ -129,7 +131,7 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.init_HMI(HMI.get_pi())
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = sensing.init_sensors(actuation.get_motor_controller(), HMI.get_pi())
+                    error = sensing.init_sensors(actuation.get_motor_controller(), HMI.get_pi(), IMU_LOG_FILE)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = sensing.battery_check()
                     if error != ErrorCode.NORMAL_OPERATION: continue
@@ -417,6 +419,9 @@ def main():
         logging.debug("Motor successfully aborted")
     else:
         logging.error("Motor abort failed")
+
+    # Save the end of the IMU log to the SD card. sensing.py also registers this with atexit, this doesn't rely on it
+    sensing.close_imu_log()
     sys.exit(1)
 
 

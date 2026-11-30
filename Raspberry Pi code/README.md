@@ -85,11 +85,32 @@ This installs anything new and upgrades anything whose version changed. It does 
    python src/main.py
    ```
 
-Running over SSH works: if no display is set, the screen and audio are sent to the Pi's own desktop. Each run writes a log to `Logs/heartBridge_<timestamp>.log`.
+Running over SSH works: if no display is set, the screen and audio are sent to the Pi's own desktop. Each run writes a log to `Logs/heartBridge_<timestamp>.log`, and every IMU read to `Logs/imu_<timestamp>.csv` (see [IMU logs](#imu-logs)).
 
 ### Demo mode
 
 `python demo/main.py` runs a copy of the state machine in `src/main.py`, with `demo/sensing.py` and `demo/actuation.py` in place of the `src/` versions. The force sensor, ToF sensor and IMU aren't used. STARTUP lowers the carriage `STARTUP_LOWER_M` (1 inch) from fully retracted, and zeroing drives it to the hardcoded `DEMO_ZERO_POSITION_M` (both set in `demo/actuation.py`). The motor and steppers still move. Press Esc or Q to stop the motor and exit. Demo runs log to `Logs/heartBridge_demo_<timestamp>.log`.
+
+## IMU logs
+
+Each run of `src/main.py` writes every IMU read during zeroing, compressions and pause to `Logs/imu_<timestamp>.csv`, with the same timestamp as that run's `heartBridge_<timestamp>.log`. A row is one read, about 20 a second: the time, the mode, the kneel check's verdict, the accelerometer x, y and z in m/s², and the plunger position and motor current at that moment. Demo runs don't write one.
+
+To look at a run:
+
+```bash
+python scripts/plot_imu_log.py                         # newest log
+python scripts/plot_imu_log.py Logs/imu_<timestamp>.csv
+python scripts/plot_imu_log.py --start 30 --end 45     # zoom in on 30-45 s after the first read
+python scripts/plot_imu_log.py --summary               # summary only, no plot
+```
+
+It prints a summary (rate, gaps, kneel check failures, and the accelerometer's mean, spread and range in each mode, which is what to set the kneel check's limits from) and plots the three axes and the plunger position against time. The summary runs on the Pi as is. Plotting needs matplotlib, `pip install -r requirements-dev.txt`. Over SSH with no display, the plot is saved as a PNG next to the CSV instead. To look at logs on a laptop, copy the `Logs/` folder off the Pi first.
+
+### Kneel check: log only for now
+
+`KNEEL_CHECK_ENABLED` in `src/sensing.py` is `False`. The kneel check still runs on every read and its verdict goes in the IMU log (the `kneel_check` column), but a failure doesn't stop compressions. The placeholder limits fail on any real reading, so this lets runs get far enough to collect the data the real limits come from. Each run logs a warning at startup while it's off.
+
+**While it's off, only run on the bench or a manikin, with someone on the Pause button.** Set it to `True` once real limits are set.
 
 ## Bench and bring-up scripts
 
@@ -101,4 +122,5 @@ Run these the same way, e.g. `python3 scripts/slow_jog.py`.
   - `set_position_limits.py`: set the moteus position limits and save them to flash
   - `lasers.py`, `laser_toggle.py`: toggle the alignment lasers
   - `I2C_scanner.py`: list devices on the I2C bus
+  - `plot_imu_log.py`: summarize and plot an IMU log, see [IMU logs](#imu-logs)
 - `PCB validation/`: board validation checks for the buttons, force sensor and lasers

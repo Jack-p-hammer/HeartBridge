@@ -168,6 +168,37 @@ def test_main_exits_on_unknown_image(monkeypatch):
     assert len(abort.calls) == 1  # the shutdown sequence aborts the motor before exiting
 
 
+def test_main_passes_imu_log_path_to_init_sensors(monkeypatch):
+    """The IMU log goes in Logs/ next to the run's main log, with the same timestamp so the two pair up."""
+    modules = install_fake_main_modules(monkeypatch)
+    init_sensors = _Recorder()
+    setattr(modules["sensing"], "init_sensors", init_sensors)
+    setattr(modules["HMI"], "set_image_audio", lambda image, prompt: ErrorCode.ERROR_UNKNOWN_IMAGE)  # exit after init
+
+    import main
+    with pytest.raises(SystemExit):
+        main.main()
+
+    assert init_sensors.calls[0][2] == main.IMU_LOG_FILE
+    assert main.IMU_LOG_FILE.parent == main.LOG_FILE.parent
+    assert main.IMU_LOG_FILE.name == f"imu_{main.RUN_TIMESTAMP}.csv"
+
+
+def test_main_closes_imu_log_after_aborting_motor_on_fatal_exit(monkeypatch):
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["HMI"], "set_image_audio", lambda image, prompt: ErrorCode.ERROR_UNKNOWN_IMAGE)
+    events: list[str] = []
+    setattr(modules["actuation"], "abort_compressions",
+            lambda: events.append("abort") or ErrorCode.NORMAL_OPERATION)
+    setattr(modules["sensing"], "close_imu_log", lambda: events.append("close_imu_log"))
+
+    import main
+    with pytest.raises(SystemExit):
+        main.main()
+
+    assert events == ["abort", "close_imu_log"]
+
+
 def test_main_exits_on_pi_daemon_failure(monkeypatch):
     """A pigpio daemon failure anywhere is fatal -- GPIO state can't be trusted afterward."""
     modules = install_fake_main_modules(monkeypatch)

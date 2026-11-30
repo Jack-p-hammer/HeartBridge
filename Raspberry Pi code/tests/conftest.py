@@ -234,10 +234,17 @@ class FakeBNO08X_I2C:
 
     def __init__(self):
         self.enabled_features = []
+        self.report_intervals: dict = {}  # feature -> report_interval it was enabled with, if one was given
+        # Set True to act like older library versions (e.g. 1.2.0), whose enable_feature() has no report_interval
+        self.reject_report_interval: bool = False
         self._acceleration = (0.0, 0.0, 9.81)
         self.raise_on_read: Optional[Exception] = None
 
-    def enable_feature(self, feature):
+    def enable_feature(self, feature, **kwargs):
+        if "report_interval" in kwargs:
+            if self.reject_report_interval:
+                raise TypeError("enable_feature() got an unexpected keyword argument 'report_interval'")
+            self.report_intervals[feature] = kwargs["report_interval"]
         self.enabled_features.append(feature)
 
     @property
@@ -668,6 +675,12 @@ def hardware():
     harness = install_fake_hardware_modules()
     yield harness
 
+    # Close any IMU log a test opened, so its file isn't left open into later tests
+    sensing_mod = sys.modules.get("sensing")
+    close_imu_log = getattr(sensing_mod, "close_imu_log", None)
+    if close_imu_log is not None:
+        close_imu_log()
+
     # Stop any motor command thread a test started via actuation.init_motor(),
     # so it doesn't keep spinning at 100Hz in the background during later tests.
     actuation_mod = sys.modules.get("actuation")
@@ -679,13 +692,14 @@ def hardware():
     _clear_app_modules()
 
 
-def init_sensing(sensing, motor_controller, harness: HardwareHarness):
-    """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware.
+def init_sensing(sensing, motor_controller, harness: HardwareHarness, imu_log_path: Optional[Path] = None):
+    """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware. No IMU log unless
+    imu_log_path is given (use pytest's tmp_path, never the real Logs/ folder).
 
     e.g.:
         init_sensing(sensing, actuation.get_motor_controller(), hardware)
     """
-    return sensing.init_sensors(motor_controller, harness.pi)
+    return sensing.init_sensors(motor_controller, harness.pi, imu_log_path)
 
 
 # -------------------- Whole-module fakes for main.py tests --------------------
@@ -711,7 +725,8 @@ def install_fake_main_modules(monkeypatch) -> dict:
 
     sensing_mod = _fake_module(
         "sensing",
-        init_sensors=lambda motor_controller, pi: ErrorCode.NORMAL_OPERATION,
+        init_sensors=lambda motor_controller, pi, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
+        close_imu_log=lambda: None,
         zero_position=lambda: ErrorCode.NORMAL_OPERATION,
         battery_check=lambda: ErrorCode.NORMAL_OPERATION,
     )

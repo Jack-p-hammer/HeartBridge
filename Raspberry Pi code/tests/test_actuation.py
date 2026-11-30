@@ -903,6 +903,7 @@ def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, stage_na
     halts: list[bool] = []
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)  # so a kneel failure stops the stage
     hardware.imu.acceleration = (0.0, 0.0, 20.0)  # kneel failure
 
     assert actuation.zeroing() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
@@ -1197,12 +1198,13 @@ def test_compressions_fails_on_sensor_error(hardware):
     assert actuation.compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 
 
-def test_compressions_propagates_imu_kneel_failure(hardware):
+def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
     """ERROR_IMU_KNEEL_FAILURE from read_sensors() must pass through as-is, unlike
     every other non-normal result, which compressions() converts to
     ERROR_SENSOR_FAILURE (see test_compressions_fails_on_sensor_error above)."""
     import actuation
     import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     hardware.imu.acceleration = (0.0, 0.0, 20.0)  # exceeds the compression accel limit
@@ -1254,11 +1256,12 @@ def test_pause_compressions_fails_on_sensor_error(hardware):
     assert actuation.pause_compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 
 
-def test_pause_compressions_propagates_imu_kneel_failure(hardware):
+def test_pause_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
     """Same distinction as test_compressions_propagates_imu_kneel_failure above,
     for pause_compressions()."""
     import actuation
     import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     hardware.imu.acceleration = (0.0, 0.0, 20.0)

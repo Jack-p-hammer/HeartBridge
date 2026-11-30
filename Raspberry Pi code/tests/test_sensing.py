@@ -344,12 +344,13 @@ def test_read_sensors_accel_within_tolerance_is_normal_operation(hardware):
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
 
 
-def test_read_sensors_detects_accel_over_limit(hardware):
+def test_read_sensors_detects_accel_over_limit(hardware, monkeypatch):
     """IMU shift detection: an orientation beyond the tolerance band is a kneel
     failure specifically, not the generic ERROR_SENSOR_FAILURE (contrast with
     test_read_sensors_detects_imu_disconnect_mid_operation below, a non-kneel failure)."""
     hardware.imu.acceleration = (0.0, 0.0, 20.0)  # exceeds the 9.81 compression limit
     import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
@@ -360,6 +361,7 @@ def test_read_sensors_chest_contact_outranks_kneel_failure_like_before(hardware,
     if the IMU is out of range. Pinned here so a change to that precedence is a deliberate one."""
     hardware.imu.acceleration = (0.0, 0.0, 20.0)
     import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
@@ -391,6 +393,257 @@ def test_read_sensors_detects_imu_disconnect_mid_operation(hardware):
     hardware.imu.raise_on_read = RuntimeError("device not found")
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
+
+
+# -------------------- IMU log and the log-only kneel check --------------------
+
+def _read_imu_log(path) -> list[list[str]]:
+    """The IMU log's rows, header first."""
+    import csv
+    with open(path, newline="") as log_file:
+        return list(csv.reader(log_file))
+
+
+def test_imu_log_writes_header_then_one_row_per_read(hardware, tmp_path):
+    hardware.imu.acceleration = (0.0, 0.0, 9.5)  # within the placeholder limits
+    import sensing
+    log_path = tmp_path / "imu.csv"
+    init_sensing(sensing, _fake_controller(), hardware, log_path)
+
+    for control_mode in (ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT):
+        assert sensing.read_sensors(control_mode) == ErrorCode.NORMAL_OPERATION
+    sensing.close_imu_log()
+
+    header, *rows = _read_imu_log(log_path)
+    assert header == sensing.IMU_LOG_COLUMNS
+    assert all(len(row) == len(header) for row in rows)
+    values = [dict(zip(header, row)) for row in rows]
+    assert [row["mode"] for row in values] == ["ZEROING", "COMPRESSIONS", "PAUSE_RETRACT"]
+    assert all(row["kneel_check"] == "pass" for row in values)
+    assert (float(values[0]["ax"]), float(values[0]["ay"]), float(values[0]["az"])) == pytest.approx((0.0, 0.0, 9.5))
+    t_mono = [float(row["t_mono"]) for row in values]
+    assert t_mono == sorted(t_mono)
+    float(values[0]["t_unix"])  # parses
+
+
+def test_imu_log_rows_carry_motor_position(hardware, tmp_path):
+    """motor_pos_m is plunger travel down from the startup position, same as actuation.py's position."""
+    import moteus_thread
+    import sensing
+    controller = _FakeMotorController(position=2.0)
+    init_sensing(sensing, cast("MoteusThread", controller), hardware, tmp_path / "imu.csv")
+    controller.position = 2.0 + 0.01 * moteus_thread.BLDC_ROTATIONS_PER_M  # 1 cm down
+
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+    sensing.close_imu_log()
+
+    header, row = _read_imu_log(tmp_path / "imu.csv")
+    values = dict(zip(header, row))
+    assert float(values["motor_pos_m"]) == pytest.approx(0.01)
+    assert values["motor_iq_a"] == ""  # this fake controller has no get_motor_current()
+
+
+def test_imu_log_has_motor_current_from_a_real_motor_controller(hardware, tmp_path):
+    import actuation
+    import sensing
+    actuation.init_motor()
+    init_sensing(sensing, actuation.get_motor_controller(), hardware, tmp_path / "imu.csv")
+
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+    sensing.close_imu_log()
+
+    header, row = _read_imu_log(tmp_path / "imu.csv")
+    float(dict(zip(header, row))["motor_iq_a"])  # a number, not blank
+
+
+def test_log_only_kneel_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch):
+    hardware.imu.acceleration = (0.5, 0.0, 9.5)  # x over its 0.0 limit
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    sensing.close_imu_log()
+
+    header, row = _read_imu_log(tmp_path / "imu.csv")
+    values = dict(zip(header, row))
+    assert values["kneel_check"] == "fail"
+    assert values["kneel_enforced"] == "0"
+    assert float(values["ax"]) == pytest.approx(0.5)
+
+
+def test_enforced_kneel_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch):
+    hardware.imu.acceleration = (0.5, 0.0, 9.5)
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    sensing.close_imu_log()
+
+    header, row = _read_imu_log(tmp_path / "imu.csv")
+    values = dict(zip(header, row))
+    assert values["kneel_check"] == "fail"
+    assert values["kneel_enforced"] == "1"
+
+
+def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path, monkeypatch):
+    """A zeroing read with chest contact returns ZEROING_FINISHED, but the log still has the kneel check failing."""
+    hardware.imu.acceleration = (0.5, 0.0, 9.5)
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
+
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
+    sensing.close_imu_log()
+
+    header, row = _read_imu_log(tmp_path / "imu.csv")
+    assert dict(zip(header, row))["kneel_check"] == "fail"
+
+
+def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplog):
+    """While only logging, a stretch of failing reads is one log line, not one per read."""
+    import logging
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
+    init_sensing(sensing, _fake_controller(), hardware)
+    caplog.clear()
+    caplog.set_level(logging.INFO)
+
+    for acceleration, reads in (((0.5, 0.0, 9.5), 3), ((0.0, 0.0, 9.5), 3), ((0.5, 0.0, 9.5), 2)):
+        hardware.imu.acceleration = acceleration
+        for _ in range(reads):
+            sensing.read_sensors(ControlMode.COMPRESSIONS)
+
+    messages = [record.getMessage() for record in caplog.records if "IMU kneel check" in record.getMessage()]
+    assert len(messages) == 3
+    assert messages[0].startswith("IMU kneel check failing (log only")
+    assert messages[1].startswith("IMU kneel check passing again")
+    assert messages[2].startswith("IMU kneel check failing (log only")
+
+
+def test_enforced_kneel_check_logs_every_failure(hardware, monkeypatch, caplog):
+    """With the check on, each failure stops compressions, so each one is logged."""
+    hardware.imu.acceleration = (0.5, 0.0, 9.5)
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    for _ in range(3):
+        sensing.read_sensors(ControlMode.COMPRESSIONS)
+
+    assert sum("IMU kneel check failed" in record.getMessage() for record in caplog.records) == 3
+
+
+def test_imu_log_saved_to_disk_on_mode_change_and_new_kneel_failure(hardware, tmp_path, monkeypatch):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    monkeypatch.setattr(sensing, "IMU_LOG_FSYNC_SEC", 1e9)  # only the event-driven saves
+    saves: list[bool] = []
+    monkeypatch.setattr(sensing, "_request_imu_log_fsync", lambda: saves.append(True))
+
+    reads = [
+        ((0.0, 0.0, 9.5), ControlMode.ZEROING),       # first row: save
+        ((0.0, 0.0, 9.5), ControlMode.ZEROING),
+        ((0.0, 0.0, 9.5), ControlMode.COMPRESSIONS),  # mode change: save
+        ((0.5, 0.0, 9.5), ControlMode.COMPRESSIONS),  # kneel check starts failing: save
+        ((0.5, 0.0, 9.5), ControlMode.COMPRESSIONS),
+    ]
+    for acceleration, control_mode in reads:
+        hardware.imu.acceleration = acceleration
+        sensing.read_sensors(control_mode)
+
+    assert len(saves) == 3
+
+
+def test_imu_log_saved_to_disk_every_fsync_interval(hardware, tmp_path, monkeypatch):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    monkeypatch.setattr(sensing, "IMU_LOG_FSYNC_SEC", 0.0)  # every row is past the interval
+    saves: list[bool] = []
+    monkeypatch.setattr(sensing, "_request_imu_log_fsync", lambda: saves.append(True))
+
+    for _ in range(4):
+        sensing.read_sensors(ControlMode.COMPRESSIONS)
+
+    assert len(saves) == 4
+
+
+def test_no_imu_log_without_a_path(hardware):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    assert sensing._imu_log_file is None
+
+
+def test_imu_log_write_failure_stops_logging_not_the_machine(hardware, tmp_path, caplog):
+    import sensing
+    log_path = tmp_path / "imu.csv"
+    init_sensing(sensing, _fake_controller(), hardware, log_path)
+
+    class _BrokenWriter:
+        def writerow(self, row):
+            raise OSError("No space left on device")
+
+    setattr(sensing, "_imu_log_writer", _BrokenWriter())
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    assert "IMU log write failed" in caplog.text
+    assert sensing._imu_log_file is None
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    assert _read_imu_log(log_path) == [sensing.IMU_LOG_COLUMNS]  # the header from before the failure was kept
+
+
+def test_imu_log_that_cant_be_opened_doesnt_fail_init(hardware, tmp_path, caplog):
+    import sensing
+    not_a_folder = tmp_path / "not_a_folder"
+    not_a_folder.write_text("")
+
+    assert init_sensing(sensing, _fake_controller(), hardware, not_a_folder / "imu.csv") == ErrorCode.NORMAL_OPERATION
+    assert "Couldn't open the IMU log" in caplog.text
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+
+
+def test_repeat_init_starts_a_new_imu_log(hardware, tmp_path):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "first.csv")
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "second.csv")
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+    sensing.close_imu_log()
+
+    assert len(_read_imu_log(tmp_path / "first.csv")) == 2  # header + 1 row
+    assert len(_read_imu_log(tmp_path / "second.csv")) == 3  # header + 2 rows
+
+
+def test_close_imu_log_is_safe_to_repeat(hardware, tmp_path):
+    import sensing
+    sensing.close_imu_log()  # nothing open yet
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    sensing.close_imu_log()
+    sensing.close_imu_log()
+
+    assert _read_imu_log(tmp_path / "imu.csv") == [sensing.IMU_LOG_COLUMNS]
+
+
+def test_imu_accelerometer_enabled_at_report_interval(hardware):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    assert hardware.imu.report_intervals == {"accel": sensing.IMU_REPORT_INTERVAL_US}
+
+
+def test_old_bno08x_library_without_report_interval_still_inits(hardware, caplog):
+    """adafruit-circuitpython-bno08x 1.2.0 and other older versions have no report_interval argument."""
+    hardware.imu.reject_report_interval = True
+    import sensing
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert hardware.imu.enabled_features == ["accel"]
+    assert "no report_interval" in caplog.text
 
 
 # -------------------- zero_position --------------------

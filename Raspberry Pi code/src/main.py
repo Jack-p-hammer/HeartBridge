@@ -10,7 +10,6 @@ from pathlib import Path
 # Internal imports
 import sensing
 import actuation
-import stepper
 import HMI
 from Enums.error_codes import ErrorCode
 from Enums.states import CPRState
@@ -52,7 +51,7 @@ def configure_logging():
     """Configure console and file logging for the CPR machine runtime."""
     # Write to both console and log file simultaneously.
     # Each line is prefixed with a timestamp and severity level, e.g.:
-    #   2026-05-10 12:00:00 - INFO - Sensors initialized
+    #   2026-05-10 12:00:00 - DEBUG - Sensors initialized
     # Severity levels: DEBUG < WARNING < ERROR < CRITICAL
     logging.basicConfig(
         level=logging.DEBUG,
@@ -70,7 +69,7 @@ def main():
     configure_logging()
 
     # Start by defining initial state and error code. The state machine will update these as it runs.
-    state = CPRState.STARTUP
+    state = CPRState.INIT_STARTUP
     prev_state = None
     error = ErrorCode.NORMAL_OPERATION
 
@@ -99,21 +98,29 @@ def main():
         # the first tick), or the OS can mark the window as unresponsive
         # Neither error code returned by pump_events will cause an actual error, so no check
         error = HMI.pump_events()
-        
 
         # --- State machine ---
         # Each state checks (state != prev_state) to detect first entry, and runs
-        # one-time setup (screen, audio, button enables) only on that first tick.
+        # one-time setup (screen, audio) only on that first tick.
         # All other logic runs every tick until the exit condition is met.
         
         # Capture current state to avoid issues with state changing mid-loop
         current_state = state
+
+        # Every state change turns off both buttons. Each state turns its own back on (and reads them) only once its
+        # audio prompt has played through once, which stays true for the rest of the state. Pause in COMPRESSION is
+        # the exception, turned on right away so compressions can always be paused.
+        # Skipped in INIT_STARTUP, which runs before the buttons' GPIO is initialized
+        if current_state != prev_state and current_state != CPRState.INIT_STARTUP:
+            error = HMI.disable_next_button()
+            if error != ErrorCode.NORMAL_OPERATION: continue
+            error = HMI.disable_pause_button()
+            if error != ErrorCode.NORMAL_OPERATION: continue
+
         match(current_state):
-            case(CPRState.STARTUP):
-                # Setup
+            case(CPRState.INIT_STARTUP):
+                # Power cycle Setup
                 if state != prev_state:
-                    # continue jumps back to the top of the while loop, so if any
-                    # init step fails its error code is caught on the next iteration
                     error = HMI.init_Pi()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = actuation.init_motor()
@@ -127,9 +134,33 @@ def main():
                     error = sensing.battery_check()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     
-                    error = HMI.set_image_audio(HMI.Image.STARTUP, HMI.AudioPrompt.STARTUP)
-                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    # Immediately go to the WAIT state
+                    state = CPRState.WAIT
+                    
+            case(CPRState.WAIT):
+                # Wait for Next and Pause to be pressed together before starting
+                if state != prev_state:
+                    # No images yet, TODO: Add a black screen or sm
+                    logging.debug("Press Next and Pause together to start")
+
+                # Loop
+                # Both buttons must be enabled for a dual press to register. WAIT plays no audio of its own, so this waits on
+                # whatever prompt was last playing (none after power-up)
+                if HMI.audio_finished():
                     error = HMI.enable_next_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error = HMI.enable_pause_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error, both_pressed = HMI.both_buttons_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if both_pressed:
+                        logging.info("Next and Pause pressed together, starting")
+                        state = CPRState.STARTUP
+
+            case(CPRState.STARTUP):
+                # Setup
+                if state != prev_state:
+                    error = HMI.set_image_audio(HMI.Image.STARTUP, HMI.AudioPrompt.STARTUP)
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
@@ -143,8 +174,6 @@ def main():
                     last_frame_time = time.monotonic()
                     error = HMI.set_image_audio(UNFOLD_FRAMES[frame_idx], HMI.AudioPrompt.UNFOLD)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.enable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
                 # Advance the animation. set_image only, so the audio prompt isn't restarted
@@ -154,10 +183,14 @@ def main():
                     error = HMI.set_image(UNFOLD_FRAMES[frame_idx])
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
-                    state = CPRState.ALIGNMENT
+                # Next is only enabled once the audio prompt has played through once
+                if HMI.audio_finished():
+                    error = HMI.enable_next_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error, next_pressed = HMI.next_button_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if next_pressed:
+                        state = CPRState.ALIGNMENT
 
             case(CPRState.ALIGNMENT):
                 # Setup
@@ -166,36 +199,38 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.ALIGNMENT, HMI.AudioPrompt.ALIGNMENT)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.enable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
-                    error = HMI.disable_lasers()
+                # Next is only enabled once the audio prompt has played through once
+                if HMI.audio_finished():
+                    error = HMI.enable_next_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    state = CPRState.KNEELING
+                    error, next_pressed = HMI.next_button_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if next_pressed:
+                        error = HMI.disable_lasers()
+                        if error != ErrorCode.NORMAL_OPERATION: continue
+                        state = CPRState.KNEELING
 
             case(CPRState.KNEELING):
                 # Setup
                 if state != prev_state:
                     error = HMI.set_image_audio(HMI.Image.KNEELING, HMI.AudioPrompt.KNEELING)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.enable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
-                    state = CPRState.ZEROING
+                # Next is only enabled once the audio prompt has played through once
+                if HMI.audio_finished():
+                    error = HMI.enable_next_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error, next_pressed = HMI.next_button_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if next_pressed:
+                        state = CPRState.ZEROING
 
             case(CPRState.ZEROING):
                 # Setup
                 if state != prev_state:
-                    error = HMI.disable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.ZEROING, HMI.AudioPrompt.ZEROING)
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
@@ -217,10 +252,6 @@ def main():
                 # Setup
                 if state != prev_state:
                     logging.warning("COMPRESSION_PREP state is deprecated and should not be used. why are we here?")
-                    error = HMI.disable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.disable_pause_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
 
                     error = actuation.init_compressions()
                     if error != ErrorCode.NORMAL_OPERATION: continue
@@ -235,6 +266,7 @@ def main():
             case(CPRState.COMPRESSION):
                 # Setup
                 if state != prev_state:
+                    # Pause is the one button with no audio lockout: compressions must be pausable right away
                     error = HMI.enable_pause_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.COMPRESSION, HMI.AudioPrompt.COMPRESSION)
@@ -274,24 +306,36 @@ def main():
                     error = actuation.pause_compressions()
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
-                    error = HMI.disable_pause_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.enable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.PAUSE, HMI.AudioPrompt.PAUSE)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    
+
                     logging.debug("Device Paused")
+                    logging.debug("Press Pause to resume, or Next and Pause together to reset")
 
                 # Loop
                 # TODO: Must track kneel failure during pause as well
                 error = actuation.abort_compressions()
                 if error != ErrorCode.NORMAL_OPERATION: continue
-                
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
-                    state = CPRState.COMPRESSION
+
+                # Once the audio prompt has played through once, Pause is enabled to unpause, and Next only so both can be
+                # pressed together to reset
+                if HMI.audio_finished():
+                    error = HMI.enable_pause_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error = HMI.enable_next_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    # Dual press is read first, since it trips while both are still held, before Pause's release.
+                    # The state change then disables both buttons, so letting go afterwards isn't read as an unpause
+                    error, both_pressed = HMI.both_buttons_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if both_pressed:
+                        logging.info("Next and Pause pressed together, resetting device")
+                        state = CPRState.RESET_DEVICE
+                    else:
+                        error, pause_pressed = HMI.pause_button_pressed()
+                        if error != ErrorCode.NORMAL_OPERATION: continue
+                        if pause_pressed:
+                            state = CPRState.COMPRESSION
 
             case(CPRState.KNEEL_FAILURE):
                 # Setup
@@ -306,29 +350,41 @@ def main():
                     error = actuation.pause_compressions()
                     if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE): continue
 
-                    error = HMI.disable_pause_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.enable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.KNEEL_FAILURE, HMI.AudioPrompt.KNEEL_FAILURE)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    
 
                 # Loop
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
-                    state = CPRState.ALIGNMENT  # must re-confirm position before resuming
+                # Next is only enabled once the audio prompt has played through once
+                if HMI.audio_finished():
+                    error = HMI.enable_next_button()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    error, next_pressed = HMI.next_button_pressed()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    if next_pressed:
+                        state = CPRState.ALIGNMENT  # must re-confirm position before resuming
 
+            case(CPRState.RESET_DEVICE):
+                # Setup
+                if state != prev_state:
+                    logging.info("Resetting device to WAIT")
+                    error = actuation.abort_compressions()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    
+                    # Reset CPR timer
+                    cpr_elapsed_sec = 0.0
+
+                # Return carriage position to home
+                error, retreat_success = actuation.retract_carriage()
+                if error != ErrorCode.NORMAL_OPERATION: continue
+                
+                if retreat_success:
+                    state = CPRState.WAIT
+                
             case(CPRState.ABORT):
                 # Setup
                 if state != prev_state:
                     # We still care about error codes, in case of fatal error, but only functions that can return those
                     error = actuation.abort_compressions()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.disable_next_button()
-                    if error != ErrorCode.NORMAL_OPERATION: continue
-                    error = HMI.disable_pause_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.ABORT, HMI.AudioPrompt.ABORT)
                     if error != ErrorCode.NORMAL_OPERATION: continue

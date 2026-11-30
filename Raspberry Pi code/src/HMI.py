@@ -30,7 +30,7 @@ LASER_PWM_SCALE: int = 1000000
 LASER_PWM_FREQUENCY:int = 25000
 LASER_PWM_DUTY_CYCLE: float = 0.5  # 50% duty cycle for now
 
-# After a press is accepted, ignore both buttons for a time
+# After a release is accepted, ignore both buttons for a time
 BUTTON_TIMEOUT_SEC: float = 1.0
 
 # Default audio repeat delay for prompts that don't have a specific one
@@ -85,8 +85,11 @@ _audio_cache: dict = {}       # AudioPrompt -> loaded pygame.mixer.Sound
 _audio_start_time: float = 0.0    # time.monotonic() when current audio loop started
 _audio_length: float = 0.0    # length in seconds of the currently playing prompt
 
-# Button lockout state
-_last_press_time: float = 0.0   # time.monotonic() of the last accepted button press
+# Button state. Buttons trip on release, so each one remembers whether it was held on its last read
+_last_press_time: float = 0.0   # time.monotonic() of the last accepted button release
+_next_held: bool = False        # Next button was held on the last next_button_pressed() read
+_pause_held: bool = False       # Pause button was held on the last pause_button_pressed() read
+_both_held: bool = False        # Both buttons were held on the last both_buttons_pressed() read
 
 # CPR timer overlay state
 _background: pygame.Surface | None = None   # scaled copy of the current image, used to erase old timer text
@@ -430,6 +433,8 @@ def audio_finished() -> bool:
 # Enabling the LED is what physically allows the button to register a press.
 # Always enable a button before expecting input from it, and disable it when input
 # should not be accepted, to prevent unintended state transitions.
+# Disabling a button also forgets whether it was held, so a press cut off by disabling
+# it can't trip it on release later.
 
 
 def enable_next_button() -> ErrorCode:
@@ -439,7 +444,7 @@ def enable_next_button() -> ErrorCode:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_PI_DAEMON_FAILURE if failed
     """
     global _pi
-    
+
     try:
         _pi.write(NEXT_ENABLE_PIN, 1)
     except Exception as e:
@@ -454,8 +459,9 @@ def disable_next_button() -> ErrorCode:
     Returns:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_PI_DAEMON_FAILURE if failed
     """
-    global _pi
-    
+    global _pi, _next_held
+
+    _next_held = False
     try:
         _pi.write(NEXT_ENABLE_PIN, 0)
     except Exception as e:
@@ -471,7 +477,7 @@ def enable_pause_button() -> ErrorCode:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_PI_DAEMON_FAILURE if failed
     """
     global _pi
-    
+
     try:
         _pi.write(PAUSE_ENABLE_PIN, 1)
     except Exception as e:
@@ -486,8 +492,9 @@ def disable_pause_button() -> ErrorCode:
     Returns:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_PI_DAEMON_FAILURE if failed
     """
-    global _pi
-    
+    global _pi, _pause_held
+
+    _pause_held = False
     try:
         _pi.write(PAUSE_ENABLE_PIN, 0)
     except Exception as e:
@@ -497,54 +504,94 @@ def disable_pause_button() -> ErrorCode:
 
 
 def _button_timed_out() -> bool:
-    """Check whether the post-press lockout has expired. Shared by both buttons,
-    so a press on either one locks out both.
+    """Check whether the post-release lockout has expired. Shared by both buttons,
+    so a release on either one locks out both. Also swallows contact bounce on release.
 
     Returns:
-        bool: True if presses can be accepted, False if still inside the lockout
+        bool: True if releases can be accepted, False if still inside the lockout
     """
     global _last_press_time
     return (time.monotonic() - _last_press_time) >= BUTTON_TIMEOUT_SEC
 
 
-def next_button_pressed() -> tuple[ErrorCode, bool]:
-    """Return state of next button. Non-blocking.
+def _button_released(pin: int, was_held: bool) -> tuple[ErrorCode, bool, bool]:
+    """Read a button and check whether it was just released. Non-blocking.
+
+    Args:
+        pin (int): GPIO pin of the button, active low
+        was_held (bool): Whether the button was held on its previous read
 
     Returns:
-        tuple[ErrorCode, bool]: A tuple containing the error code and the button state
+        tuple[ErrorCode, bool, bool]: The error code, whether the button is held now, and whether this read is an
+            accepted release (held last read, released now, and outside the lockout)
     """
     global _pi, _last_press_time
-    
-    try:
-        read_val = not bool(_pi.read(NEXT_BTN_PIN)) # Button is active low, so invert the read value
-    except Exception as e:
-        logging.error(f"Failed to read Next button state: {e}")
-        return ErrorCode.ERROR_PI_DAEMON_FAILURE, False
 
-    if read_val:
-        if not _button_timed_out():
-            return ErrorCode.NORMAL_OPERATION, False
+    try:
+        held = not bool(_pi.read(pin))  # Button is active low, so invert the read value
+    except Exception as e:
+        logging.error(f"Failed to read button on pin {pin}: {e}")
+        # Keep the previous held state, so a read failure doesn't count as a release
+        return ErrorCode.ERROR_PI_DAEMON_FAILURE, was_held, False
+
+    released = was_held and not held and _button_timed_out()
+    if released:
         _last_press_time = time.monotonic()
-        
-    return ErrorCode.NORMAL_OPERATION, read_val
+    return ErrorCode.NORMAL_OPERATION, held, released
+
+
+def next_button_pressed() -> tuple[ErrorCode, bool]:
+    """Return whether the Next button was just pressed and released. Trips on release, not press. Non-blocking.
+
+    Returns:
+        tuple[ErrorCode, bool]: The error code, and True only on the read where the button is released
+    """
+    global _next_held
+
+    error, _next_held, released = _button_released(NEXT_BTN_PIN, _next_held)
+    return error, released
+
 
 def pause_button_pressed() -> tuple[ErrorCode, bool]:
-    """Return state of pause button. Non-blocking.
+    """Return whether the Pause button was just pressed and released. Trips on release, not press. Non-blocking.
 
     Returns:
-        tuple[ErrorCode, bool]: A tuple containing the error code and the button state
+        tuple[ErrorCode, bool]: The error code, and True only on the read where the button is released
     """
-    global _pi, _last_press_time
-    
+    global _pause_held
+
+    error, _pause_held, released = _button_released(PAUSE_BTN_PIN, _pause_held)
+    return error, released
+
+
+def both_buttons_pressed() -> tuple[ErrorCode, bool]:
+    """Return whether Next and Pause just became held together. Non-blocking.
+
+    Unlike the single-button readers this trips on press, as soon as both are seen held, not on release.
+    Both buttons must be enabled for this to ever trip. It trips once per dual hold: at least one must be let go
+    before it can trip again, so holding them doesn't keep tripping after the lockout.
+    Shares the lockout with the single-button readers.
+
+    Returns:
+        tuple[ErrorCode, bool]: The error code, and True only on the read where both buttons become held
+    """
+    global _pi, _last_press_time, _both_held
+
     try:
-        read_val = not bool(_pi.read(PAUSE_BTN_PIN)) # Button is active low, so invert the read value
+        # Buttons are active low, so invert the read values
+        both_held = not bool(_pi.read(NEXT_BTN_PIN)) and not bool(_pi.read(PAUSE_BTN_PIN))
     except Exception as e:
-        logging.error(f"Failed to read Pause button state: {e}")
+        logging.error(f"Failed to read buttons for dual press: {e}")
+        # Keep the previous held state, so a read failure doesn't count as a new dual press
         return ErrorCode.ERROR_PI_DAEMON_FAILURE, False
 
-    if read_val:
-        if not _button_timed_out():
-            return ErrorCode.NORMAL_OPERATION, False
-        _last_press_time = time.monotonic()
-        
-    return ErrorCode.NORMAL_OPERATION, read_val
+    if not both_held:
+        _both_held = False
+        return ErrorCode.NORMAL_OPERATION, False
+    # A dual hold that starts inside the lockout isn't latched, so it trips as soon as the lockout ends
+    if _both_held or not _button_timed_out():
+        return ErrorCode.NORMAL_OPERATION, False
+
+    _both_held = True
+    _last_press_time = time.monotonic()
+    return ErrorCode.NORMAL_OPERATION, True

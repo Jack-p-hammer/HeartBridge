@@ -178,39 +178,87 @@ def _fake_button_clock(monkeypatch, HMI) -> dict:
     return fake_now
 
 
-def test_button_readers_respond_to_fake_gpio_input(hardware, monkeypatch):
-    """Buttons are active low: a LOW pin is pressed, a HIGH pin is released."""
+@pytest.mark.parametrize("pin_name, reader_fn_name", [
+    ("NEXT_BTN_PIN", "next_button_pressed"),
+    ("PAUSE_BTN_PIN", "pause_button_pressed"),
+])
+def test_button_trips_on_release_not_press(hardware, monkeypatch, pin_name, reader_fn_name):
+    """Buttons are active low (LOW pin is held). A reader returns True only on the
+    read where a held button is released, never while it is held."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    _fake_button_clock(monkeypatch, HMI)
+    pin = getattr(HMI, pin_name)
+    reader_fn = getattr(HMI, reader_fn_name)
+
+    hardware.pi.reads[pin] = 1
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, False)  # idle
+
+    hardware.pi.reads[pin] = 0
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, False)  # pressed
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, False)  # still held
+
+    hardware.pi.reads[pin] = 1
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, True)   # released
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, False)  # trips once per release
+
+
+def test_button_release_ignored_inside_timeout(hardware, monkeypatch):
+    """A second release (or contact bounce) is ignored until BUTTON_TIMEOUT_SEC after the last accepted one."""
     import HMI
     HMI.init_HMI(hardware.pi)
     fake_now = _fake_button_clock(monkeypatch, HMI)
 
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
-    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
-    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
-    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    def press_and_release():
+        hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
+        HMI.next_button_pressed()
+        hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
+        return HMI.next_button_pressed()
 
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
-    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
-
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
-    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC  # past the lockout from the Next press
-    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
-
-
-def test_button_press_ignored_inside_timeout(hardware, monkeypatch):
-    """A held or repeated press is ignored until BUTTON_TIMEOUT_SEC after the last accepted one."""
-    import HMI
-    HMI.init_HMI(hardware.pi)
-    fake_now = _fake_button_clock(monkeypatch, HMI)
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
-
-    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+    assert press_and_release() == (ErrorCode.NORMAL_OPERATION, True)
 
     fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
-    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    assert press_and_release() == (ErrorCode.NORMAL_OPERATION, False)
 
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2  # exactly one timeout after the accepted press
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2  # exactly one timeout after the accepted release
+    assert press_and_release() == (ErrorCode.NORMAL_OPERATION, True)
+
+
+@pytest.mark.parametrize("pin_name, reader_fn_name, toggle_fn_name, trips", [
+    ("NEXT_BTN_PIN", "next_button_pressed", "disable_next_button", False),
+    ("PAUSE_BTN_PIN", "pause_button_pressed", "disable_pause_button", False),
+    ("NEXT_BTN_PIN", "next_button_pressed", "enable_next_button", True),
+    ("PAUSE_BTN_PIN", "pause_button_pressed", "enable_pause_button", True),
+])
+def test_disable_forgets_held_button_enable_does_not(hardware, monkeypatch, pin_name, reader_fn_name,
+                                                    toggle_fn_name, trips):
+    """Disabling a held button forgets the press, so its release doesn't trip. Enabling leaves it alone,
+    since main.py enables a state's buttons every tick and the release must still trip."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    _fake_button_clock(monkeypatch, HMI)
+    pin = getattr(HMI, pin_name)
+    reader_fn = getattr(HMI, reader_fn_name)
+
+    hardware.pi.reads[pin] = 0
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, False)  # held
+    getattr(HMI, toggle_fn_name)()
+    hardware.pi.reads[pin] = 1
+    assert reader_fn() == (ErrorCode.NORMAL_OPERATION, trips)
+
+
+def test_button_read_failure_while_held_is_not_a_release(hardware, monkeypatch):
+    """A failed read keeps the held state, so the button still trips on its real release afterwards."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    _fake_button_clock(monkeypatch, HMI)
+
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
+    HMI.next_button_pressed()
+    hardware.pi.raise_on_read = RuntimeError("daemon hiccup")
+    assert HMI.next_button_pressed() == (ErrorCode.ERROR_PI_DAEMON_FAILURE, False)
+    hardware.pi.raise_on_read = None
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
     assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
 
 
@@ -227,20 +275,110 @@ def test_button_reader_failure_reports_pi_daemon_error(hardware, reader_fn_name)
     assert pressed is False
 
 
-def test_both_buttons_pressed_simultaneously(hardware, monkeypatch):
-    """The press timeout is shared by both buttons: with both held, the first one
-    read wins and the other is locked out until the timeout expires."""
+def test_both_buttons_released_simultaneously(hardware, monkeypatch):
+    """The timeout is shared by both buttons: with both released together, the first one
+    read wins and the other's release is lost to the lockout."""
     import HMI
     HMI.init_HMI(hardware.pi)
     fake_now = _fake_button_clock(monkeypatch, HMI)
     hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
     hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
+    HMI.next_button_pressed()
+    HMI.pause_button_pressed()
 
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
     assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
     assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
 
+    # A fresh press and release after the timeout is accepted
     fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
+    HMI.pause_button_pressed()
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
     assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+
+def _set_buttons(hardware, HMI, next_held: bool, pause_held: bool) -> None:
+    """Set both button pins on the fake pi. Buttons are active low, so held is a LOW (0) read."""
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0 if next_held else 1
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0 if pause_held else 1
+
+
+def test_both_buttons_trips_on_press_not_release(hardware, monkeypatch):
+    """both_buttons_pressed() trips as soon as both are held, once per dual hold, and not on release."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    _fake_button_clock(monkeypatch, HMI)
+
+    _set_buttons(hardware, HMI, False, False)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    _set_buttons(hardware, HMI, True, False)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)  # only one held
+    _set_buttons(hardware, HMI, True, True)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)   # both held: trips right away
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)  # still held: no repeat
+    _set_buttons(hardware, HMI, False, False)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)  # release doesn't trip
+
+
+def test_both_buttons_held_does_not_retrip_after_timeout(hardware, monkeypatch):
+    """Holding both past the lockout doesn't trip again; one must be let go and re-pressed."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    fake_now = _fake_button_clock(monkeypatch, HMI)
+
+    _set_buttons(hardware, HMI, True, True)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+    fake_now["t"] += 2 * HMI.BUTTON_TIMEOUT_SEC
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+
+    _set_buttons(hardware, HMI, True, False)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    _set_buttons(hardware, HMI, True, True)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+
+def test_both_buttons_held_inside_timeout_trips_when_timeout_ends(hardware, monkeypatch):
+    """A dual hold that starts inside the lockout (e.g. right after a single release) trips once the lockout ends."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    fake_now = _fake_button_clock(monkeypatch, HMI)
+
+    # A Pause release starts the shared lockout
+    _set_buttons(hardware, HMI, False, True)
+    HMI.pause_button_pressed()
+    _set_buttons(hardware, HMI, False, False)
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+    _set_buttons(hardware, HMI, True, True)
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+
+def test_both_buttons_shares_lockout_with_single_buttons(hardware, monkeypatch):
+    """A dual press starts the shared lockout, so a single release right after it is ignored."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    _fake_button_clock(monkeypatch, HMI)
+
+    _set_buttons(hardware, HMI, True, True)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+    _set_buttons(hardware, HMI, False, True)
+    HMI.pause_button_pressed()
+    _set_buttons(hardware, HMI, False, False)
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+
+
+def test_both_buttons_read_failure_reports_pi_daemon_error(hardware):
+    """A pigpio read failure surfaces as a daemon error rather than raising."""
+    hardware.pi.raise_on_read = RuntimeError("daemon gone")
+    import HMI
+    HMI.init_HMI(hardware.pi)
+
+    assert HMI.both_buttons_pressed() == (ErrorCode.ERROR_PI_DAEMON_FAILURE, False)
 
 
 # -------------------- laser control --------------------

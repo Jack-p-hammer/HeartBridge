@@ -725,6 +725,14 @@ def install_fake_main_modules(monkeypatch) -> dict:
         ABORT="",
         KNEEL_FAILURE="",
     )
+    # Trips on the first call only, so main() leaves WAIT on its first loop tick and tests start from STARTUP
+    # like they did before WAIT existed, while a later dual press (PAUSE's reset) stays off unless a test sets it
+    both_calls = {"count": 0}
+
+    def both_buttons_pressed():
+        both_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, both_calls["count"] == 1
+
     hmi_mod = _fake_module(
         "HMI",
         Image=hmi_image,
@@ -744,6 +752,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         disable_lasers=lambda: ErrorCode.NORMAL_OPERATION,
         next_button_pressed=lambda: (ErrorCode.NORMAL_OPERATION, False),
         pause_button_pressed=lambda: (ErrorCode.NORMAL_OPERATION, False),
+        both_buttons_pressed=both_buttons_pressed,
         audio_finished=lambda: True,
     )
     monkeypatch.setitem(sys.modules, "HMI", hmi_mod)

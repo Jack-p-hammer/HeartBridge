@@ -219,13 +219,14 @@ def test_main_routes_kneel_failure_to_kneel_failure_state(monkeypatch):
 # -------------------- startup happy path --------------------
 
 def test_main_starts_in_startup_state(monkeypatch):
-    """The very first tick should run STARTUP's setup (proving state == STARTUP)."""
+    """INIT_STARTUP then WAIT (left on the fake's first dual press) take a tick each, so the third tick
+    runs STARTUP's setup."""
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _Recorder()
     setattr(modules["HMI"], "set_image_audio", set_image_audio)
 
     import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=1)
+    _run_main_for_ticks(monkeypatch, main, max_ticks=3)
 
     assert (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP) in set_image_audio.calls
 
@@ -242,13 +243,13 @@ def test_main_calls_pump_events_every_tick_across_states(monkeypatch):
     set_image_audio = _cascade_fakes(modules)
 
     import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=5)
+    _run_main_for_ticks(monkeypatch, main, max_ticks=7)
 
     # Confirm the run actually spanned multiple different states...
     assert (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP) in set_image_audio.calls
     assert (main.HMI.Image.KNEELING, main.HMI.AudioPrompt.KNEELING) in set_image_audio.calls
     # ...and pump_events() ran on every single one of those ticks, not just once.
-    assert len(pump_events.calls) == 5
+    assert len(pump_events.calls) == 7
 
 
 def test_main_pump_events_warning_does_not_disrupt_routing(monkeypatch):
@@ -313,10 +314,40 @@ def test_main_advances_from_startup_when_next_pressed(monkeypatch):
     setattr(modules["HMI"], "set_image_audio", set_image_audio)
 
     import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=3)
+    _run_main_for_ticks(monkeypatch, main, max_ticks=5)
 
     assert (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP) in set_image_audio.calls
     assert (main.HMI.Image.UNFOLD_1, main.HMI.AudioPrompt.UNFOLD) in set_image_audio.calls
+
+
+# -------------------- WAIT --------------------
+
+def test_main_wait_stays_without_dual_press(monkeypatch):
+    """WAIT only leaves on a dual press: Next or Pause alone doesn't start the run."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, next_pressed=True, pause_pressed=True)
+    setattr(modules["HMI"], "both_buttons_pressed", lambda: (ErrorCode.NORMAL_OPERATION, False))
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+
+    assert set_image_audio.calls == []
+
+
+def test_main_wait_enables_both_buttons(monkeypatch):
+    """WAIT enables both buttons on every tick (after INIT_STARTUP's), since a dual press can't register otherwise."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["HMI"], "both_buttons_pressed", lambda: (ErrorCode.NORMAL_OPERATION, False))
+    enable_next = _Recorder()
+    enable_pause = _Recorder()
+    setattr(modules["HMI"], "enable_next_button", enable_next)
+    setattr(modules["HMI"], "enable_pause_button", enable_pause)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=3)
+
+    assert len(enable_next.calls) == 2
+    assert len(enable_pause.calls) == 2
 
 
 # -------------------- flow: remaining happy-path edges --------------------
@@ -417,8 +448,8 @@ def test_main_flow_compression_does_not_pause_on_next_button_alone(monkeypatch):
     assert (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE) not in set_image_audio.calls
 
 
-def test_main_flow_pause_to_compression_on_next(monkeypatch):
-    """Pause resumes straight back into COMPRESSION on Next, without COMPRESSION_PREP."""
+def test_main_flow_pause_to_compression_on_pause(monkeypatch):
+    """Pause resumes straight back into COMPRESSION on Pause, without COMPRESSION_PREP."""
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _cascade_fakes(modules)
 
@@ -434,22 +465,151 @@ def test_main_flow_pause_to_compression_on_next(monkeypatch):
     assert compression_prep not in calls
 
 
-def test_main_flow_pause_resume_does_not_wait_for_audio(monkeypatch):
-    """Resuming from PAUSE doesn't wait for any audio to finish, unlike the old COMPRESSION_PREP.
-    Audio only stays unfinished once PAUSE is entered, since STARTUP also waits for its audio before advancing."""
+def _pause_entered(modules, set_image_audio) -> bool:
+    """Whether PAUSE's setup has run, read from the set_image_audio recorder."""
+    return modules["HMI"].Image.PAUSE in [image for image, _ in set_image_audio.calls]
+
+
+def test_main_flow_pause_does_not_resume_on_next_alone(monkeypatch):
+    """Next alone no longer resumes from PAUSE: it's only enabled there for the dual-press reset."""
     modules = install_fake_main_modules(monkeypatch)
-    set_image_audio = _cascade_fakes(modules)
-    setattr(modules["HMI"], "audio_finished",
-            lambda: modules["HMI"].Image.PAUSE not in [image for image, _ in set_image_audio.calls])
+    set_image_audio = _cascade_fakes(modules, next_pressed=True)
+    # Pause is pressed to get into PAUSE, then never again
+    setattr(modules["HMI"], "pause_button_pressed",
+            lambda: (ErrorCode.NORMAL_OPERATION, not _pause_entered(modules, set_image_audio)))
 
     import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
 
     calls = set_image_audio.calls
     pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
     compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
     assert pause in calls
-    assert compression in calls[calls.index(pause):]
+    assert compression not in calls[calls.index(pause):]
+
+
+def test_main_flow_pause_dual_press_resets_to_wait(monkeypatch):
+    """A dual press in PAUSE goes to RESET_DEVICE instead of resuming, which retracts the carriage and
+    returns to WAIT once retracted."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    retract_calls = {"count": 0}
+
+    def retract():
+        retract_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, retract_calls["count"] >= 3  # retracted on the third tick
+
+    setattr(modules["actuation"], "retract_carriage", retract)
+    # Dual press on the first read (WAIT) and once PAUSE is entered, so WAIT is left again after the reset
+    both_calls = {"count": 0}
+
+    def both_buttons_pressed():
+        both_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, both_calls["count"] == 1 or _pause_entered(modules, set_image_audio)
+
+    setattr(modules["HMI"], "both_buttons_pressed", both_buttons_pressed)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=30)
+
+    calls = set_image_audio.calls
+    pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    startup = (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP)
+    first_pause = calls.index(pause)
+    # The dual press beat the Pause press: no resume straight back into COMPRESSION after PAUSE...
+    assert calls[first_pause + 1] == startup
+    # ...the carriage was retracted until done, then WAIT started the run again from STARTUP
+    assert retract_calls["count"] >= 3
+    assert calls.count(startup) >= 2
+    assert compression in calls[first_pause:]
+
+
+def test_main_flow_pause_resume_waits_for_audio(monkeypatch):
+    """PAUSE's buttons only turn on once its audio prompt has played through once, so it can't resume before
+    then. Audio only stays unfinished once PAUSE is entered, since earlier states also wait on it."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    setattr(modules["HMI"], "audio_finished", lambda: not _pause_entered(modules, set_image_audio))
+    enable_pause = _Recorder()
+    setattr(modules["HMI"], "enable_pause_button", enable_pause)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
+
+    calls = set_image_audio.calls
+    pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    assert pause in calls
+    assert compression not in calls[calls.index(pause):]
+    # Pause was turned on in WAIT and COMPRESSION, but never in PAUSE
+    assert len(enable_pause.calls) == 2
+
+
+def test_main_buttons_wait_for_audio_before_enabling(monkeypatch):
+    """A state with an unfinished audio prompt neither turns its buttons on nor reads them, so Next held down
+    can't advance it."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    alignment = (modules["HMI"].Image.ALIGNMENT, modules["HMI"].AudioPrompt.ALIGNMENT)
+    setattr(modules["HMI"], "audio_finished", lambda: alignment not in set_image_audio.calls)
+    enable_next = _Recorder()
+    setattr(modules["HMI"], "enable_next_button", enable_next)
+    next_reads = {"count": 0}
+
+    def next_button_pressed():
+        next_reads["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, True
+
+    setattr(modules["HMI"], "next_button_pressed", next_button_pressed)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
+
+    assert set_image_audio.calls[-1] == alignment  # stuck in ALIGNMENT
+    # Next was turned on and read in WAIT (enable only) and UNFOLD_CUT_CLOTHES, but not in ALIGNMENT
+    assert len(enable_next.calls) == 2
+    assert next_reads["count"] == 1
+
+
+def test_main_compression_pause_has_no_audio_lockout(monkeypatch):
+    """Pause is turned on as soon as COMPRESSION starts, so compressions can be paused before their audio
+    prompt has played through once."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    compression = (modules["HMI"].Image.COMPRESSION, modules["HMI"].AudioPrompt.COMPRESSION)
+    setattr(modules["HMI"], "audio_finished", lambda: compression not in set_image_audio.calls)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
+
+    pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
+    assert pause in set_image_audio.calls
+
+
+def test_main_every_state_change_disables_both_buttons(monkeypatch):
+    """Each state change (after INIT_STARTUP) turns both buttons off before the new state runs."""
+    modules = install_fake_main_modules(monkeypatch)
+    _cascade_fakes(modules, pause_pressed=False)
+    events: list[str] = []
+    setattr(modules["HMI"], "disable_next_button", lambda: events.append("disable_next") or ErrorCode.NORMAL_OPERATION)
+    setattr(modules["HMI"], "disable_pause_button", lambda: events.append("disable_pause") or ErrorCode.NORMAL_OPERATION)
+    setattr(modules["HMI"], "set_image_audio",
+            lambda image, prompt: events.append(f"enter {image}") or ErrorCode.NORMAL_OPERATION)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
+
+    # INIT_STARTUP -> WAIT -> STARTUP -> UNFOLD -> ALIGNMENT -> KNEELING -> ZEROING -> COMPRESSION
+    entered = [event for event in events if event.startswith("enter ")]
+    assert entered == ["enter startup", "enter unfold_1", "enter alignment", "enter kneeling", "enter zeroing",
+                       "enter compression"]
+    # One disable pair per state change into WAIT and each of those six states, each just before the state's setup
+    assert events.count("disable_next") == 7
+    assert events.count("disable_pause") == 7
+    for i, event in enumerate(events):
+        if event.startswith("enter "):
+            assert events[i - 2:i] == ["disable_next", "disable_pause"]
 
 
 def test_main_flow_pause_loop_abort_failure_routes_to_abort(monkeypatch):

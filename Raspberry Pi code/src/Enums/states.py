@@ -4,6 +4,8 @@ from enum import Enum, auto
 
 
 class CPRState(Enum):
+    INIT_STARTUP = auto()
+    WAIT = auto()
     STARTUP = auto()
     UNFOLD_CUT_CLOTHES = auto()
     ALIGNMENT = auto()
@@ -14,3 +16,4 @@ class CPRState(Enum):
     PAUSE = auto()
     ABORT = auto()
     KNEEL_FAILURE = auto()
+    RESET_DEVICE = auto()

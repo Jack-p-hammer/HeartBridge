@@ -140,7 +140,8 @@ def main():
             case(CPRState.WAIT):
                 # Wait for Next and Pause to be pressed together before starting
                 if state != prev_state:
-                    # No images yet, TODO: Add a black screen or sm
+                    error = clear_screen()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
                     logging.debug("Press Next and Pause together to start")
 
                 # Loop

@@ -24,7 +24,7 @@ import stepper
 from stepper import LEAD_SCREW_TRAVEL_M, ZEROING_VELOCITY_MPS, RETRACT_VELOCITY_MPS
 
 
-COMPRESSION_DEPTH_CM: float = 5.08 # depth of compressions in cm (2 in, same as demo/jog_compressions.py). AHA adult depth is 2 to 2.4 in
+COMPRESSION_DEPTH_CM: float = 6.35 # depth of compressions in cm (2.5 in, 0.5 in deeper than demo/jog_compressions.py). AHA adult depth is 2 to 2.4 in
 COMPRESSIONS_PER_MIN: float = 110.0 # AHA rate is 100 to 120 per minute, same as demo/jog_compressions.py
 STROKE_SEC: float = 60.0 / COMPRESSIONS_PER_MIN / 2.0 # time for one stroke in one direction, half a compression
 # Compressions work like demo/jog_compressions.py: the moteus is only ever sent the extreme of the current stroke (the

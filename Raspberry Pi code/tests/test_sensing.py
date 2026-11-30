@@ -58,26 +58,10 @@ def _fake_controller(position=0.0, voltage=24.0, raise_on_battery=None) -> "Mote
     return cast("MoteusThread", _FakeMotorController(position, voltage, raise_on_battery))
 
 
-def _raw_adc_bytes_for_force(force_newtons: float) -> bytes:
-    """Compute the 2 raw ADC bytes read_force_sensor() would need to see to
-    report the given force, inverting sensing.py's raw -> voltage -> force
-    conversion (10-bit ADC, 5V reference, 1V = 100N placeholder scale).
-    """
-    raw = round(force_newtons / 100.0 / 5.0 * 1024)
-    return bytes([(raw >> 8) & 0x03, raw & 0xFF])
-
-
 # -------------------- init_sensors: failure paths --------------------
 
 def test_init_sensors_fails_when_i2c_unavailable(hardware):
     hardware.i2c_connect_error = RuntimeError("i2c bus unavailable")
-    import sensing
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-
-
-def test_init_sensors_fails_when_tof_sensor_unavailable(hardware):
-    hardware.tof_connect_error = RuntimeError("ToF sensor not responding")
     import sensing
 
     assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
@@ -99,51 +83,29 @@ def test_init_sensors_fails_when_rotary_encoder_unreadable(hardware, caplog):
     assert "Rotary encoder absolute zeroing failed" in caplog.text
 
 
-def test_init_sensors_fails_when_tof_sensor_unreadable(hardware, caplog):
-    """The ToF constructs fine but its absolute zero read raises: an init failure, not an exception."""
-    hardware.tof.raise_on_read = RuntimeError("device not found")
-    import sensing
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-    assert "ToF absolute zeroing failed" in caplog.text
-
-
-def test_init_sensors_stores_tof_sensor_for_reads(hardware):
-    """Regression test: init_sensors() must construct the sensor as adafruit_vl53l0x.VL53L0X (the fake
-    library only has that exact name) and store it in the `_vl53` global that read_ToF_sensor() reads.
-    Both were once misspelled (`VL53l0X`, `_vl61`), which crashed init and every later ToF read."""
-    hardware.tof.range = 42
-    import sensing
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
-    assert getattr(sensing, "_vl53") is hardware.tof
-    assert sensing.ToF_absolute_zero_position == 42
-    assert sensing.read_ToF_sensor() == 42
-
-
-def test_init_sensors_fails_when_force_sensor_unreadable(hardware, caplog):
-    """The force sensor zero read raising (ADC on the I2C bus) is an init failure, not an exception."""
-    hardware.i2c.raise_on_read = TimeoutError("i2c bus timeout")
-    import sensing
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-    assert "Force sensor zeroing failed" in caplog.text
-
-
 # -------------------- init_sensors: happy path --------------------
 
-def test_init_sensors_captures_absolute_zero_positions(hardware):
-    """Startup should snapshot the rotary/ToF/force readings as the absolute zero."""
-    hardware.tof.range = 15
-    hardware.i2c.adc_bytes = bytes([0, 0])  # 0V -> 0N
+def test_init_sensors_captures_absolute_zero_position(hardware):
+    """Startup should snapshot the rotary reading as both the absolute zero and the (not yet zeroed) zero."""
     import sensing
 
     error = init_sensing(sensing, _fake_controller(position=0.25), hardware)
 
     assert error == ErrorCode.NORMAL_OPERATION
     assert sensing.rotary_absolute_zero_position == 0.25
-    assert sensing.ToF_absolute_zero_position == 15
-    assert sensing.force_zero_value == pytest.approx(0.0)
+    assert sensing.rotary_zero_position == 0.25
+
+
+def test_init_sensors_ignores_deprecated_tof_and_force_sensors(hardware):
+    """The ToF sensor and the force sensor's ADC are DEPRICATED: init succeeds with neither present, and never
+    reads the ADC."""
+    hardware.tof_connect_error = RuntimeError("ToF sensor not responding")
+    hardware.tof.raise_on_read = RuntimeError("device not found")
+    hardware.i2c.raise_on_read = TimeoutError("i2c bus timeout")  # only the ADC reads the bus directly
+    import sensing
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert hardware.i2c.reads == []
 
 
 def test_init_sensors_integrates_with_real_motor_controller(hardware):
@@ -169,22 +131,6 @@ def test_init_sensors_integrates_with_real_motor_controller(hardware):
 
 # -------------------- individual sensor reads --------------------
 
-def test_read_force_sensor_converts_adc_reading(hardware):
-    hardware.i2c.adc_bytes = _raw_adc_bytes_for_force(250.0)
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-
-    assert sensing.read_force_sensor() == pytest.approx(250.0)
-
-
-def test_read_tof_sensor_returns_configured_range(hardware):
-    hardware.tof.range = 42
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-
-    assert sensing.read_ToF_sensor() == 42
-
-
 def test_read_imu_returns_configured_acceleration(hardware):
     hardware.imu.acceleration = (1.0, 2.0, 3.0)
     import sensing
@@ -195,22 +141,54 @@ def test_read_imu_returns_configured_acceleration(hardware):
 
 # -------------------- read_sensors: validation --------------------
 
-def test_read_sensors_normal_operation_within_limits(hardware):
-    """Default harness state (0 force, 0 position, 9.81 accel) is within every limit."""
+@pytest.mark.parametrize("control_mode", [ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT])
+def test_read_sensors_normal_operation_within_limits(hardware, control_mode):
+    """Default harness state (0 position, 9.81 accel, no chest contact) is within every limit."""
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
 
-    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    assert sensing.read_sensors(control_mode) == ErrorCode.NORMAL_OPERATION
 
 
-def test_read_sensors_detects_zeroing_finished(hardware):
-    """Force past the zeroing threshold (but under the zeroing sensor limit) should
-    report ZEROING_FINISHED during a zeroing read."""
-    hardware.i2c.adc_bytes = _raw_adc_bytes_for_force(40.0)  # > 35N threshold, < 52.5N limit
+def test_read_sensors_detects_zeroing_finished(hardware, monkeypatch):
+    """Chest contact should report ZEROING_FINISHED during a zeroing read."""
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
+
+
+@pytest.mark.parametrize("control_mode", [ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT])
+def test_read_sensors_ignores_chest_contact_outside_zeroing(hardware, monkeypatch, control_mode):
+    """The plunger is on the chest throughout compressions, so contact only finishes zeroing, nothing else."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
+
+    assert sensing.read_sensors(control_mode) == ErrorCode.NORMAL_OPERATION
+
+
+def test_chest_contact_placeholder_never_detects_contact(hardware):
+    """Until motor current sensing is ported, nothing detects the chest, so zeroing can't finish (it ends in a
+    timeout or max extension instead). Update this test when current sensing replaces the placeholder."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    assert sensing._chest_contact_detected() is False
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.NORMAL_OPERATION
+
+
+def test_read_sensors_ignores_deprecated_tof_and_force_sensors(hardware):
+    """The DEPRICATED ToF and force sensors are never read: both failing doesn't affect read_sensors()."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    hardware.tof.raise_on_read = RuntimeError("device not found")
+    hardware.i2c.raise_on_read = TimeoutError("i2c bus timeout")
+
+    for control_mode in (ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT):
+        assert sensing.read_sensors(control_mode) == ErrorCode.NORMAL_OPERATION
+    assert hardware.i2c.reads == []
 
 
 def test_read_sensors_accel_within_tolerance_is_normal_operation(hardware):
@@ -225,7 +203,7 @@ def test_read_sensors_accel_within_tolerance_is_normal_operation(hardware):
 def test_read_sensors_detects_accel_over_limit(hardware):
     """IMU shift detection: an orientation beyond the tolerance band is a kneel
     failure specifically, not the generic ERROR_SENSOR_FAILURE (contrast with
-    test_read_sensors_detects_position_disagreement below, a non-IMU failure)."""
+    test_read_sensors_detects_imu_disconnect_mid_operation below, a non-kneel failure)."""
     hardware.imu.acceleration = (0.0, 0.0, 20.0)  # exceeds the 9.81 compression limit
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
@@ -233,17 +211,15 @@ def test_read_sensors_detects_accel_over_limit(hardware):
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
 
-def test_read_sensors_detects_position_disagreement(hardware):
-    """Rotary and ToF should agree on how far each has moved since zeroing; a
-    large mismatch between the two is a sensor failure."""
+def test_read_sensors_chest_contact_outranks_kneel_failure_like_before(hardware, monkeypatch):
+    """Same precedence the force sensor had: a zeroing read with chest contact reports ZEROING_FINISHED even
+    if the IMU is out of range. Pinned here so a change to that precedence is a deliberate one."""
+    hardware.imu.acceleration = (0.0, 0.0, 20.0)
     import sensing
-    controller = _FakeMotorController(position=0.0)
-    init_sensing(sensing, cast("MoteusThread", controller), hardware)  # zeroes both sensors to their readings at init
-    controller.position = 1.0  # rotary now reports 10mm of ball screw travel since zeroing
-    # hardware.tof.range is left unchanged, so ToF reports no travel at all --
-    # a 10mm disagreement, far past the 2mm threshold
+    init_sensing(sensing, _fake_controller(), hardware)
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
-    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
 
 
 def test_read_sensors_rejects_invalid_control_mode(hardware):
@@ -251,25 +227,6 @@ def test_read_sensors_rejects_invalid_control_mode(hardware):
     init_sensing(sensing, _fake_controller(), hardware)
 
     assert sensing.read_sensors(ControlMode.HOLD_POSITION) == ErrorCode.ERROR_SENSOR_FAILURE
-
-
-def test_read_sensors_detects_i2c_read_failure_mid_operation(hardware):
-    """A transient I2C error on a read (after a previously successful init) is
-    reported as a sensor failure rather than raising out of read_sensors()."""
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-    hardware.i2c.raise_on_read = TimeoutError("i2c bus timeout")
-
-    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
-
-
-def test_read_sensors_detects_tof_disconnect_mid_operation(hardware):
-    """The ToF sensor failing after a previously successful init is a sensor failure."""
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-    hardware.tof.raise_on_read = RuntimeError("device not found")
-
-    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
 
 
 def test_read_sensors_detects_rotary_encoder_failure_mid_operation(hardware, caplog):
@@ -294,20 +251,21 @@ def test_read_sensors_detects_imu_disconnect_mid_operation(hardware):
 
 # -------------------- zero_position --------------------
 
-def test_zero_position_captures_current_position_once_zeroing_finishes(hardware):
-    hardware.i2c.adc_bytes = _raw_adc_bytes_for_force(40.0)  # past the zeroing threshold
+def test_zero_position_captures_current_position_once_zeroing_finishes(hardware, monkeypatch):
     import sensing
-    init_sensing(sensing, _fake_controller(position=1.0), hardware)
-    hardware.tof.range = 10  # 1.0 rotation is 10mm of ball screw travel
+    controller = _FakeMotorController(position=0.0)
+    init_sensing(sensing, cast("MoteusThread", controller), hardware)
+    controller.position = 1.0  # the plunger has moved since startup
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
     assert sensing.rotary_zero_position == pytest.approx(1.0)
-    assert sensing.ToF_zero_position == 10
     assert sensing.get_rotary_zero_position() == pytest.approx(1.0)
+    assert sensing.get_rotary_absolute_zero_position() == pytest.approx(0.0)  # the startup position is kept
 
 
 def test_zero_position_fails_when_zeroing_not_finished(hardware):
-    """With force still under the zeroing threshold, zeroing hasn't finished yet."""
+    """With no chest contact detected, zeroing hasn't finished yet."""
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
 
@@ -323,16 +281,6 @@ def test_zero_rotary_encoder_reports_read_failure(hardware, caplog):
 
     assert sensing.zero_rotary_encoder() == ErrorCode.ERROR_SENSOR_FAILURE
     assert "Failed to zero rotary encoder" in caplog.text
-
-
-def test_zero_tof_sensor_reports_read_failure(hardware, caplog):
-    """zero_ToF_sensor() reports a read that raises as a sensor failure rather than raising."""
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-    hardware.tof.raise_on_read = RuntimeError("device not found")
-
-    assert sensing.zero_ToF_sensor() == ErrorCode.ERROR_SENSOR_FAILURE
-    assert "Failed to zero ToF sensor" in caplog.text
 
 
 # -------------------- battery_check --------------------

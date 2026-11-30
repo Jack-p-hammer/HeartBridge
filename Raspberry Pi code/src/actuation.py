@@ -19,7 +19,7 @@ import math
 import sensing
 from Enums.error_codes import ErrorCode
 from Enums.control_modes import ControlMode
-from moteus_thread import MoteusThread, CONTROLLER_ID
+from moteus_thread import BALL_SCREW_TRAVEL_M, MoteusThread, CONTROLLER_ID
 import stepper
 from stepper import LEAD_SCREW_TRAVEL_M, ZEROING_VELOCITY_MPS, RETRACT_VELOCITY_MPS
 
@@ -36,6 +36,8 @@ COMPRESSION_SPEED_MPS: float = 1.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC
 COMPRESSION_ACCEL_MPS2: float = 4.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC ** 2 # acceleration cap, meters per second squared
 EXTENSION_STROKE_LIMIT_M: float = LEAD_SCREW_TRAVEL_M # maximum carriage extension in meters, zeroing fails if the chest isn't found by here
 
+# Stop short of the end of travel, since the plunger coasts a little past the limit after the stop is commanded
+EXTENSION_LIMIT_M: float = BALL_SCREW_TRAVEL_M - 0.005  # meters below the startup position
 # 1.5x buffer on top of the time to reach max extension, for accel ramps. TODO: Tune
 ZEROING_TIMEOUT_SEC: float = 1.5 * EXTENSION_STROKE_LIMIT_M / ZEROING_VELOCITY_MPS # maximum time to spend zeroing, in seconds
 
@@ -184,17 +186,18 @@ def zeroing() -> ErrorCode:
     return result
 
 
-def init_compressions() -> ErrorCode:
+def init_compressions() -> tuple[ErrorCode, float]:
     """Perform pre-compressions setup. Non-blocking.
 
     Returns:
         ErrorCode: Normal operation
+        float: The start time of the compressions
     """
     global compression_start_time
     compression_start_time = time.monotonic()
     logging.debug("Compressions initialized")
     
-    return ErrorCode.NORMAL_OPERATION
+    return ErrorCode.NORMAL_OPERATION, compression_start_time
 
 
 def compressions() -> ErrorCode:
@@ -204,7 +207,7 @@ def compressions() -> ErrorCode:
         ErrorCode: Normal operation while compressing, ERROR_SENSOR_FAILURE if sensor failure detected
     """
     global _motor_controller
-    
+
     # Read sensors
     error = sensing.read_sensors(ControlMode.COMPRESSIONS)
     if error == ErrorCode.ERROR_IMU_KNEEL_FAILURE:
@@ -344,7 +347,7 @@ def reset_motor() -> ErrorCode:
 
 def abort_compressions() -> ErrorCode:
     """Return plunger to the top of its ball screw travel for compressions abort. Non-blocking.
-    NOTE: This does not move the carriage, since PAUSE also calls this every tick. Use retract_carriage() to fully retract.
+    NOTE: This does not move the carriage. Use retract_carriage() to fully retract.
 
     Returns:
         ErrorCode: Normal operation if successful, ERROR_ZEROING_FAILURE if failed

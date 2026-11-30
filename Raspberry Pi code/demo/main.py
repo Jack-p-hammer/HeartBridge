@@ -540,10 +540,9 @@ def main():
                                                 COMPRESSION_AUDIO_REPEAT_DELAY_SEC)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     # Restart the compression waveform at the top of its stroke, including on resume from PAUSE
-                    error = actuation.init_compressions()
+                    # Start of this run of compressions, shared with the CPR timer; the timer is drawn on the first loop tick
+                    error, compression_start = actuation.init_compressions()
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    # Start of this run of compressions; the timer is drawn on the first loop tick
-                    compression_start = time.monotonic()
                     shown_sec = None
 
                 # Loop

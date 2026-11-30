@@ -27,6 +27,7 @@ one that imports it. Any of the three can be imported first in a test.
 import logging
 import os
 import sys
+import time
 import types
 from pathlib import Path
 from typing import Optional
@@ -681,10 +682,6 @@ def hardware():
 def init_sensing(sensing, motor_controller, harness: HardwareHarness):
     """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware.
 
-    The ToF sensor is not pre-wired: init_sensors() must construct it and store it in
-    the `_vl53` global that read_ToF_sensor() reads, so these tests catch that wiring
-    breaking (see test_init_sensors_stores_tof_sensor_for_reads).
-
     e.g.:
         init_sensing(sensing, actuation.get_motor_controller(), hardware)
     """
@@ -727,7 +724,9 @@ def install_fake_main_modules(monkeypatch) -> dict:
         get_motor_controller=lambda: None,
         init_zeroing=lambda: ErrorCode.NORMAL_OPERATION,
         zeroing=lambda: ErrorCode.NORMAL_OPERATION,
-        init_compressions=lambda: ErrorCode.NORMAL_OPERATION,
+        # Looks time.monotonic up on each call, so a test that patches main.time.monotonic (the same module) gets
+        # its fake clock here too
+        init_compressions=lambda: (ErrorCode.NORMAL_OPERATION, time.monotonic()),
         compressions=lambda: ErrorCode.NORMAL_OPERATION,
         pause_compressions=lambda: ErrorCode.NORMAL_OPERATION,
         abort_compressions=lambda: ErrorCode.NORMAL_OPERATION,
@@ -780,6 +779,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         pump_events=lambda: ErrorCode.NORMAL_OPERATION,
         set_image_audio=lambda image, prompt: ErrorCode.NORMAL_OPERATION,
         set_image=lambda image: ErrorCode.NORMAL_OPERATION,
+        clear_screen=lambda: ErrorCode.NORMAL_OPERATION,
         draw_timer=lambda elapsed_sec: ErrorCode.NORMAL_OPERATION,
         enable_next_button=lambda: ErrorCode.NORMAL_OPERATION,
         disable_next_button=lambda: ErrorCode.NORMAL_OPERATION,

@@ -58,19 +58,20 @@ Format: `case -> result`.
   True. audio-less state -> True. no prompt ever played -> True.
 
 ### Sensing tests
-- init_sensors(): I2C/ToF (VL53L0X)/IMU unavailable -> ERROR_INIT_FAILURE.
-  rotary/ToF/force absolute-zero read raises -> ERROR_INIT_FAILURE.
-  healthy hardware -> NORMAL_OPERATION, absolute-zero positions captured.
-- read_force_sensor()/read_ToF_sensor()/read_IMU(): raw ADC bytes/ToF
-  range/IMU accel -> matching converted value.
-- read_sensors(): within limits -> NORMAL_OPERATION. force past zeroing
-  threshold -> ZEROING_FINISHED. IMU beyond tolerance, rotary/ToF
-  disagreement, or invalid mode -> ERROR_SENSOR_FAILURE. I2C/rotary/ToF/IMU
-  raises mid-operation -> ERROR_SENSOR_FAILURE.
-- zero_position(): zeroing finished -> position captured, NORMAL_OPERATION.
-  zeroing in progress -> ERROR_SENSOR_FAILURE.
-- zero_rotary_encoder()/zero_ToF_sensor(): read raises ->
-  ERROR_SENSOR_FAILURE, never raises.
+- init_sensors(): I2C/IMU unavailable -> ERROR_INIT_FAILURE. rotary
+  absolute-zero read raises -> ERROR_INIT_FAILURE. healthy hardware ->
+  NORMAL_OPERATION, rotary absolute zero captured. the DEPRICATED ToF and
+  force sensor (ADC) missing or failing -> still NORMAL_OPERATION, ADC never read.
+- read_IMU(): IMU accel -> same value.
+- read_sensors(): within limits, in every mode -> NORMAL_OPERATION. chest
+  contact (sensing._chest_contact_detected(), patched) while zeroing ->
+  ZEROING_FINISHED, even with the IMU out of range; outside zeroing -> ignored.
+  the placeholder never detects contact. IMU beyond tolerance ->
+  ERROR_IMU_KNEEL_FAILURE. invalid mode, or rotary/IMU raises mid-operation
+  -> ERROR_SENSOR_FAILURE. ToF/ADC failing -> ignored, ADC never read.
+- zero_position(): zeroing finished -> rotary position captured, absolute
+  zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
+- zero_rotary_encoder(): read raises -> ERROR_SENSOR_FAILURE, never raises.
 - battery_check(): healthy/low/unreadable voltage -> NORMAL_OPERATION /
   ERROR_LOW_BATTERY / ERROR_MOTOR_FAILURE.
 - check_lead_screw_position(): encoders within tolerance of the command, or
@@ -85,16 +86,23 @@ Format: `case -> result`.
   returns without raising.
 - init_steppers(): any one pigpio setup call (pin mode, STEP/DIR/EN write,
   waveform clear) raises -> ERROR_INIT_FAILURE.
-- init_zeroing()/init_compressions(): records start time.
+- init_zeroing()/init_compressions(): records start time. init_compressions()
+  also returns it.
 - zeroing(): timeout / motor error / max extension -> matching error.
   pigpio failure while lowering the carriage -> ERROR_MOTOR_FAILURE, steppers
-  halted. healthy sensors -> NORMAL_OPERATION.
+  halted. healthy sensors -> NORMAL_OPERATION. chest contact ->
+  ZEROING_FINISHED, steppers halted.
 - stepper.update(): pigpio rejects a waveform, or any one pigpio call (read
   playing wave, delete wave, DIR write, add pulses, create wave, send wave)
   raises -> ERROR_MOTOR_FAILURE.
-- computeCompressionSetpoint(): time in 0.56s cycle -> flat, ramp, plateau,
-  ramp, repeat. exact segment-boundary instants -> correct value, not off by
-  one segment.
+- computeCompressionSetpoint(): the extreme of the current stroke, the bottom
+  for the first STROKE_SEC of each cycle and the top for the second, repeating.
+  init_compressions() (every COMPRESSION entry, including a resume) restarts
+  it at the start of a down stroke, wherever the previous run was.
+- speed and acceleration caps: each stroke takes exactly STROKE_SEC. a
+  COMPRESSIONS target without both caps -> ERROR_MOTOR_FAILURE.
+- computeCompressionSetpoint_streamed_deprecated(): thirds trapezoid down and
+  up, continuous, velocity matches the position's rate of change.
 - compressions()/pause_compressions(): healthy / sensor failure / motor
   failure -> NORMAL_OPERATION / ERROR_SENSOR_FAILURE / ERROR_MOTOR_FAILURE.
   IMU kneel failure -> passed through unchanged, not ERROR_SENSOR_FAILURE.
@@ -119,9 +127,14 @@ Format: `case -> result`.
 - Pause button (not Next) -> COMPRESSION to PAUSE. Next -> PAUSE to
   COMPRESSION_PREP. Next -> KNEEL_FAILURE to ALIGNMENT.
 - Error routing: battery failure in STARTUP; zeroing or sensor failure in
-  ZEROING; sensor failure in COMPRESSION/PAUSE -> ABORT. motor failure from
-  abort_compressions() in PAUSE's ongoing loop (not just its setup) ->
-  ABORT. IMU kneel in ZEROING/COMPRESSION/PAUSE -> KNEEL_FAILURE.
+  ZEROING; sensor failure in COMPRESSION/PAUSE -> ABORT. clear_screen()
+  failure in WAIT -> ABORT. IMU kneel in ZEROING/COMPRESSION/PAUSE ->
+  KNEEL_FAILURE.
+- PAUSE: pause_compressions() once in setup, abort_compressions() never
+  (plunger holds at the zeroed position, not the top of the ball screw).
+- COMPRESSION: every entry, including a resume from PAUSE, calls
+  init_compressions() (waveform restarts at the top of the stroke).
+- WAIT: clear_screen() on every entry, at power-up and after a reset.
 - KNEEL_FAILURE setup: repeated IMU kneel from pause_compressions() ->
   screen still shown, no loop. any other error -> ABORT.
 - KNEEL_FAILURE loop: no Next press -> stays put, no ALIGNMENT transition,

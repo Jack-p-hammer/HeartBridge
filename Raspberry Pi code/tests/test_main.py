@@ -65,8 +65,8 @@ class _Recorder:
 def _fail_n_times(n, failure_result, then_result=ErrorCode.NORMAL_OPERATION):
     """Build a zero-arg fake that returns `failure_result` for its first `n`
     calls, then `then_result` after. Use for a function called from two
-    different states (e.g. actuation.abort_compressions(), which both PAUSE's
-    loop and ABORT's own setup call) when only a bounded number of failures
+    different states (e.g. actuation.abort_compressions(), which both
+    RESET_DEVICE's and ABORT's setups call) when only a bounded number of failures
     should happen -- failing it forever can make the second call site's setup
     never complete either, an infinite busy-loop that never reaches
     time.sleep() (see conversation, same issue as the KNEEL_FAILURE/
@@ -612,24 +612,83 @@ def test_main_every_state_change_disables_both_buttons(monkeypatch):
             assert events[i - 2:i] == ["disable_next", "disable_pause"]
 
 
-def test_main_flow_pause_loop_abort_failure_routes_to_abort(monkeypatch):
-    """PAUSE's ongoing loop (not just its setup) calls actuation.abort_compressions()
-    every tick; a motor failure there should route to ABORT.
-
-    Only fails on the first call (from PAUSE's loop): ABORT's own setup also
-    calls abort_compressions(), so failing it forever would recreate the same
-    busy-loop the KNEEL_FAILURE/pause_compressions() case hit earlier (see
-    conversation) -- ABORT's setup would never reach set_image_audio().
-    """
+def test_main_pause_holds_at_zeroed_position_without_aborting(monkeypatch):
+    """PAUSE sends the plunger back to the zeroed position once, in its setup, and leaves it there: its loop
+    never calls abort_compressions(), which would send the plunger to the top of the ball screw instead."""
     modules = install_fake_main_modules(monkeypatch)
-    setattr(modules["actuation"], "abort_compressions", _fail_n_times(1, ErrorCode.ERROR_MOTOR_FAILURE))
     set_image_audio = _cascade_fakes(modules)
+    # Pause is pressed to get into PAUSE, then never again, so PAUSE's loop keeps running
+    setattr(modules["HMI"], "pause_button_pressed",
+            lambda: (ErrorCode.NORMAL_OPERATION, not _pause_entered(modules, set_image_audio)))
+    pause_compressions = _Recorder()
+    setattr(modules["actuation"], "pause_compressions", pause_compressions)
+    abort_compressions = _Recorder()
+    setattr(modules["actuation"], "abort_compressions", abort_compressions)
 
     import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
 
-    assert (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE) in set_image_audio.calls
-    assert (main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT) in set_image_audio.calls
+    assert _pause_entered(modules, set_image_audio)
+    assert set_image_audio.calls[-1] == (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)  # still paused
+    assert len(pause_compressions.calls) == 1
+    assert abort_compressions.calls == []
+
+
+def test_main_compression_restarts_waveform_on_every_entry(monkeypatch):
+    """Every entry into COMPRESSION, including a resume from PAUSE, calls actuation.init_compressions(), so each
+    run of compressions starts at the top of the waveform instead of wherever the clock happens to be."""
+    modules = install_fake_main_modules(monkeypatch)
+    _cascade_fakes(modules, pause_pressed=True)  # pause and resume back and forth
+    init_compressions = {"count": 0}
+
+    def fake_init_compressions():
+        init_compressions["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, 0.0
+
+    setattr(modules["actuation"], "init_compressions", fake_init_compressions)
+    entries = _Recorder()
+    setattr(modules["HMI"], "set_image_audio", entries)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=25)
+
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    assert entries.calls.count(compression) >= 2
+    assert init_compressions["count"] == entries.calls.count(compression)
+
+
+def test_main_wait_clears_screen_on_every_entry(monkeypatch):
+    """WAIT blanks the screen when entered, both at power-up and after a reset from PAUSE."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    setattr(modules["actuation"], "retract_carriage", lambda: (ErrorCode.NORMAL_OPERATION, True))
+    both_calls = {"count": 0}
+
+    def both_buttons_pressed():
+        both_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, both_calls["count"] == 1 or _pause_entered(modules, set_image_audio)
+
+    setattr(modules["HMI"], "both_buttons_pressed", both_buttons_pressed)
+    clear_screen = _Recorder()
+    setattr(modules["HMI"], "clear_screen", clear_screen)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=30)
+
+    startup = (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP)
+    assert set_image_audio.calls.count(startup) >= 2  # WAIT was entered again after the reset
+    assert len(clear_screen.calls) == set_image_audio.calls.count(startup)
+
+
+def test_main_wait_clear_screen_failure_routes_to_abort(monkeypatch):
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    setattr(modules["HMI"], "clear_screen", lambda: ErrorCode.ERROR_PYGAME_FAILURE)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=10)
+
+    assert set_image_audio.calls == [(main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT)]
 
 
 def test_main_flow_kneel_failure_to_alignment_on_next(monkeypatch):

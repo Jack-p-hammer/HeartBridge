@@ -335,10 +335,13 @@ def test_init_compressions_sets_start_time(hardware):
     import actuation
 
     before = time.monotonic()
-    assert actuation.init_compressions() == ErrorCode.NORMAL_OPERATION
+    error, start_time = actuation.init_compressions()
     after = time.monotonic()
 
+    assert error == ErrorCode.NORMAL_OPERATION
     assert before <= actuation.compression_start_time <= after
+    # The returned start time is the one compressions() runs the waveform from, so main.py's CPR timer matches it
+    assert start_time == actuation.compression_start_time
 
 
 # -------------------- zeroing --------------------
@@ -561,6 +564,27 @@ def test_zeroing_succeeds_when_sensors_healthy(hardware):
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
 
 
+def test_zeroing_finishes_and_halts_on_chest_contact(hardware, monkeypatch):
+    """Chest contact reported by sensing (the hook motor current sensing will fill in) finishes zeroing and halts
+    the steppers there."""
+    import time
+    import actuation
+    import sensing
+    import stepper
+    actuation.init_motor()
+    actuation.init_steppers(hardware.pi)
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    actuation.init_zeroing()
+    time.sleep(0.05)  # let the background command loop complete its first tick
+    halts: list[bool] = []
+    real_halt = stepper.halt
+    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
+
+    assert actuation.zeroing() == ErrorCode.ZEROING_FINISHED
+    assert halts
+
+
 # -------------------- motor directions --------------------
 
 def test_gear_trains_reverse_both_motors(hardware):
@@ -655,6 +679,26 @@ def test_compute_compression_setpoint_flips_between_stroke_ends(hardware, monkey
     for t, position in expected:
         fake_time["t"] = t
         assert actuation.computeCompressionSetpoint() == pytest.approx(position), t
+
+
+@pytest.mark.parametrize("stroke_fraction", [0.0, 0.5, 1.0, 1.5, 7.25])
+def test_init_compressions_restarts_waveform_at_down_stroke(hardware, monkeypatch, stroke_fraction):
+    """Each init_compressions() (every entry into COMPRESSION, including a resume from PAUSE) restarts the waveform:
+    the next setpoint is the start of a down stroke, wherever the previous run's waveform was, and the timing of the
+    stroke after it is measured from the new start, not the old one."""
+    import actuation
+
+    fake_time = {"t": 0.0}
+    monkeypatch.setattr(actuation.time, "monotonic", lambda: fake_time["t"])
+    depth = actuation.COMPRESSION_DEPTH_CM / 100.0
+    stroke = actuation.STROKE_SEC
+    actuation.init_compressions()  # the previous run
+
+    fake_time["t"] = stroke_fraction * stroke + 0.25 * stroke  # resume a quarter stroke into any part of the old cycle
+    actuation.init_compressions()
+    assert actuation.computeCompressionSetpoint() == pytest.approx(depth)
+    fake_time["t"] += 1.5 * stroke  # halfway through the up stroke after the new start (clear of the boundary)
+    assert actuation.computeCompressionSetpoint() == pytest.approx(0.0)
 
 
 def test_compression_caps_make_each_stroke_take_stroke_sec(hardware):
@@ -793,7 +837,7 @@ def test_compressions_streamed_deprecated_sends_position_and_velocity(hardware):
 
 
 def test_compressions_fails_on_sensor_error(hardware):
-    """A non-IMU sensor failure (here, rotary/ToF position disagreement) should
+    """A non-IMU-kneel sensor failure (here, the IMU read itself failing) should
     convert to the generic ERROR_SENSOR_FAILURE -- contrast with
     test_compressions_propagates_imu_kneel_failure below, where an IMU-specific
     failure is passed through unchanged instead."""
@@ -802,9 +846,8 @@ def test_compressions_fails_on_sensor_error(hardware):
     import sensing
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    hardware.moteus_controller.position = 1.0  # 10mm of ball screw travel
-    hardware.tof.range = 0  # ToF disagrees by 10mm, far past the 2mm threshold
-    time.sleep(0.05)  # let the background command loop pick up the new position
+    hardware.imu.raise_on_read = RuntimeError("device not found")
+    time.sleep(0.05)  # let the background command loop complete its first tick
 
     assert actuation.compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 
@@ -860,9 +903,8 @@ def test_pause_compressions_fails_on_sensor_error(hardware):
     import sensing
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    hardware.moteus_controller.position = 1.0
-    hardware.tof.range = 0
-    time.sleep(0.05)  # let the background command loop pick up the new position
+    hardware.imu.raise_on_read = RuntimeError("device not found")
+    time.sleep(0.05)  # let the background command loop complete its first tick
 
     assert actuation.pause_compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 

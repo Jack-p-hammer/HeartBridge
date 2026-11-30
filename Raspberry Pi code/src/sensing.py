@@ -1,6 +1,8 @@
 # sensing.py
 """
-Library of functions for reading and validating sensor readings, including the force sensor, rotary encoder, time-of-flight sensor, and IMU. These functions are non-blocking.
+Library of functions for reading and validating sensor readings: the rotary encoder (from the moteus) and the IMU. These functions are non-blocking.
+The force sensor (ADC) and time-of-flight sensor are DEPRICATED, in favor of chest detection by motor current sensing (see
+_chest_contact_detected()). Their read functions are kept for reference but are not called.
 
 All functions that read sensors return a value assuming a successful read. All reading validation functions return an error code indicating whether the readings are valid or not. Therefore, try/except blocks are used when calling the read functions, all of which is done through the read_sensors() function, which is called by the main loop.
 
@@ -18,7 +20,7 @@ from adafruit_bno08x.i2c import BNO08X_I2C
 
 # Internal imports
 from Enums.error_codes import ErrorCode
-from moteus_thread import MoteusThread, BLDC_ROTATIONS_PER_M
+from moteus_thread import MoteusThread
 from Enums.control_modes import ControlMode
 
 # Global variables for shared sensor instances
@@ -28,11 +30,7 @@ _bno: BNO08X_I2C
 _i2c: busio.I2C
 _motor_controller: MoteusThread
 
-# Futureproofing for a possible MUX on our I2C ADC
-# Low - Force Sensor
-# High - Battery Voltage
-ADC_MUX_SIG_PIN = 19
-
+# DEPRICATED - NO MORE ADC
 # I2C address for the analog-to-digital converter. TODO: Use the I2C_scanner.py script to verify this!
 ADC_ADDR = 0x48   # A0 variant: device code 1001 + address bits 000
 ADC_VDD: float = 5.0  # 5V reference voltage for the ADC, used to convert the raw ADC reading to a voltage value
@@ -41,10 +39,11 @@ ADC_BITS: int = 10
 # Battery voltage threshold for low battery detection. TODO: Calibrate this value based on actual battery performance.
 BATTERY_THRESHOLD_V: float = 21.6  # 6S LiPo battery, 3.6V per cell minimum, 4.2V per cell maximum. 6S = 21.6V minimum, 25.2V maximum.
 
-ZEROING_FORCE_THRESHOLD_N: float = 35.0  # Newtons, threshold for detecting contact with the patient during zeroing
-COMPRESSION_FORCE_THRESHOLD_N: float = 500.0  # Newtons
-
-POSITION_DISAGREE_THRESHOLD_MM: int = 2 # Millimeters
+# DEPRICATED - NO MORE FORCE SENSOR OR ToF
+# ZEROING_FORCE_THRESHOLD_N: float = 50.0  # Newtons, threshold for detecting contact with the patient during zeroing
+# COMPRESSION_FORCE_THRESHOLD_N: float = 500.0  # Newtons
+# POSITION_DISAGREE_THRESHOLD_MM: int = 2 # Millimeters
+ZEROING_CURRENT_THRESHOLD_A: float = 0.5  # Amps, threshold for detecting contact with the patient during zeroing
 
 # Lead screw encoder tolerances, see check_lead_screw_position()
 STEPPER_POSITION_TOLERANCE_M: float = 0.001  # meters, max allowed disagreement between commanded and encoder position. TODO: Tune
@@ -63,18 +62,14 @@ force_zero_value: float = 0.0 # Newtons, force sensor reading under no load
 # Not including position setpoints because those are validated against e/o
 @dataclasses.dataclass()
 class SensorLimits:
-    force: float  # Force sensor reading in Newtons
     accel: tuple[float, float, float]  # IMU accelerometer readings in m/s^2 (x, y, z)
 
 # Define setpoints for zeroing and compressions
 zeroing_limits = SensorLimits(
-    force = ZEROING_FORCE_THRESHOLD_N * 1.5, # Higher because we want to detect contact with the patient, but not trigger a sensor failure until the force is well above that threshold. 
-    # TODO: Refine Multiplier
     accel = (0.0, 0.0, 9.81)  # TODO: Determine method to set this based on IMU orientation. Assuming the IMU is oriented such that gravity is along the z-axis
 )
 
 compression_limits = SensorLimits(
-    force = COMPRESSION_FORCE_THRESHOLD_N,
     accel = (0.0, 0.0, 9.81) # TODO: Determine method to set this based on IMU orientation. Assuming the IMU is oriented such that gravity is along the z-axis
 )
 
@@ -92,10 +87,6 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
     _motor_controller = motor_controller
     _pi = pi
 
-    # Initialize MUX selector (does nothing for now)
-    _pi.set_mode(ADC_MUX_SIG_PIN, pigpio.OUTPUT)
-    _pi.set_pull_up_down(ADC_MUX_SIG_PIN, pigpio.PUD_DOWN)
-
     # board.SCL and board.SDA refer to the Pi's default I2C pins (GPIO 3 and 2).
     # Both sensors share this same I2C bus.
     try:
@@ -104,14 +95,15 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
         logging.error(f"Failed to initialize I2C bus: {e}")
         return ErrorCode.ERROR_INIT_FAILURE
 
-    # VL53L0X time-of-flight sensor
-    try:
-        _vl53 = adafruit_vl53l0x.VL53L0X(_i2c)
-    except Exception as e:
-        logging.error(f"VL53L0X initialization failed: {e}")
-        return ErrorCode.ERROR_INIT_FAILURE
+    # DEPRICATED - NO MORE ToF
+    # # VL53L0X time-of-flight sensor
+    # try:
+    #     _vl53 = adafruit_vl53l0x.VL53L0X(_i2c)
+    # except Exception as e:
+    #     logging.error(f"VL53L0X initialization failed: {e}")
+    #     return ErrorCode.ERROR_INIT_FAILURE
 
-    # BNO085 IMU TODO: Check if this is the one we have
+    # BNO085 IMU 
     try:
         _bno = BNO08X_I2C(_i2c)
         # Enable the accelerometer report used for kneel detection
@@ -128,19 +120,21 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi) -> ErrorCode:
         logging.error(f"Rotary encoder absolute zeroing failed: {e}")
         return ErrorCode.ERROR_INIT_FAILURE
     
-    try:
-        ToF_zero_position = read_ToF_sensor()
-        ToF_absolute_zero_position = ToF_zero_position
-    except Exception as e:
-        logging.error(f"ToF absolute zeroing failed: {e}")
-        return ErrorCode.ERROR_INIT_FAILURE
+    # DEPRICATED - NO MORE ToF
+    # try:
+    #     ToF_zero_position = read_ToF_sensor()
+    #     ToF_absolute_zero_position = ToF_zero_position
+    # except Exception as e:
+    #     logging.error(f"ToF absolute zeroing failed: {e}")
+    #     return ErrorCode.ERROR_INIT_FAILURE
     
+    # DEPRICATED - CURRENT SENSING VIA MOTEUS INSTEAD
     # Zero the force sensor
-    try:
-        force_zero_value = read_force_sensor()
-    except Exception as e:
-        logging.error(f"Force sensor zeroing failed: {e}")
-        return ErrorCode.ERROR_INIT_FAILURE
+    # try:
+    #     force_zero_value = read_force_sensor()
+    # except Exception as e:
+    #     logging.error(f"Force sensor zeroing failed: {e}")
+    #     return ErrorCode.ERROR_INIT_FAILURE
     
     # TODO: Zero the IMU?
 
@@ -168,24 +162,13 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
             return ErrorCode.ERROR_SENSOR_FAILURE
         
     # TODO: Decide whether to store most recent sensor readings in a global variable for use by other functions, or just poll the sensors when needed. For now, just read and validate the sensors.
+    # The rotary reading isn't validated against anything since the ToF was removed, but reading it still catches a lost moteus
     try:
-        current_force: float = read_force_sensor()
-    except Exception as e:
-        logging.error(f"Force sensor read failed: {e}")
-        return ErrorCode.ERROR_SENSOR_FAILURE
-    
-    try:
-        current_rotary: float = read_rotary_encoder()
+        read_rotary_encoder()
     except Exception as e:
         logging.error(f"Rotary encoder read failed: {e}")
         return ErrorCode.ERROR_SENSOR_FAILURE
-    
-    try:
-        current_ToF: int = read_ToF_sensor()
-    except Exception as e:
-        logging.error(f"ToF sensor read failed: {e}")
-        return ErrorCode.ERROR_SENSOR_FAILURE
-    
+
     try:
         current_accel: tuple[float, float, float] | None = read_IMU()
         if current_accel is None:
@@ -197,46 +180,43 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
     
     # Defensive programming: default to error, but if all readings are valid return normal operation
     validation_error: ErrorCode = ErrorCode.ERROR_SENSOR_FAILURE
-    current_readings: tuple = (current_force, current_rotary, current_ToF, current_accel)
-    
+
     # Check readings against limits for the current control mode
-    check_result: ErrorCode = check_sensor_error(sensor_limits, current_readings)
+    check_result: ErrorCode = check_sensor_error(sensor_limits, current_accel)
     if(check_result == ErrorCode.NORMAL_OPERATION):
         validation_error = ErrorCode.NORMAL_OPERATION
     elif(check_result == ErrorCode.ERROR_IMU_KNEEL_FAILURE):
         # Pass through IMU kneel failure error code
         validation_error = ErrorCode.ERROR_IMU_KNEEL_FAILURE
-        
-    # Zeroing Case: Check for successful zeroing (force threshold exceeded)
-    # At this point, we know that force is below error threshold, so only check for zeroing threshold
-    if (control_mode == ControlMode.ZEROING and 
-        current_force > ZEROING_FORCE_THRESHOLD_N
+
+    # Zeroing Case: Check for successful zeroing (chest contact)
+    if (control_mode == ControlMode.ZEROING and
+        _chest_contact_detected()
     ):
-        logging.info(f"Zeroing complete: Force {current_force} N exceeded threshold {ZEROING_FORCE_THRESHOLD_N} N")
+        logging.info("Zeroing complete: chest contact detected")
         return ErrorCode.ZEROING_FINISHED
-        
+
     return validation_error
 
 def zero_position() -> ErrorCode:
-    """Set zeroed positions for the rotary encoder and ToF sensor. This should be called after zeroing is complete, and the plunger is at the zeroed position.
+    """Set the zeroed position for the rotary encoder. This should be called after zeroing is complete, and the plunger is at the zeroed position.
 
     Returns:
         ErrorCode: Error code describing the success or failure of the operation. Normal if successful, ERROR_SENSOR_FAILURE if failed.
     """
-    global rotary_zero_position, ToF_zero_position
-    
+    global rotary_zero_position
+
     # TODO: Determine if this read_sensors() is necessary
     error = read_sensors(ControlMode.ZEROING)
     if error != ErrorCode.ZEROING_FINISHED:
         logging.error(f"Zeroing not finished, cannot set zeroed positions: {error}")
         return ErrorCode.ERROR_SENSOR_FAILURE
-    
-    if(zero_rotary_encoder() != ErrorCode.NORMAL_OPERATION or 
-       zero_ToF_sensor() != ErrorCode.NORMAL_OPERATION):
+
+    if zero_rotary_encoder() != ErrorCode.NORMAL_OPERATION:
         logging.error("Failed to set zeroed positions for sensors")
         return ErrorCode.ERROR_SENSOR_FAILURE
-    
-    logging.info(f"Zeroed positions set: Rotary {rotary_zero_position}, ToF {ToF_zero_position}")
+
+    logging.info(f"Zeroed positions set: Rotary {rotary_zero_position}")
     return ErrorCode.NORMAL_OPERATION
 
 def get_rotary_zero_position() -> float:
@@ -318,56 +298,47 @@ def check_lead_screw_position(position_m: float, setpoint_m: float, encoder_posi
     
 # -------- PRIVATE FUNCTIONS --------
 
-def check_sensor_error(sensor_limits: SensorLimits, sensor_readings: tuple) -> ErrorCode:
-    """Determines if any sensor readings are out of intended range. 
-    NOTE THAT THIS ASSUMES zero_position == absolute_zero_position FOR BOTH POS SENSORS BEFORE ZEROING IS COMPLETED
+def check_sensor_error(sensor_limits: SensorLimits, accel: tuple[float, float, float]) -> ErrorCode:
+    """Determines if any sensor readings are out of intended range.
 
     Args:
-        sensor_limits (SensorLimits): Sensor limits struct for the current operation 
-        sensor_readings (tuple): Tuple containing the current readings from all sensors of format (force, rotary, ToF, accel)
+        sensor_limits (SensorLimits): Sensor limits struct for the current operation
+        accel (tuple[float, float, float]): Current IMU accelerometer reading in m/s^2 (x, y, z)
 
     Returns:
-        ErrorCode: Normal if readings are valid, ERROR_KNEEL_FAILURE if IMU error, ERROR_SENSOR_FAILURE otherwise
+        ErrorCode: Normal if readings are valid, ERROR_IMU_KNEEL_FAILURE if IMU error
     """
-    global rotary_zero_position, ToF_zero_position
-    
     # Validation Method ---------------------------------------------------------------
-    # If force or IMU readings exceed sensor limits, sensor failure
-    # If ToF and rotary encoder disagree by POSITION_DISAGREE_THRESHOLD, sensor failure
+    # If IMU readings exceed sensor limits, kneel failure
+    # (The force limit and the ToF/rotary disagreement check went with the DEPRICATED force and ToF sensors)
     # ---------------------------------------------------------------------------------
-    
-    
-    # Validate force, IMU
-    if sensor_readings[0] > sensor_limits.force:
-        logging.error(
-            f"Force sensor reading out of range: Read {sensor_readings[0]}, Limit {sensor_limits.force}"
-        )
-        return ErrorCode.ERROR_SENSOR_FAILURE
-    
+
     # Loop over accel tuple to validate each
     for accel_tuple_index in range(3):
         # TODO: Check is abs is correct for all 3 cases
-        if abs(sensor_readings[3][accel_tuple_index]) > abs(sensor_limits.accel[accel_tuple_index]): 
+        if abs(accel[accel_tuple_index]) > abs(sensor_limits.accel[accel_tuple_index]):
             logging.error(
-                f"IMU reading out of range: Read {sensor_readings[3][accel_tuple_index]}, Limit {sensor_limits.accel[accel_tuple_index]} for direction {accel_tuple_index}"
+                f"IMU reading out of range: Read {accel[accel_tuple_index]}, Limit {sensor_limits.accel[accel_tuple_index]} for direction {accel_tuple_index}"
             )
             return ErrorCode.ERROR_IMU_KNEEL_FAILURE
-        
-    # Validate position sensors
-    # TODO: This is placeholder logic
-    rotary_pos_m: float = (sensor_readings[1] - rotary_zero_position) / BLDC_ROTATIONS_PER_M # Plunger travel along the ball screw
-    rotary_pos_mm: float = rotary_pos_m*1000
-    ToF_pos_mm: int = sensor_readings[2] - ToF_zero_position
-    
-    if(abs(rotary_pos_mm-ToF_pos_mm) > POSITION_DISAGREE_THRESHOLD_MM):
-        logging.error(f"Position sensor disagreement: Rotary {rotary_pos_mm}, ToF {ToF_pos_mm}")
-        return ErrorCode.ERROR_SENSOR_FAILURE
-    
+
     return ErrorCode.NORMAL_OPERATION
 
 
+def _chest_contact_detected() -> bool:
+    """Whether the plunger has reached the chest during zeroing. Called by read_sensors() on every ZEROING read.
+
+    PLACEHOLDER: always False until motor current sensing (see demo/current_zeroing/current_zeroing.py) replaces the
+    DEPRICATED force sensor here, so zeroing currently ends in ERROR_ZEROING_FAILURE (timeout or max extension).
+
+    Returns:
+        bool: True once chest contact is detected, False otherwise
+    """
+    return False
+
+
 def read_force_sensor() -> float:
-    """Read the force sensor and return the value in Newtons
+    """DEPRICATED - Read the force sensor and return the value in Newtons
 
     Returns:
         float: Force sensor reading in Newtons
@@ -383,7 +354,7 @@ def read_force_sensor() -> float:
 
 
 def read_ADC() -> int:
-    """Read the analog-to-digital converter (ADC) and return the raw value
+    """DEPRICATED - Read the analog-to-digital converter (ADC) and return the raw value
 
     The chip sends 2 bytes:
       Byte 1: 0 0 0 0 0 0 D9 D8   (upper 6 bits are don't-care/zero)
@@ -398,9 +369,6 @@ def read_ADC() -> int:
 
     result: bytearray = bytearray(2)
 
-    # Select the ADC from MUX (currently does nothing)
-    _pi.write(ADC_MUX_SIG_PIN, 0)
-
     # Read ADC
     _i2c.readfrom_into(ADC_ADDR, result)
     raw: int = ((result[0] & 0x03) << 8) | result[1]
@@ -409,7 +377,7 @@ def read_ADC() -> int:
 
 
 def read_ToF_sensor() -> int:
-    """Read the time-of-flight sensor and return the value in millimeters
+    """DEPRICATED - Read the time-of-flight sensor and return the value in millimeters
 
     Returns:
         int: ToF sensor reading in millimeters
@@ -445,7 +413,7 @@ def zero_rotary_encoder() -> ErrorCode:
   
     
 def zero_ToF_sensor() -> ErrorCode:
-    """Zero the time-of-flight sensor by setting the current position as zero.
+    """DEPRICATED - Zero the time-of-flight sensor by setting the current position as zero.
 
     Returns:
         ErrorCode: Normal if successful, ERROR_SENSOR_FAILURE if failed

@@ -140,7 +140,7 @@ def main():
             case(CPRState.WAIT):
                 # Wait for Next and Pause to be pressed together before starting
                 if state != prev_state:
-                    error = clear_screen()
+                    error = HMI.clear_screen()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     logging.debug("Press Next and Pause together to start")
 
@@ -254,7 +254,7 @@ def main():
                 if state != prev_state:
                     logging.warning("COMPRESSION_PREP state is deprecated and should not be used. why are we here?")
 
-                    error = actuation.init_compressions()
+                    error, compression_start = actuation.init_compressions()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     
                     error = HMI.set_image_audio(HMI.Image.COMPRESSION_PREP, HMI.AudioPrompt.COMPRESSION_PREP)
@@ -273,7 +273,8 @@ def main():
                     error = HMI.set_image_audio(HMI.Image.COMPRESSION, HMI.AudioPrompt.COMPRESSION)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     # Start of this run of compressions; the timer is drawn on the first loop tick
-                    compression_start = time.monotonic()
+                    error, compression_start = actuation.init_compressions()
+                    if error != ErrorCode.NORMAL_OPERATION: continue
                     shown_sec = None
 
                 # Loop
@@ -315,8 +316,6 @@ def main():
 
                 # Loop
                 # TODO: Must track kneel failure during pause as well
-                error = actuation.abort_compressions()
-                if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Once the audio prompt has played through once, Pause is enabled to unpause, and Next only so both can be
                 # pressed together to reset
@@ -341,7 +340,7 @@ def main():
             case(CPRState.KNEEL_FAILURE):
                 # Setup
                 if state != prev_state:
-                    logging.warning(f"Kneel failure tripped: {error}")
+                    logging.warning("Kneel failure tripped")
                     # Bank the interrupted run into the CPR timer, same as a pause. Skipped if compressions weren't running
                     if compression_start is not None:
                         cpr_elapsed_sec += time.monotonic() - compression_start
@@ -389,7 +388,7 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.ABORT, HMI.AudioPrompt.ABORT)
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    logging.error(f"Abort state tripped: {error}")
+                    logging.error("Abort state tripped")
 
                 # Loop
                 # The steppers only move while being updated, so keep retracting the carriage every tick

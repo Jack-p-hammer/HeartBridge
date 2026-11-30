@@ -367,19 +367,335 @@ def test_zeroing_fails_on_motor_error(hardware):
     assert actuation.zeroing() == ErrorCode.ERROR_MOTOR_FAILURE
 
 
-def test_zeroing_fails_on_max_extension(hardware):
+def _zeroing_rig(hardware, monkeypatch, stepper_zeroing: bool):
+    """Motor, sensing (and steppers, with stepper zeroing) initialized, and zeroing started"""
     import time
     import actuation
-    import stepper
+    import sensing
+    monkeypatch.setattr(actuation, "STEPPER_ZEROING", stepper_zeroing)
     actuation.init_motor()
-    actuation.init_steppers(hardware.pi)
+    if stepper_zeroing:
+        actuation.init_steppers(hardware.pi)
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    actuation.init_zeroing()
+    time.sleep(0.05)  # let the background command loop complete its first tick
+    return actuation, sensing
+
+
+def _plunger_at(hardware, sensing, travel_m: float) -> None:
+    """Have the fake moteus report the plunger travel_m below the top of the ball screw"""
+    import time
+    from moteus_thread import BLDC_ROTATIONS_PER_M
+    hardware.moteus_controller.position = sensing.get_rotary_absolute_zero_position() + travel_m * BLDC_ROTATIONS_PER_M
+    time.sleep(0.03)  # let the background command loop pick up the new position
+
+
+def _forbid_steppers(monkeypatch) -> None:
+    """Make any stepper use fail the test, for zeroing without stepper zeroing"""
+    import stepper
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Steppers used with STEPPER_ZEROING off")
+
+    for name in ("set_target", "update", "halt", "at_target", "get_position"):
+        monkeypatch.setattr(stepper, name, forbidden)
+
+
+def _is_hold_target(target) -> bool:
+    """Whether a MotorTarget is ControlMode.HOLD_POSITION's: stopped, no position"""
+    import math
+    return math.isnan(target.position) and target.velocity == 0.0
+
+
+def test_zeroing_carriage_stops_standoff_short_of_zeroing_distance(hardware):
+    """The carriage stage lowers to the hardcoded zeroing distance (LEAD_SCREW_TRAVEL_M) less 0.5 in, leaving the
+    plunger to find the chest from there."""
+    import actuation
+    import stepper
+
+    assert actuation.ZEROING_CARRIAGE_STANDOFF_M == pytest.approx(0.5 * 0.0254)
+    assert actuation.EXTENSION_STROKE_LIMIT_M == pytest.approx(stepper.LEAD_SCREW_TRAVEL_M - 0.5 * 0.0254)
+
+
+@pytest.mark.parametrize("target_fraction", [0.3, 0.6, 1.0])
+def test_zeroing_carriage_stage_lowers_to_target_then_readies_plunger(hardware, monkeypatch, target_fraction):
+    """CARRIAGE holds the plunger at its descent start and lowers the carriage to EXTENSION_STROKE_LIMIT_M, then moves
+    on to PLUNGER_READY. Reaching the target is the end of the stage, not a failure."""
+    import math
+    import stepper
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    target_m = target_fraction * actuation.EXTENSION_STROKE_LIMIT_M
+    monkeypatch.setattr(actuation, "EXTENSION_STROKE_LIMIT_M", target_m)
+    assert actuation.zeroing_stage == actuation.ZeroingStage.CARRIAGE
+
+    for _ in range(10_000):
+        assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+        if actuation.zeroing_stage != actuation.ZeroingStage.CARRIAGE:
+            break
+    else:
+        raise AssertionError("Carriage stage never finished")
+
+    assert actuation.zeroing_stage == actuation.ZeroingStage.PLUNGER_READY
+    assert stepper.position_steps == round(target_m * stepper.STEPS_PER_M)
+    target = actuation.get_motor_controller()._target
+    expected_hold = sensing.get_rotary_absolute_zero_position() + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M
+    assert not math.isnan(target.position) and target.position == pytest.approx(expected_hold)
+
+
+@pytest.mark.parametrize("tolerance_m", [0.001, 0.002, 0.005])
+@pytest.mark.parametrize("stepper_zeroing", [True, False])
+def test_zeroing_waits_for_plunger_at_descent_start(hardware, monkeypatch, tolerance_m, stepper_zeroing):
+    """PLUNGER_READY only starts the descent once the plunger is within ZEROING_PLUNGER_READY_TOLERANCE_M of
+    BALL_SCREW_TOP_CLEARANCE_M, from above or below. Without stepper zeroing, zeroing starts here."""
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing)
+    monkeypatch.setattr(actuation, "ZEROING_PLUNGER_READY_TOLERANCE_M", tolerance_m)
+    if stepper_zeroing:
+        actuation._start_zeroing_stage(actuation.ZeroingStage.PLUNGER_READY)  # skip the carriage stage
+    else:
+        assert actuation.zeroing_stage == actuation.ZeroingStage.PLUNGER_READY
+        _forbid_steppers(monkeypatch)
+
+    for offset_m in (1.5 * tolerance_m, -1.5 * tolerance_m):
+        _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M + offset_m)
+        assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+        assert actuation.zeroing_stage == actuation.ZeroingStage.PLUNGER_READY
+        assert sensing._contact_detection_active is False
+
+    _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M - 0.5 * tolerance_m)
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
+    assert sensing._contact_detection_active is True
+
+
+@pytest.mark.parametrize("velocity_mps", [0.005, 0.02, 0.05])
+@pytest.mark.parametrize("max_force_n", [20.0, 50.0, 120.0])
+def test_zeroing_descent_commands_constant_velocity_with_force_cap(hardware, monkeypatch, velocity_mps, max_force_n):
+    """The descent drives the plunger down (the gear train's direction) at actuation.ZEROING_DESCENT_VELOCITY_MPS in
+    pure velocity control, with the torque capped at actuation.ZEROING_DESCENT_MAX_FORCE_N's, not the compression one."""
+    import math
+    import moteus_thread
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=False)
+    monkeypatch.setattr(actuation, "ZEROING_DESCENT_VELOCITY_MPS", velocity_mps)
+    monkeypatch.setattr(actuation, "ZEROING_DESCENT_MAX_FORCE_N", max_force_n)
+    _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)
+
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    target = actuation.get_motor_controller()._target
+    assert math.isnan(target.position)
+    assert target.velocity == pytest.approx(velocity_mps * BLDC_ROTATIONS_PER_M)
+    # Same ball screw conversion as the overall limit, so it scales with the force
+    assert target.maximum_torque == pytest.approx(
+        moteus_thread.TORQUE_LIMIT_NM * max_force_n / moteus_thread.MAX_PLUNGER_FORCE_N)
+    assert target.maximum_torque < moteus_thread.TORQUE_LIMIT_NM
+
+
+def test_zeroing_descent_force_cap_is_well_under_plunger_limit(hardware):
+    """The descent's force cap is well under the plunger's overall (compression) force limit, since it's looking for
+    contact, not pushing."""
+    import actuation
+    import moteus_thread
+
+    assert 0.0 < actuation.ZEROING_DESCENT_MAX_FORCE_N < 0.5 * moteus_thread.MAX_PLUNGER_FORCE_N
+
+
+@pytest.mark.parametrize("velocity_mps", [float("nan"), 0.0, -0.02])
+def test_zeroing_descent_target_needs_a_positive_speed(hardware, velocity_mps):
+    """ZEROING_DESCENT without a speed (the default), or with one that isn't down, is refused rather than sent."""
+    from Enums.control_modes import ControlMode
+    from moteus_thread import MoteusThread
+
+    thread = MoteusThread()  # never started, set_target() only stores the target
+    before = thread._target
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=velocity_mps,
+                             zeroingDescentMaxForce=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0,
+                             zeroingDescentMaxForce=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread._target is before
+
+
+@pytest.mark.parametrize("max_force_n", [float("nan"), 0.0, -10.0, 500.1, 1000.0])
+def test_zeroing_descent_target_needs_a_force_cap_in_range(hardware, max_force_n):
+    """ZEROING_DESCENT without a force cap (the default), or with one that isn't above 0 and at most the plunger's
+    overall MAX_PLUNGER_FORCE_N, is refused rather than sent. The overall limit itself is accepted."""
+    from Enums.control_modes import ControlMode
+    from moteus_thread import MoteusThread, MAX_PLUNGER_FORCE_N
+
+    thread = MoteusThread()  # never started, set_target() only stores the target
+    before = thread._target
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=0.02,
+                             zeroingDescentMaxForce=max_force_n) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0,
+                             zeroingDescentVelocity=0.02) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread._target is before
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=0.02,
+                             zeroingDescentMaxForce=MAX_PLUNGER_FORCE_N) == ErrorCode.NORMAL_OPERATION
+
+
+@pytest.mark.parametrize("stepper_zeroing", [True, False])
+def test_zeroing_descent_fails_and_holds_at_plunger_travel_limit(hardware, monkeypatch, stepper_zeroing):
+    """Reaching ZEROING_PLUNGER_TRAVEL_LIMIT_M without chest contact is an overextension: zeroing fails and the plunger
+    stops where it is. Just short of the limit it keeps descending."""
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing)
+    actuation._start_zeroing_stage(actuation.ZeroingStage.DESCENT)
+    sensing.init_contact_detection()
+    if not stepper_zeroing:
+        _forbid_steppers(monkeypatch)
+
+    _plunger_at(hardware, sensing, actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M - 0.001)
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    assert not _is_hold_target(actuation.get_motor_controller()._target)
+
+    _plunger_at(hardware, sensing, actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M)
+    assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
+    assert _is_hold_target(actuation.get_motor_controller()._target)
+
+
+def test_zeroing_plunger_limits_come_from_ball_screw_and_compression_constants(hardware):
+    """The deepest the chest may be found leaves room for a full compression below it (plus the coast margin) in the
+    ball screw travel, and the descent timeout is 1.5x the time to descend from the start to that limit."""
+    import actuation
+    import moteus_thread
+
+    depth_m = actuation.COMPRESSION_DEPTH_CM / 100.0
+    assert actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M == pytest.approx(
+        moteus_thread.BALL_SCREW_TRAVEL_M - depth_m - actuation.ZEROING_COAST_MARGIN_M)
+    assert actuation.ZEROING_DESCENT_TIMEOUT_SEC == pytest.approx(
+        1.5 * (actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M - moteus_thread.BALL_SCREW_TOP_CLEARANCE_M)
+        / actuation.ZEROING_DESCENT_VELOCITY_MPS)
+    # A chest found right at the limit still leaves the compression target inside the ball screw travel
+    assert actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M + depth_m <= moteus_thread.BALL_SCREW_TRAVEL_M
+
+
+@pytest.mark.parametrize("travel_m", [0.09, 0.12, 0.30])
+def test_zeroing_plunger_limits_follow_ball_screw_constants(hardware, monkeypatch, travel_m):
+    """The plunger limits are recomputed from whatever ball screw travel moteus_thread.py has (e.g. a longer ball screw
+    once the steppers are gone)."""
+    import importlib
+    import actuation
+    import moteus_thread
+    monkeypatch.setattr(moteus_thread, "BALL_SCREW_TRAVEL_M", travel_m)
+    importlib.reload(actuation)
+
+    limit_m = travel_m - actuation.COMPRESSION_DEPTH_CM / 100.0 - actuation.ZEROING_COAST_MARGIN_M
+    assert actuation.ZEROING_PLUNGER_TRAVEL_LIMIT_M == pytest.approx(limit_m)
+    assert actuation.ZEROING_DESCENT_TIMEOUT_SEC == pytest.approx(
+        1.5 * (limit_m - moteus_thread.BALL_SCREW_TOP_CLEARANCE_M) / actuation.ZEROING_DESCENT_VELOCITY_MPS)
+
+
+@pytest.mark.parametrize("travel_m", [0.05, 0.06])
+def test_zeroing_rejects_ball_screw_too_short_to_zero_in(hardware, monkeypatch, travel_m):
+    """A ball screw with no room left to descend once the compression stroke, top clearance and coast margin are
+    taken out is refused at import, rather than every zeroing failing on the device."""
+    import importlib
+    import actuation
+    import moteus_thread
+    monkeypatch.setattr(moteus_thread, "BALL_SCREW_TRAVEL_M", travel_m)
+
+    with pytest.raises(ValueError, match="No ball screw travel left"):
+        importlib.reload(actuation)
+
+
+def test_zeroing_rejects_descent_shorter_than_carriage_standoff(hardware, monkeypatch):
+    """With stepper zeroing, the plunger's descent must be able to cover the distance the carriage stops short."""
+    import importlib
+    import actuation
+    import moteus_thread
+    # Leaves a 5 mm descent, shorter than the 12.7 mm standoff
+    monkeypatch.setattr(moteus_thread, "BALL_SCREW_TRAVEL_M",
+                        actuation.COMPRESSION_DEPTH_CM / 100.0 + actuation.ZEROING_COAST_MARGIN_M
+                        + moteus_thread.BALL_SCREW_TOP_CLEARANCE_M + 0.005)
+
+    with pytest.raises(ValueError, match="carriage stops short"):
+        importlib.reload(actuation)
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
+def test_zeroing_stages_each_time_out_on_their_own_timeout(hardware, monkeypatch, stage_name):
+    """Each stage has its own timeout, counted from when that stage started: just inside it zeroing carries on, just
+    past it zeroing fails and that stage's motion stops."""
+    import time
+    import stepper
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    stage = actuation.ZeroingStage[stage_name]
+    actuation._start_zeroing_stage(stage)
+    timeout_sec = {
+        actuation.ZeroingStage.CARRIAGE: actuation.ZEROING_TIMEOUT_SEC,
+        actuation.ZeroingStage.PLUNGER_READY: actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC,
+        actuation.ZeroingStage.DESCENT: actuation.ZEROING_DESCENT_TIMEOUT_SEC,
+    }[stage]
+    if stage == actuation.ZeroingStage.DESCENT:
+        sensing.init_contact_detection()
+    _plunger_at(hardware, sensing, 0.0)  # far from the descent start, so PLUNGER_READY doesn't finish
+    halts: list[bool] = []
+    real_halt = stepper.halt
+    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+
+    actuation.zeroing_start_time = time.monotonic() - timeout_sec + 0.5
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    assert actuation.zeroing_stage == stage
+    assert not halts
+
+    actuation.zeroing_start_time = time.monotonic() - timeout_sec - 0.05
+    assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
+    assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
+    assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
+
+
+@pytest.mark.parametrize("stepper_zeroing", [True, False])
+def test_zeroing_finds_chest_by_motor_current_spike(hardware, monkeypatch, stepper_zeroing):
+    """End to end through the real moteus thread: the carriage stage (if any), then the plunger readies, descends, and
+    finishes zeroing on a q current spike over its free-running baseline, holding there; zero_position() then takes
+    the contact position as the zeroed position."""
+    import time
+    import stepper
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing)
+    monkeypatch.setattr(sensing, "ZEROING_SETTLE_SEC", 0.05)
+    monkeypatch.setattr(sensing, "ZEROING_BASELINE_SEC", 0.1)
+    if stepper_zeroing:
+        monkeypatch.setattr(actuation, "EXTENSION_STROKE_LIMIT_M", 0.2 * actuation.EXTENSION_STROKE_LIMIT_M)  # quicker
+    else:
+        _forbid_steppers(monkeypatch)
+    hardware.moteus_controller.q_current = -1.0  # free-running
+    _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)
+
+    def run_zeroing_for(seconds: float) -> ErrorCode:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            result = actuation.zeroing()
+            if result != ErrorCode.NORMAL_OPERATION:
+                return result
+            time.sleep(0.01)
+        return ErrorCode.NORMAL_OPERATION
+
+    assert run_zeroing_for(0.3) == ErrorCode.NORMAL_OPERATION  # carriage, ready, settle and baseline
+    assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
+    if stepper_zeroing:
+        assert stepper.get_position() == pytest.approx(actuation.EXTENSION_STROKE_LIMIT_M, abs=1.0 / stepper.STEPS_PER_M)
+
+    contact_travel_m = BALL_SCREW_TOP_CLEARANCE_M + 0.02
+    _plunger_at(hardware, sensing, contact_travel_m)
+    hardware.moteus_controller.q_current = -(1.0 + sensing.ZEROING_CURRENT_THRESHOLD_A + 0.5)  # chest contact
+
+    assert run_zeroing_for(1.0) == ErrorCode.ZEROING_FINISHED
+    assert _is_hold_target(actuation.get_motor_controller()._target)
+    assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
+    assert sensing.get_rotary_zero_position() == pytest.approx(
+        sensing.get_rotary_absolute_zero_position() + contact_travel_m * BLDC_ROTATIONS_PER_M)
+
+
+def test_zeroing_restart_clears_earlier_contact(hardware, monkeypatch):
+    """A new zeroing (e.g. after a kneel failure) forgets the last one's contact and starts from the first stage."""
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    monkeypatch.setattr(sensing, "_contact_detected", True)
+
     actuation.init_zeroing()
 
-    # Carriage reached the end of the lead screws without finding the chest
-    stepper.position_steps = round(actuation.EXTENSION_STROKE_LIMIT_M * stepper.STEPS_PER_M)
-    time.sleep(0.05)
-
-    assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
+    assert sensing._chest_contact_detected() is False
+    assert actuation.zeroing_stage == actuation.ZeroingStage.CARRIAGE
 
 
 def test_zeroing_lowers_carriage_with_steppers(hardware):
@@ -564,25 +880,54 @@ def test_zeroing_succeeds_when_sensors_healthy(hardware):
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
 
 
-def test_zeroing_finishes_and_halts_on_chest_contact(hardware, monkeypatch):
-    """Chest contact reported by sensing (the hook motor current sensing will fill in) finishes zeroing and halts
-    the steppers there."""
-    import time
-    import actuation
-    import sensing
-    import stepper
-    actuation.init_motor()
-    actuation.init_steppers(hardware.pi)
-    init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    actuation.init_zeroing()
-    time.sleep(0.05)  # let the background command loop complete its first tick
-    halts: list[bool] = []
-    real_halt = stepper.halt
-    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+def test_zeroing_finishes_and_holds_plunger_on_chest_contact(hardware, monkeypatch):
+    """Chest contact reported by sensing during the descent finishes zeroing and stops the plunger there, without
+    touching the steppers (the carriage already stopped)."""
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    actuation._start_zeroing_stage(actuation.ZeroingStage.DESCENT)
+    _forbid_steppers(monkeypatch)
     monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert actuation.zeroing() == ErrorCode.ZEROING_FINISHED
-    assert halts
+    assert _is_hold_target(actuation.get_motor_controller()._target)
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
+def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, stage_name):
+    """A sensor failure (or kneel failure) is read every tick in every stage, and stops that stage's motion: the
+    steppers during CARRIAGE, the plunger during DESCENT."""
+    import stepper
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    stage = actuation.ZeroingStage[stage_name]
+    actuation._start_zeroing_stage(stage)
+    halts: list[bool] = []
+    real_halt = stepper.halt
+    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+    hardware.imu.acceleration = (0.0, 0.0, 20.0)  # kneel failure
+
+    assert actuation.zeroing() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
+    assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
+
+
+def test_moteus_keeps_every_recent_reply_for_slower_callers(hardware, monkeypatch):
+    """get_states_since() returns every reply after the given time, oldest first, so a caller polling slower than the
+    moteus loop still sees each sample; only the last STATE_HISTORY_LENGTH replies are kept."""
+    import time
+    import actuation
+    import moteus_thread
+    monkeypatch.setattr(moteus_thread, "STATE_HISTORY_LENGTH", 5)
+    actuation.init_motor()
+    time.sleep(0.15)  # ~15 replies at 100 Hz
+
+    motor = actuation.get_motor_controller()
+    states = motor.get_states_since(0.0)
+    assert len(states) == 5
+    timestamps = [state.timestamp for state in states]
+    assert timestamps == sorted(timestamps)
+    newer = motor.get_states_since(timestamps[2])
+    assert newer[:2] == states[3:]  # replies that arrived since the first read come after these
+    assert all(state.timestamp > timestamps[2] for state in newer)
 
 
 # -------------------- motor directions --------------------

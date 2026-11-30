@@ -6,6 +6,7 @@ Unfortunately, the python moteus API is written entirely on top of asyncio, and 
 # External imports
 import moteus
 import asyncio
+import collections
 import dataclasses
 import threading
 import math
@@ -39,6 +40,9 @@ MODE_FAULT: int = 1  # the moteus has faulted (MotorState.fault says why) and st
 MODE_POSITION: int = 10  # following position commands: the only mode the motor counts as responding in
 MODE_POSITION_TIMEOUT: int = 11  # latched when its watchdog sees no command for ~0.1 s, ignores commands until a stop
 RETRACT_VELOCITY_MPS: float = 0.08  # meters per second, velocity of the plunger along the ball screw during retract
+# Replies kept for get_states_since(), so a caller polling slower than COMMAND_RATE_HZ (the main loop) still sees every
+# sample. 64 replies is 0.64 s at 100 Hz, many main loop ticks
+STATE_HISTORY_LENGTH: int = 64
 
 # Diagnostics: write every raw line sent to and received from the CAN adapter to Logs/moteus_raw_<timestamp>.log.
 # Each line is stamped with time.time(); the command loop's error messages include the same clock to line them up.
@@ -57,8 +61,20 @@ BALL_SCREW_TOP_CLEARANCE_M: float = 0.01  # meters, the plunger sits this far be
 BALL_SCREW_TRAVEL_M: float = 0.12  # meters, total usable ball screw travel down from the startup (absolute zero) position
 
 MAX_PLUNGER_FORCE_N: float = 500.0
-# Ideal (100% efficient) ball screw: F = 2*pi*T / lead. Real efficiency only lowers the force, so this limit is conservative
-TORQUE_LIMIT_NM: float = MAX_PLUNGER_FORCE_N * BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
+
+
+def plunger_force_to_motor_torque_nm(force_n: float) -> float:
+    """Motor torque that pushes the plunger with the given force, in newton meters.
+    Ideal (100% efficient) ball screw: F = 2*pi*T / lead. Real efficiency only lowers the force, so a torque limit from
+    this is conservative"""
+    return force_n * BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
+
+
+TORQUE_LIMIT_NM: float = plunger_force_to_motor_torque_nm(MAX_PLUNGER_FORCE_N)
+
+# The zeroing descent's (ControlMode.ZEROING_DESCENT) speed and force cap are actuation.ZEROING_DESCENT_VELOCITY_MPS
+# and actuation.ZEROING_DESCENT_MAX_FORCE_N, passed in with each command (actuation imports this module, so this one
+# can't import them back)
 
 # --- data structures ---------------------------------------------------
 
@@ -122,6 +138,10 @@ class MoteusThread:
             mode=0, fault=0, position=0.0, velocity=0.0, voltage=0.0,
             q_current=0.0, stale=True, timestamp=0.0,
         )
+        # Every recent reply, oldest first, for get_states_since(). Written on the moteus thread and read from the main
+        # thread, so both go through the lock
+        self._state_history: collections.deque[MotorState] = collections.deque(maxlen=STATE_HISTORY_LENGTH)
+        self._state_history_lock: threading.Lock = threading.Lock()
 
         # Communication/setup-level error, as reported to the state
         # machine. This is distinct from MotorState.fault, which is the
@@ -243,6 +263,8 @@ class MoteusThread:
                     stale=False,
                     timestamp=time.monotonic(),
                 )
+                with self._state_history_lock:
+                    self._state_history.append(self._state)
                 self._last_error = ErrorCode.NORMAL_OPERATION
                 self._last_error_from_lost_frame = False
                 if first_reply or self._state.mode == MODE_POSITION:
@@ -320,7 +342,9 @@ class MoteusThread:
                    compressionSetpoint: float = 0,
                    compressionVelocity: float = 0.0,
                    compressionVelocityLimit: float = math.nan,
-                   compressionAccelLimit: float = math.nan) -> ErrorCode:
+                   compressionAccelLimit: float = math.nan,
+                   zeroingDescentVelocity: float = math.nan,
+                   zeroingDescentMaxForce: float = math.nan) -> ErrorCode:
         """Set the target values for the motor controller. The MoteusThread will pick up these values in its next loop and send them to the motor controller.
         Setpoints come in as meters of ball screw travel and are converted to motor rotations here.
 
@@ -336,9 +360,14 @@ class MoteusThread:
                     Required (positive) for COMPRESSIONS
                 compressionAccelLimit (float): Acceleration cap on the way to the stroke's extreme, in meters per second
                     squared. Required (positive) for COMPRESSIONS
+                zeroingDescentVelocity (float): Plunger speed down the ball screw, in meters per second
+                    (actuation.ZEROING_DESCENT_VELOCITY_MPS). Required (positive) for ZEROING_DESCENT
+                zeroingDescentMaxForce (float): Force cap on the plunger while descending, in newtons
+                    (actuation.ZEROING_DESCENT_MAX_FORCE_N). Required for ZEROING_DESCENT: positive, and at most
+                    MAX_PLUNGER_FORCE_N
 
             Returns:
-                ErrorCode: ERROR_MOTOR_FAILURE if the control mode is invalid, a COMPRESSIONS limit is missing, or the target is outside the ball screw travel, NORMAL_OPERATION otherwise
+                ErrorCode: ERROR_MOTOR_FAILURE if the control mode is invalid, a COMPRESSIONS limit or a ZEROING_DESCENT speed or force cap is missing or out of range, or the target is outside the ball screw travel, NORMAL_OPERATION otherwise
         """
         retract_velocity_rps: float = RETRACT_VELOCITY_MPS * abs(BLDC_ROTATIONS_PER_M)  # velocity_limit is a magnitude
         accel_limit: float = math.nan  # NaN leaves accel_limit out of the command, only COMPRESSIONS sets it
@@ -354,6 +383,26 @@ class MoteusThread:
                 feedforward_torque: float = 0.0
                 velocity_limit: float = retract_velocity_rps # rotations per second
                 maximum_torque: float = TORQUE_LIMIT_NM
+            case ControlMode.ZEROING_DESCENT:
+                # Same as demo/current_zeroing/current_zeroing.py: position NaN puts the moteus in pure velocity control,
+                # descending at zeroingDescentVelocity with the force capped at zeroingDescentMaxForce. There's no
+                # position target, so the travel check below doesn't apply: actuation.zeroing() stops the descent at its
+                # travel limit. Down only, so the speed must be positive; the force cap can't exceed the plunger's
+                # overall limit. Written so NaN fails
+                if not zeroingDescentVelocity > 0.0:
+                    logging.error(f"Zeroing descent needs a positive speed, got {zeroingDescentVelocity} m/s")
+                    return ErrorCode.ERROR_MOTOR_FAILURE
+                if not 0.0 < zeroingDescentMaxForce <= MAX_PLUNGER_FORCE_N:
+                    logging.error(f"Zeroing descent needs a force cap above 0 and at most {MAX_PLUNGER_FORCE_N} N, "
+                                  f"got {zeroingDescentMaxForce} N")
+                    return ErrorCode.ERROR_MOTOR_FAILURE
+                position: float = math.nan
+                velocity: float = zeroingDescentVelocity * BLDC_ROTATIONS_PER_M # rotations per second, signed by the gear train
+                kp_scale: float = 1.0
+                kd_scale: float = 1.0
+                feedforward_torque: float = 0.0
+                velocity_limit: float = math.nan
+                maximum_torque: float = plunger_force_to_motor_torque_nm(zeroingDescentMaxForce)
             case ControlMode.COMPRESSIONS:
                 # Same as demo/jog_compressions.py: the position is the extreme of the current stroke, with velocity 0
                 # there. The moteus moves toward it with speed capped at velocity_limit and acceleration capped at
@@ -441,6 +490,20 @@ class MoteusThread:
             target (MotorTarget): Every value the moteus is sent on its next command loop tick
         """
         self._target = target
+
+    def get_states_since(self, timestamp: float) -> list[MotorState]:
+        """Every reply kept (the last STATE_HISTORY_LENGTH) that arrived after the given time, oldest first. Lets a
+        caller that polls slower than COMMAND_RATE_HZ process every sample, by passing the timestamp of the last one it
+        saw. Non-blocking.
+
+        Args:
+            timestamp (float): MotorState.timestamp (time.monotonic()) of the last sample already processed
+
+        Returns:
+            list[MotorState]: The newer replies, oldest first. Empty if none have arrived since
+        """
+        with self._state_history_lock:
+            return [state for state in self._state_history if state.timestamp > timestamp]
 
     def get_state(self) -> MotorState:
         """Get motor state

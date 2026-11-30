@@ -3,6 +3,7 @@
 Library of functions for reading and validating sensor readings: the rotary encoder (from the moteus) and the IMU. These functions are non-blocking.
 The force sensor (ADC) and time-of-flight sensor are DEPRICATED, in favor of chest detection by motor current sensing (see
 _chest_contact_detected()). Their read functions are kept for reference but are not called.
+Contact detection only uses the moteus, not the carriage steppers.
 
 All functions that read sensors return a value assuming a successful read. All reading validation functions return an error code indicating whether the readings are valid or not. Therefore, try/except blocks are used when calling the read functions, all of which is done through the read_sensors() function, which is called by the main loop.
 
@@ -10,6 +11,7 @@ BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_z
 """
 # External imports
 import dataclasses
+import time
 import pigpio
 import board
 import busio
@@ -43,7 +45,16 @@ BATTERY_THRESHOLD_V: float = 21.6  # 6S LiPo battery, 3.6V per cell minimum, 4.2
 # ZEROING_FORCE_THRESHOLD_N: float = 50.0  # Newtons, threshold for detecting contact with the patient during zeroing
 # COMPRESSION_FORCE_THRESHOLD_N: float = 500.0  # Newtons
 # POSITION_DISAGREE_THRESHOLD_MM: int = 2 # Millimeters
-ZEROING_CURRENT_THRESHOLD_A: float = 0.5  # Amps, threshold for detecting contact with the patient during zeroing
+
+# Chest contact detection by motor current, during the zeroing descent (see _chest_contact_detected()). Same method as
+# demo/current_zeroing/current_zeroing.py. Only uses the moteus, so it doesn't depend on the carriage steppers. TODO: Tune
+ZEROING_SETTLE_SEC: float = 0.5  # seconds after the descent starts before the current is trusted (acceleration transient)
+ZEROING_BASELINE_SEC: float = 0.5  # seconds of free-running current averaged into the baseline, after ZEROING_SETTLE_SEC
+# Amps above the baseline |q current| that counts as contact. Must stay below the current that
+# actuation.ZEROING_DESCENT_MAX_FORCE_N allows, since the current saturates there
+# (demo/current_zeroing/current_zeroing.py uses 1.0 A)
+ZEROING_CURRENT_THRESHOLD_A: float = 0.5
+ZEROING_SPIKE_SAMPLES: int = 3  # motor samples in a row above the threshold before it counts, rejects single-sample noise
 
 # Lead screw encoder tolerances, see check_lead_screw_position()
 STEPPER_POSITION_TOLERANCE_M: float = 0.001  # meters, max allowed disagreement between commanded and encoder position. TODO: Tune
@@ -57,6 +68,15 @@ ToF_absolute_zero_position: int = 0  # The absolute position of the ToF sensor o
 rotary_zero_position: float = 0.0  # The zeroed position of the rotary encoder after zeroing
 ToF_zero_position: int = 0  # The zeroed position of the ToF sensor after zeroing
 force_zero_value: float = 0.0 # Newtons, force sensor reading under no load
+
+# Chest contact detection state, see init_contact_detection() and _chest_contact_detected()
+_contact_detection_active: bool = False  # True from init_contact_detection() until reset_contact_detection()
+_contact_detected: bool = False  # Latched once contact is seen, so zero_position()'s repeat read still sees it
+_descent_start_time: float = 0.0  # time.monotonic() when the descent started
+_last_sample_time: float = 0.0  # MotorState.timestamp of the last motor sample processed, so each is only used once
+_baseline_sum_a: float = 0.0
+_baseline_count: int = 0
+_spike_count: int = 0  # consecutive samples above the threshold
 
 # Define setpoint struct
 # Not including position setpoints because those are validated against e/o
@@ -325,15 +345,85 @@ def check_sensor_error(sensor_limits: SensorLimits, accel: tuple[float, float, f
     return ErrorCode.NORMAL_OPERATION
 
 
-def _chest_contact_detected() -> bool:
-    """Whether the plunger has reached the chest during zeroing. Called by read_sensors() on every ZEROING read.
+def init_contact_detection() -> None:
+    """Start chest contact detection, at the start of the zeroing descent (actuation.zeroing()). Clears any earlier
+    detection, so a repeat zeroing (e.g. after a kneel failure) starts over. Non-blocking.
+    """
+    global _contact_detection_active, _contact_detected, _descent_start_time, _last_sample_time
+    global _baseline_sum_a, _baseline_count, _spike_count
 
-    PLACEHOLDER: always False until motor current sensing (see demo/current_zeroing/current_zeroing.py) replaces the
-    DEPRICATED force sensor here, so zeroing currently ends in ERROR_ZEROING_FAILURE (timeout or max extension).
+    _contact_detection_active = True
+    _contact_detected = False
+    _descent_start_time = time.monotonic()
+    _last_sample_time = _descent_start_time  # only replies from after the descent started count
+    _baseline_sum_a = 0.0
+    _baseline_count = 0
+    _spike_count = 0
+    logging.debug("Chest contact detection started")
+
+
+def reset_contact_detection() -> None:
+    """Stop chest contact detection and forget any detection, e.g. when a new zeroing starts. Until
+    init_contact_detection() is called again, _chest_contact_detected() reports no contact. Non-blocking.
+    """
+    global _contact_detection_active, _contact_detected
+    _contact_detection_active = False
+    _contact_detected = False
+
+
+def _chest_contact_detected() -> bool:
+    """Whether the plunger has reached the chest during the zeroing descent. Called by read_sensors() on every ZEROING
+    read. Same method as demo/current_zeroing/current_zeroing.py, applied to every motor sample since the last call
+    (MoteusThread.get_states_since()), since the main loop polls slower than the moteus replies:
+    1. Ignore the current for ZEROING_SETTLE_SEC after the descent starts, while the motor accelerates
+    2. Average |q current| for the next ZEROING_BASELINE_SEC: the free-running baseline
+    3. Contact once |q current| exceeds the baseline by ZEROING_CURRENT_THRESHOLD_A for ZEROING_SPIKE_SAMPLES samples
+       in a row
+    Always False before init_contact_detection(). Once True it stays True (latched) until the next
+    init_contact_detection() or reset_contact_detection().
 
     Returns:
         bool: True once chest contact is detected, False otherwise
     """
+    global _contact_detected, _last_sample_time, _baseline_sum_a, _baseline_count, _spike_count
+
+    if _contact_detected:
+        return True
+    if not _contact_detection_active:
+        return False
+
+    for state in _motor_controller.get_states_since(_last_sample_time):
+        _last_sample_time = state.timestamp
+        sample_time_s: float = state.timestamp - _descent_start_time
+        current_a: float = abs(state.q_current)  # sign depends on motor direction, only the magnitude matters
+
+        # Acceleration transient, current isn't meaningful yet
+        if sample_time_s < ZEROING_SETTLE_SEC:
+            continue
+
+        # Average the free-running current into the baseline
+        if sample_time_s < ZEROING_SETTLE_SEC + ZEROING_BASELINE_SEC:
+            _baseline_sum_a += current_a
+            _baseline_count += 1
+            continue
+
+        # No baseline means no replies during its window, which MoteusThread.get_last_error() reports as a motor
+        # failure, so the descent stops there. Nothing to compare against until then
+        if _baseline_count == 0:
+            continue
+
+        baseline_a: float = _baseline_sum_a / _baseline_count
+        if current_a - baseline_a > ZEROING_CURRENT_THRESHOLD_A:
+            _spike_count += 1
+        else:
+            _spike_count = 0
+
+        if _spike_count >= ZEROING_SPIKE_SAMPLES:
+            logging.info(f"Chest contact: {current_a:.2f} A vs baseline {baseline_a:.2f} A, "
+                         f"{sample_time_s:.2f} s into the descent")
+            _contact_detected = True
+            return True
+
     return False
 
 

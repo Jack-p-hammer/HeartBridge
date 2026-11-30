@@ -35,6 +35,10 @@ class _FakeMotorController:
         self.voltage = voltage
         self.raise_on_battery = raise_on_battery
         self.raise_on_position = raise_on_position
+        self.states: list = []  # MotorState replies, oldest first, for get_states_since()
+
+    def get_states_since(self, timestamp):
+        return [state for state in self.states if state.timestamp > timestamp]
 
     def get_rotary_position(self):
         if self.raise_on_position is not None:
@@ -169,14 +173,154 @@ def test_read_sensors_ignores_chest_contact_outside_zeroing(hardware, monkeypatc
     assert sensing.read_sensors(control_mode) == ErrorCode.NORMAL_OPERATION
 
 
-def test_chest_contact_placeholder_never_detects_contact(hardware):
-    """Until motor current sensing is ported, nothing detects the chest, so zeroing can't finish (it ends in a
-    timeout or max extension instead). Update this test when current sensing replaces the placeholder."""
+# -------------------- chest contact detection (motor current) --------------------
+
+SAMPLE_PERIOD_S = 0.01  # 100 Hz, moteus_thread.COMMAND_RATE_HZ
+
+
+def _contact_rig(hardware, monkeypatch, settle_s=0.1, baseline_s=0.1, threshold_a=0.5, spike_samples=3):
+    """Sensing with a fake motor controller whose replies a test appends, and contact detection started.
+
+    The detection constants are set here (not left at their defaults) so the tests check the logic against whatever
+    values they're given. Returns the fake controller and a function that appends replies with the given |q current|s,
+    SAMPLE_PERIOD_S apart, continuing from the last one. The first lands half a period after the descent starts, so no
+    sample ever falls on a window edge: _samples_for(window) samples fill a window exactly."""
     import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
+    from moteus_thread import MotorState
+    monkeypatch.setattr(sensing, "ZEROING_SETTLE_SEC", settle_s)
+    monkeypatch.setattr(sensing, "ZEROING_BASELINE_SEC", baseline_s)
+    monkeypatch.setattr(sensing, "ZEROING_CURRENT_THRESHOLD_A", threshold_a)
+    monkeypatch.setattr(sensing, "ZEROING_SPIKE_SAMPLES", spike_samples)
+    controller = _FakeMotorController()
+    init_sensing(sensing, cast("MoteusThread", controller), hardware)
+    sensing.init_contact_detection()
+    clock = {"t": sensing._descent_start_time - 0.5 * SAMPLE_PERIOD_S}
+
+    def add_samples(*currents_a, sign=-1.0):
+        for current_a in currents_a:
+            clock["t"] += SAMPLE_PERIOD_S
+            controller.states.append(MotorState(mode=10, fault=0, position=0.0, velocity=0.0, voltage=24.0,
+                                                q_current=sign * current_a, stale=False, timestamp=clock["t"]))
+
+    return sensing, controller, add_samples
+
+
+def _samples_for(duration_s: float) -> int:
+    """Samples in a window of this duration (windows are whole numbers of sample periods here)"""
+    return round(duration_s / SAMPLE_PERIOD_S)
+
+
+def test_chest_contact_not_detected_before_detection_starts(hardware):
+    """Outside the descent (before init_contact_detection() or after reset_contact_detection()), nothing counts as contact,
+    however high the current."""
+    import sensing
+    from moteus_thread import MotorState
+    controller = _FakeMotorController()
+    init_sensing(sensing, cast("MoteusThread", controller), hardware)
+    controller.states = [MotorState(mode=10, fault=0, position=0.0, velocity=0.0, voltage=24.0, q_current=100.0,
+                                    stale=False, timestamp=1e9)]
 
     assert sensing._chest_contact_detected() is False
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.NORMAL_OPERATION
+    sensing.init_contact_detection()
+    sensing.reset_contact_detection()
+    assert sensing._chest_contact_detected() is False
+
+
+@pytest.mark.parametrize("threshold_a", [0.3, 0.5, 1.0, 2.5])
+@pytest.mark.parametrize("spike_samples", [1, 3, 5])
+def test_chest_contact_needs_spike_samples_in_a_row_over_threshold(hardware, monkeypatch, threshold_a, spike_samples):
+    """Contact is ZEROING_SPIKE_SAMPLES samples in a row more than ZEROING_CURRENT_THRESHOLD_A over the baseline:
+    one sample fewer isn't enough, a sample at or under the threshold restarts the count, and current right at the
+    threshold doesn't count."""
+    sensing, _, add_samples = _contact_rig(hardware, monkeypatch, threshold_a=threshold_a, spike_samples=spike_samples)
+    baseline_a = 2.0
+    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))  # ignored, settling
+    add_samples(*[baseline_a] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+
+    spike_a = baseline_a + threshold_a + 0.05
+    add_samples(*[spike_a] * (spike_samples - 1), baseline_a + threshold_a)  # one short, then exactly at the threshold
+    assert sensing._chest_contact_detected() is False
+
+    add_samples(*[spike_a] * (spike_samples - 1))
+    assert sensing._chest_contact_detected() is False  # the count restarted
+    add_samples(spike_a)
+    assert sensing._chest_contact_detected() is True
+
+
+@pytest.mark.parametrize("settle_s, baseline_s", [(0.05, 0.05), (0.1, 0.2), (0.5, 0.5)])
+def test_chest_contact_ignores_settling_and_compares_to_baseline_average(hardware, monkeypatch, settle_s, baseline_s):
+    """A current spike while the motor settles isn't contact, and the baseline is the average |q current| (either
+    sign) over the baseline window, not just its last sample."""
+    sensing, _, add_samples = _contact_rig(hardware, monkeypatch, settle_s=settle_s, baseline_s=baseline_s,
+                                           threshold_a=0.5, spike_samples=2)
+    add_samples(*[50.0] * _samples_for(settle_s))  # acceleration transient
+    assert sensing._chest_contact_detected() is False
+
+    # Alternating 1 A and 3 A, positive this time (the others are negative): the baseline is their average, which
+    # neither the first (1 A) nor the last (1 A or 3 A) sample alone would give
+    baseline_samples = [1.0 if i % 2 == 0 else 3.0 for i in range(_samples_for(baseline_s))]
+    average_a = sum(baseline_samples) / len(baseline_samples)
+    add_samples(*baseline_samples, sign=+1.0)
+    add_samples(average_a + 0.4, average_a + 0.4)  # under the 0.5 A threshold
+    assert sensing._chest_contact_detected() is False
+    add_samples(average_a + 0.6, average_a + 0.6)
+    assert sensing._chest_contact_detected() is True
+
+
+def test_chest_contact_uses_every_sample_since_the_last_read(hardware, monkeypatch):
+    """The main loop reads less often than the moteus replies, so all the samples since the last read are checked,
+    not just the newest: a spike that's over by the time of the read still counts."""
+    sensing, _, add_samples = _contact_rig(hardware, monkeypatch, threshold_a=0.5, spike_samples=3)
+    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
+    add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+    assert sensing._chest_contact_detected() is False
+
+    add_samples(5.0, 5.0, 5.0, 1.0, 1.0)  # spike already over by the next read
+
+    assert sensing._chest_contact_detected() is True
+
+
+def test_chest_contact_only_counts_samples_after_detection_starts(hardware, monkeypatch):
+    """Replies from before init_contact_detection() (e.g. the end of an earlier descent) don't count."""
+    sensing, controller, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
+    from moteus_thread import MotorState
+    controller.states = [MotorState(mode=10, fault=0, position=0.0, velocity=0.0, voltage=24.0, q_current=100.0,
+                                    stale=False, timestamp=sensing._descent_start_time - t) for t in (0.3, 0.2, 0.1)]
+
+    assert sensing._chest_contact_detected() is False
+    assert sensing._baseline_count == 0
+
+
+def test_chest_contact_never_detected_without_a_baseline(hardware, monkeypatch):
+    """No replies during the baseline window means nothing to compare against, so no contact (the motor not
+    replying is reported as a motor failure instead)."""
+    sensing, _, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
+    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
+    sensing._chest_contact_detected()
+    sensing._descent_start_time -= 10.0  # the next samples land well after the baseline window
+
+    add_samples(100.0, 100.0)
+
+    assert sensing._chest_contact_detected() is False
+
+
+def test_chest_contact_stays_latched_until_detection_restarts(hardware, monkeypatch):
+    """Once seen, contact stays reported (zero_position() reads the sensors again right after zeroing finishes),
+    until the next zeroing starts detection over."""
+    sensing, controller, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
+    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
+    add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+    add_samples(5.0)
+    assert sensing._chest_contact_detected() is True
+
+    controller.states.clear()  # no new samples at all
+    assert sensing._chest_contact_detected() is True
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
+    assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
+
+    sensing.init_contact_detection()
+    assert sensing._chest_contact_detected() is False
 
 
 def test_read_sensors_ignores_deprecated_tof_and_force_sensors(hardware):

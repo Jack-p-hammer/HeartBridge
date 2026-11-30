@@ -2,8 +2,8 @@
 """Functions that dictate actuation of the plunger, including zeroing and compressions. These functions are non-blocking.
 
 The plunger is a nested two-stage actuator:
-- Two lead screws, driven by steppers sharing one STEP/DIR input (stepper.py), move the whole carriage. Used for zeroing (bringing the plunger down to the chest) and fully retracting on abort.
-- The moteus-driven BLDC moves the plunger along a ball screw within the carriage (moteus_thread.py). Used for compressions, with only enough travel for compressions plus safety room.
+- Two lead screws, driven by steppers sharing one STEP/DIR input (stepper.py), move the whole carriage. Used for the first, rough stage of zeroing (STEPPER_ZEROING) and fully retracting on abort.
+- The moteus-driven BLDC moves the plunger along a ball screw within the carriage (moteus_thread.py). Used to finish zeroing (descending until the motor current shows chest contact) and for compressions.
 
 The system is assumed to start fully retracted on both stages.
 
@@ -14,12 +14,15 @@ NOTE: ALL SETPOINTS ARE IN METERS, AND COMPRESSION SETPOINTS ARE RELATIVE TO ZER
 import logging
 import time
 import math
+from enum import Enum, auto
 
 # Internal imports
 import sensing
 from Enums.error_codes import ErrorCode
 from Enums.control_modes import ControlMode
-from moteus_thread import BALL_SCREW_TRAVEL_M, MoteusThread, CONTROLLER_ID
+import moteus_thread
+from moteus_thread import (BALL_SCREW_TRAVEL_M, BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M,
+                           MoteusThread, CONTROLLER_ID)
 import stepper
 from stepper import LEAD_SCREW_TRAVEL_M, ZEROING_VELOCITY_MPS, RETRACT_VELOCITY_MPS
 
@@ -34,17 +37,63 @@ STROKE_SEC: float = 60.0 / COMPRESSIONS_PER_MIN / 2.0 # time for one stroke in o
 # reaching the speed cap in a third of the stroke time needs a cap of 1.5 * depth / time and 4.5 * depth / time^2
 COMPRESSION_SPEED_MPS: float = 1.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC # speed cap, meters per second
 COMPRESSION_ACCEL_MPS2: float = 4.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC ** 2 # acceleration cap, meters per second squared
-EXTENSION_STROKE_LIMIT_M: float = LEAD_SCREW_TRAVEL_M # maximum carriage extension in meters, zeroing fails if the chest isn't found by here
 
-# Stop short of the end of travel, since the plunger coasts a little past the limit after the stop is commanded
-EXTENSION_LIMIT_M: float = BALL_SCREW_TRAVEL_M - 0.005  # meters below the startup position
-# 1.5x buffer on top of the time to reach max extension, for accel ramps. TODO: Tune
-ZEROING_TIMEOUT_SEC: float = 1.5 * EXTENSION_STROKE_LIMIT_M / ZEROING_VELOCITY_MPS # maximum time to spend zeroing, in seconds
+# --- Zeroing (see zeroing()) ---
+# Zeroing runs in stages. Only the first (CARRIAGE) uses the lead screw steppers; the plunger stages only use the ball
+# screw, and their limits and timeouts come from the ball screw and compression constants alone. To remove stepper
+# zeroing, set STEPPER_ZEROING to False (zeroing then starts at PLUNGER_READY), then delete the carriage stage
+# (_zero_carriage() and the constants in its block below)
+STEPPER_ZEROING: bool = True
+
+# Carriage stage, steppers only. The steppers lower the carriage to the hardcoded zeroing distance (LEAD_SCREW_TRAVEL_M,
+# the same distance as demo/actuation.py's DEMO_ZERO_POSITION_M) less ZEROING_CARRIAGE_STANDOFF_M, so the chest is still
+# below the plunger when its descent starts
+ZEROING_CARRIAGE_STANDOFF_M: float = 0.5 * 0.0254  # meters, 0.5 in
+EXTENSION_STROKE_LIMIT_M: float = LEAD_SCREW_TRAVEL_M - ZEROING_CARRIAGE_STANDOFF_M # carriage position the stage lowers to, in meters
+# 1.5x buffer on top of the time to reach it, for accel ramps. Name kept since demo/actuation.py uses it. TODO: Tune
+ZEROING_TIMEOUT_SEC: float = 1.5 * EXTENSION_STROKE_LIMIT_M / ZEROING_VELOCITY_MPS # maximum time for the carriage stage, in seconds
+
+# Plunger stages, ball screw only. The plunger first moves to BALL_SCREW_TOP_CLEARANCE_M below the top of its travel
+# (PLUNGER_READY), then descends at ZEROING_DESCENT_VELOCITY_MPS until sensing sees the motor current spike on chest
+# contact (DESCENT)
+# Plunger speed down the ball screw while finding the chest, same as demo/current_zeroing/current_zeroing.py. Sent to the
+# moteus with each descent command (ControlMode.ZEROING_DESCENT). TODO: Tune
+ZEROING_DESCENT_VELOCITY_MPS: float = 0.02  # meters per second
+# Force cap on the plunger while descending, same as demo/current_zeroing/current_zeroing.py. Well under
+# moteus_thread.MAX_PLUNGER_FORCE_N, since contact is what's being looked for. The q current saturates at the torque
+# this allows, so sensing.ZEROING_CURRENT_THRESHOLD_A must stay below the current it allows. TODO: Tune
+ZEROING_DESCENT_MAX_FORCE_N: float = 50.0  # newtons
+ZEROING_PLUNGER_READY_TOLERANCE_M: float = 0.002  # meters from the start position that counts as there. TODO: Tune
+# 1.5x the time to cross the whole ball screw at the speed the ZEROING hold moves at
+ZEROING_PLUNGER_READY_TIMEOUT_SEC: float = 1.5 * BALL_SCREW_TRAVEL_M / moteus_thread.RETRACT_VELOCITY_MPS
+ZEROING_COAST_MARGIN_M: float = 0.005  # meters, the plunger coasts a little past where the stop is commanded
+# Deepest the plunger may find the chest, in meters below the top of the ball screw: the compressions below it still
+# have to fit in the ball screw travel. The descent fails (overextension) if it gets here without contact
+ZEROING_PLUNGER_TRAVEL_LIMIT_M: float = BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0 - ZEROING_COAST_MARGIN_M
+ZEROING_DESCENT_DISTANCE_M: float = ZEROING_PLUNGER_TRAVEL_LIMIT_M - BALL_SCREW_TOP_CLEARANCE_M # longest descent, in meters
+# 1.5x buffer on top of the time for the longest descent, for the accel ramp (same as demo/current_zeroing/current_zeroing.py)
+ZEROING_DESCENT_TIMEOUT_SEC: float = 1.5 * ZEROING_DESCENT_DISTANCE_M / ZEROING_DESCENT_VELOCITY_MPS
+
+if ZEROING_DESCENT_DISTANCE_M <= 0.0:
+    raise ValueError(f"No ball screw travel left to zero in: the {COMPRESSION_DEPTH_CM} cm compressions and "
+                     f"{BALL_SCREW_TOP_CLEARANCE_M} m top clearance don't fit in {BALL_SCREW_TRAVEL_M} m of travel")
+# The carriage stops ZEROING_CARRIAGE_STANDOFF_M early, so the plunger must be able to reach at least that much further
+if STEPPER_ZEROING and ZEROING_DESCENT_DISTANCE_M < ZEROING_CARRIAGE_STANDOFF_M:
+    raise ValueError(f"The plunger's {ZEROING_DESCENT_DISTANCE_M} m descent can't cover the "
+                     f"{ZEROING_CARRIAGE_STANDOFF_M} m the carriage stops short")
+
+
+class ZeroingStage(Enum):
+    CARRIAGE = auto()  # steppers lower the carriage, plunger held (STEPPER_ZEROING only)
+    PLUNGER_READY = auto()  # plunger moves to its descent start, BALL_SCREW_TOP_CLEARANCE_M below the top of travel
+    DESCENT = auto()  # plunger descends until chest contact
+
 
 # See moteus_thread.py for BLDC/ball screw constants, stepper.py for stepper/lead screw constants
-# See sensing.py for force threshold constants
+# See sensing.py for chest contact detection constants
 
-zeroing_start_time: float = 0.0 # time.monotonic() of when zeroing started
+zeroing_stage: ZeroingStage = ZeroingStage.CARRIAGE  # current zeroing stage, set by init_zeroing()
+zeroing_start_time: float = 0.0 # time.monotonic() of when the current zeroing stage started
 compression_start_time: float = 0.0 # time.monotonic() of when compressions started, used to compute trapezoidal waveform
 retract_target_m: float | None = None # Carriage position the current retraction ends at, set on its first tick, None while not retracting
 
@@ -114,76 +163,201 @@ def get_motor_controller() -> MoteusThread:
     return _motor_controller
 
 def init_zeroing() -> ErrorCode:
-    """Perform pre-zeroing setup. Non-blocking.
+    """Perform pre-zeroing setup: start at the first stage, and clear any earlier chest contact detection (e.g. from a
+    zeroing before a kneel failure). Non-blocking.
 
     Returns:
-        ErrorCode: Normal operation if successful, ERROR_ZEROING_FAILURE if failed
+        ErrorCode: Normal operation
     """
-    global zeroing_start_time
-    
-    zeroing_start_time = time.monotonic()
+    sensing.reset_contact_detection()
+    _start_zeroing_stage(ZeroingStage.CARRIAGE if STEPPER_ZEROING else ZeroingStage.PLUNGER_READY)
     logging.debug("Zeroing initialized")
-    
+
     return ErrorCode.NORMAL_OPERATION
 
 
 def zeroing() -> ErrorCode:
-    """Perform the zeroing procedure. Non-blocking.
-    The procedure is as follows:
-    1. Hold the plunger just below the top of its ball screw travel
-    2. Command the steppers towards max carriage extension at zeroing velocity
-    3. Repeatedly poll the force sensor (via read_sensors) until the force exceeds the threshold
-    4. Halt the steppers. The carriage holds there for the rest of compressions
+    """Perform the zeroing procedure. Non-blocking, call every tick until it returns something other than
+    NORMAL_OPERATION. Runs in stages, each with its own timeout:
+    1. CARRIAGE (only with STEPPER_ZEROING): hold the plunger just below the top of its ball screw travel, and lower the
+       carriage with the steppers to EXTENSION_STROKE_LIMIT_M, ZEROING_CARRIAGE_STANDOFF_M short of the hardcoded
+       zeroing distance. The carriage holds there for the rest of compressions
+    2. PLUNGER_READY: hold the plunger at BALL_SCREW_TOP_CLEARANCE_M below the top of travel until it's there
+    3. DESCENT: descend the plunger at constant velocity until sensing sees the motor current spike on chest contact
+       (via read_sensors), then hold it there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first
+    Sensors are read every tick in every stage, so a kneel failure or sensor failure stops zeroing in any of them.
 
     Returns:
-        ErrorCode: Normal while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (timeout, max extension reached)
+        ErrorCode: Normal while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (a stage timed
+            out, or the plunger reached its travel limit), ERROR_MOTOR_FAILURE on a motor or stepper failure, or
+            read_sensors()'s failure
     """
-    global ZEROING_TIMEOUT_SEC, EXTENSION_STROKE_LIMIT_M
-    global _motor_controller, zeroing_start_time
+    global _motor_controller
 
-    # Check for timeout
-    if time.monotonic() - zeroing_start_time > ZEROING_TIMEOUT_SEC:
-        logging.error("Zeroing failed: timeout")
+    # Check for timeout, before touching the motor controller
+    timeout_sec: float = _zeroing_stage_timeout_sec(zeroing_stage)
+    if time.monotonic() - zeroing_start_time > timeout_sec:
+        logging.error(f"Zeroing failed: {zeroing_stage.name} stage timed out after {timeout_sec:.1f} s")
+        _stop_zeroing_motion()
         return ErrorCode.ERROR_ZEROING_FAILURE
 
     # Check for motor errors
     error = _motor_controller.get_last_error()
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Zeroing failed: motor error {error}")
+        _stop_zeroing_motion()
         return ErrorCode.ERROR_MOTOR_FAILURE
-        
-    # Hold the plunger in place on the ball screw, can be done repeatedly since it is non-blocking
+
+    # Move the current stage along, can be done repeatedly since it is non-blocking
+    match zeroing_stage:
+        case ZeroingStage.CARRIAGE:
+            error = _zero_carriage()
+        case ZeroingStage.PLUNGER_READY:
+            error = _ready_plunger()
+        case ZeroingStage.DESCENT:
+            error = _descend_plunger()
+    if error != ErrorCode.NORMAL_OPERATION:
+        _stop_zeroing_motion()
+        return error
+
+    # Read sensors to determine if chest reached. Contact is only looked for during DESCENT, see sensing.init_contact_detection()
+    # ZEROING_FINISHED exists to transmit zeroing success to state machine, just pass along results of sensor read
+    # All sensor reading logic is in sensing.py
+    result: ErrorCode = sensing.read_sensors(ControlMode.ZEROING)
+    if result != ErrorCode.NORMAL_OPERATION:
+        # Chest found (or a sensor failure), stop either way
+        _stop_zeroing_motion()
+        if result == ErrorCode.ZEROING_FINISHED:
+            logging.info(f"Plunger zeroed at {_plunger_travel_m():.4f} m below the top of the ball screw")
+    return result
+
+
+def _start_zeroing_stage(stage: ZeroingStage) -> None:
+    """Move zeroing on to a stage, restarting the stage timeout"""
+    global zeroing_stage, zeroing_start_time
+    zeroing_stage = stage
+    zeroing_start_time = time.monotonic()
+    logging.debug(f"Zeroing stage: {stage.name}")
+
+
+def _zeroing_stage_timeout_sec(stage: ZeroingStage) -> float:
+    """Longest a zeroing stage may take, in seconds"""
+    match stage:
+        case ZeroingStage.CARRIAGE:
+            return ZEROING_TIMEOUT_SEC
+        case ZeroingStage.PLUNGER_READY:
+            return ZEROING_PLUNGER_READY_TIMEOUT_SEC
+        case ZeroingStage.DESCENT:
+            return ZEROING_DESCENT_TIMEOUT_SEC
+
+
+def _stop_zeroing_motion() -> None:
+    """Stop whatever the current zeroing stage is moving. The carriage stops where its queued steps end. The plunger
+    holds where it is during DESCENT; in the other stages it's already held at its descent start"""
+    global _motor_controller
+    match zeroing_stage:
+        case ZeroingStage.CARRIAGE:
+            stepper.halt()
+        case ZeroingStage.DESCENT:
+            error = _motor_controller.set_target(ControlMode.HOLD_POSITION,
+                                                 sensing.get_rotary_zero_position(),
+                                                 sensing.get_rotary_absolute_zero_position())
+            if error != ErrorCode.NORMAL_OPERATION:
+                logging.error(f"Failed to stop the zeroing descent: {error}")
+        case ZeroingStage.PLUNGER_READY:
+            pass
+
+
+def _hold_plunger_at_descent_start() -> ErrorCode:
+    """Command the plunger to BALL_SCREW_TOP_CLEARANCE_M below the top of its travel (ControlMode.ZEROING)"""
+    global _motor_controller
     error = _motor_controller.set_target(ControlMode.ZEROING,
                                          sensing.get_rotary_zero_position(),
                                          sensing.get_rotary_absolute_zero_position())
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Zeroing failed on motor command: {error}")
         return ErrorCode.ERROR_MOTOR_FAILURE
+    return ErrorCode.NORMAL_OPERATION
 
-    # Check for max extension
-    if stepper.get_position() >= EXTENSION_STROKE_LIMIT_M:
-        logging.error("Zeroing failed: max extension reached")
-        return ErrorCode.ERROR_ZEROING_FAILURE
 
-    # Lower the carriage towards max extension, can be done repeatedly since it is non-blocking
+def _plunger_travel_m() -> float:
+    """Plunger position below the top of the ball screw (its startup position), in meters, positive down"""
+    global _motor_controller
+    return (_motor_controller.get_rotary_position() - sensing.get_rotary_absolute_zero_position()) / BLDC_ROTATIONS_PER_M
+
+
+def _zero_carriage() -> ErrorCode:
+    """CARRIAGE stage (STEPPER_ZEROING only): hold the plunger at its descent start and lower the carriage to
+    EXTENSION_STROKE_LIMIT_M, then move on to PLUNGER_READY. The only part of zeroing that uses the steppers.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE on a motor or stepper failure
+    """
+    error = _hold_plunger_at_descent_start()
+    if error != ErrorCode.NORMAL_OPERATION:
+        return error
+
     error = stepper.set_target(EXTENSION_STROKE_LIMIT_M, ZEROING_VELOCITY_MPS)
     if error == ErrorCode.NORMAL_OPERATION:
         error = stepper.update()
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Zeroing failed on stepper: {error}")
-        stepper.halt()
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Read sensors to determine if chest reached
-    # ZEROING_FINISHED exists to transmit zeroing success to state machine, just pass along results of sensor read
-    # All sensor reading logic is in sensing.py
-    result: ErrorCode = sensing.read_sensors(ControlMode.ZEROING)
-    if result != ErrorCode.NORMAL_OPERATION:
-        # Chest found (or a sensor failure), stop the carriage either way
-        stepper.halt()
-        if result == ErrorCode.ZEROING_FINISHED:
-            logging.info(f"Carriage zeroed at {stepper.get_position()} m")
-    return result
+    # Done once every step to the target has played. Checked in steps with at_target(), not by comparing get_position()
+    # to EXTENSION_STROKE_LIMIT_M: the target rounds to a whole step, so the position can read just under it
+    if stepper.at_target():
+        logging.info(f"Carriage lowered to {stepper.get_position():.4f} m, "
+                     f"{ZEROING_CARRIAGE_STANDOFF_M} m short of the zeroing distance")
+        _start_zeroing_stage(ZeroingStage.PLUNGER_READY)
+    return ErrorCode.NORMAL_OPERATION
+
+
+def _ready_plunger() -> ErrorCode:
+    """PLUNGER_READY stage: hold the plunger at its descent start until it's within ZEROING_PLUNGER_READY_TOLERANCE_M
+    of it, then start the descent and the chest contact detection together.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE on a motor failure
+    """
+    global _motor_controller
+
+    error = _hold_plunger_at_descent_start()
+    if error != ErrorCode.NORMAL_OPERATION:
+        return error
+
+    if abs(_plunger_travel_m() - BALL_SCREW_TOP_CLEARANCE_M) <= ZEROING_PLUNGER_READY_TOLERANCE_M:
+        _start_zeroing_stage(ZeroingStage.DESCENT)
+        sensing.init_contact_detection()
+        return _descend_plunger()
+    return ErrorCode.NORMAL_OPERATION
+
+
+def _descend_plunger() -> ErrorCode:
+    """DESCENT stage: keep the plunger descending at constant velocity (ControlMode.ZEROING_DESCENT). read_sensors()
+    in zeroing() looks for chest contact.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION while descending, ERROR_ZEROING_FAILURE at ZEROING_PLUNGER_TRAVEL_LIMIT_M
+            (overextension), ERROR_MOTOR_FAILURE on a motor failure
+    """
+    global _motor_controller
+
+    travel_m: float = _plunger_travel_m()
+    if travel_m >= ZEROING_PLUNGER_TRAVEL_LIMIT_M:
+        logging.error(f"Zeroing failed: plunger reached its {ZEROING_PLUNGER_TRAVEL_LIMIT_M:.4f} m travel limit "
+                      f"({travel_m:.4f} m) without chest contact")
+        return ErrorCode.ERROR_ZEROING_FAILURE
+
+    error = _motor_controller.set_target(ControlMode.ZEROING_DESCENT,
+                                         sensing.get_rotary_zero_position(),
+                                         sensing.get_rotary_absolute_zero_position(),
+                                         zeroingDescentVelocity=ZEROING_DESCENT_VELOCITY_MPS,
+                                         zeroingDescentMaxForce=ZEROING_DESCENT_MAX_FORCE_N)
+    if error != ErrorCode.NORMAL_OPERATION:
+        logging.error(f"Zeroing failed on motor command: {error}")
+        return ErrorCode.ERROR_MOTOR_FAILURE
+    return ErrorCode.NORMAL_OPERATION
 
 
 def init_compressions() -> tuple[ErrorCode, float]:

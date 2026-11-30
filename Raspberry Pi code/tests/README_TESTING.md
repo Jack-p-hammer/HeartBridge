@@ -66,12 +66,22 @@ Format: `case -> result`.
 - read_sensors(): within limits, in every mode -> NORMAL_OPERATION. chest
   contact (sensing._chest_contact_detected(), patched) while zeroing ->
   ZEROING_FINISHED, even with the IMU out of range; outside zeroing -> ignored.
-  the placeholder never detects contact. IMU beyond tolerance ->
+  IMU beyond tolerance ->
   ERROR_IMU_KNEEL_FAILURE. invalid mode, or rotary/IMU raises mid-operation
   -> ERROR_SENSOR_FAILURE. ToF/ADC failing -> ignored, ADC never read.
 - zero_position(): zeroing finished -> rotary position captured, absolute
   zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
 - zero_rotary_encoder(): read raises -> ERROR_SENSOR_FAILURE, never raises.
+- chest contact detection (motor current, fake replies 10 ms apart, detection
+  constants varied): before init_contact_detection() or after
+  reset_contact_detection() -> never contact. samples while settling ignored,
+  even large ones. baseline = average |q current| over its window (either
+  sign). contact = ZEROING_SPIKE_SAMPLES in a row strictly over baseline +
+  ZEROING_CURRENT_THRESHOLD_A; one fewer, or a sample at the threshold,
+  restarts the count. every sample since the last read is checked, so a spike
+  that's over by the read still counts. replies from before the descent
+  started don't count. no baseline samples -> never contact. contact latches
+  (read_sensors() and zero_position() still see it) until detection restarts.
 - battery_check(): healthy/low/unreadable voltage -> NORMAL_OPERATION /
   ERROR_LOW_BATTERY / ERROR_MOTOR_FAILURE.
 - check_lead_screw_position(): encoders within tolerance of the command, or
@@ -88,10 +98,38 @@ Format: `case -> result`.
   waveform clear) raises -> ERROR_INIT_FAILURE.
 - init_zeroing()/init_compressions(): records start time. init_compressions()
   also returns it.
-- zeroing(): timeout / motor error / max extension -> matching error.
-  pigpio failure while lowering the carriage -> ERROR_MOTOR_FAILURE, steppers
-  halted. healthy sensors -> NORMAL_OPERATION. chest contact ->
-  ZEROING_FINISHED, steppers halted.
+- zeroing(), stages CARRIAGE (STEPPER_ZEROING only) -> PLUNGER_READY ->
+  DESCENT: motor error -> ERROR_MOTOR_FAILURE. pigpio failure while lowering
+  the carriage -> ERROR_MOTOR_FAILURE, steppers halted. healthy sensors ->
+  NORMAL_OPERATION.
+  - CARRIAGE: target is LEAD_SCREW_TRAVEL_M less 0.5 in. lowers to whatever
+    EXTENSION_STROKE_LIMIT_M is with the plunger held at its descent start,
+    then PLUNGER_READY (reaching it is not a failure).
+  - PLUNGER_READY: descent starts only once the plunger is within the
+    tolerance (varied) of BALL_SCREW_TOP_CLEARANCE_M, from above or below,
+    with contact detection starting with it. without STEPPER_ZEROING, zeroing
+    starts here and the steppers are never touched.
+  - DESCENT: pure velocity control down at actuation.ZEROING_DESCENT_VELOCITY_MPS
+    (varied; a ZEROING_DESCENT target without a positive speed is refused),
+    torque capped at actuation.ZEROING_DESCENT_MAX_FORCE_N's (varied, scales
+    with the force; well under MAX_PLUNGER_FORCE_N; a cap that's missing, not
+    above 0, or over MAX_PLUNGER_FORCE_N is refused). at ZEROING_PLUNGER_TRAVEL_LIMIT_M ->
+    ERROR_ZEROING_FAILURE, plunger held; 1 mm short -> keeps descending.
+    chest contact -> ZEROING_FINISHED, plunger held, steppers untouched.
+  - each stage times out on its own timeout from its own start; just inside
+    it carries on. a timeout or sensor/kneel failure stops that stage's
+    motion: steppers halted in CARRIAGE, plunger held in DESCENT.
+  - limits come from the ball screw and compression constants: travel limit
+    leaves a full compression stroke (plus coast margin) in the ball screw,
+    descent timeout 1.5x the longest descent at the descent speed; both
+    recomputed for varied ball screw travels. a ball screw too short to descend at
+    all, or a descent shorter than the carriage standoff -> ValueError at import.
+  - end to end through the real moteus thread, with and without steppers:
+    ready, descend, q current spike -> ZEROING_FINISHED, plunger held,
+    zero_position() takes the contact position. init_zeroing() again clears
+    the last contact and restarts from the first stage.
+- MoteusThread.get_states_since(): every reply after the given time, oldest
+  first, only the last STATE_HISTORY_LENGTH kept.
 - stepper.update(): pigpio rejects a waveform, or any one pigpio call (read
   playing wave, delete wave, DIR write, add pulses, create wave, send wave)
   raises -> ERROR_MOTOR_FAILURE.

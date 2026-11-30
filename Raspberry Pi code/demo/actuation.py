@@ -68,9 +68,9 @@ if DEMO_ZERO_POSITION_M < STARTUP_LOWER_M:
     raise ValueError(f"DEMO_ZERO_POSITION_M ({DEMO_ZERO_POSITION_M} m) must be at or below (>=) "
                      f"STARTUP_LOWER_M ({STARTUP_LOWER_M} m)")
 
-# Same as src/actuation.py (time to reach max extension, plus a buffer). Far longer than a demo zeroing takes, so it
-# only trips if the carriage stalls
-ZEROING_TIMEOUT_SEC: float = _src.ZEROING_TIMEOUT_SEC
+# Same formula as src/actuation.py's carriage stage (time to reach the target, plus a buffer), for the demo's own target.
+# Not src's value, which is for a carriage target ZEROING_CARRIAGE_STANDOFF_M shorter than this one
+ZEROING_TIMEOUT_SEC: float = 1.5 * DEMO_ZERO_POSITION_M / ZEROING_VELOCITY_MPS
 
 zeroing_start_time: float = 0.0  # time.monotonic() of when zeroing started
 

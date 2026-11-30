@@ -25,6 +25,7 @@ sensing.init_sensors() as a parameter, so no module needs to reach back into
 one that imports it. Any of the three can be imported first in a test.
 """
 import logging
+import os
 import sys
 import types
 from pathlib import Path
@@ -59,13 +60,14 @@ def _no_main_log_files(monkeypatch):
 # Modules from src/ that need to be re-imported fresh once fake hardware/main
 # modules are (re)installed, so they pick up the fakes instead of any
 # previously cached real/fake versions.
-_APP_MODULES = ["sensing", "actuation", "moteus_thread", "HMI", "main"]
+_APP_MODULES = ["sensing", "actuation", "moteus_thread", "stepper", "HMI", "main"]
 
 # Shared keys used by both the fake moteus.Register namespace and the values
 # dict FakeMoteusController hands back, so `result.values[moteus.Register.X]`
 # lookups succeed by identity.
 _MOTEUS_REGISTERS = types.SimpleNamespace(
     MODE="mode", FAULT="fault", POSITION="position", VELOCITY="velocity", VOLTAGE="voltage",
+    Q_CURRENT="q_current",
 )
 
 
@@ -97,6 +99,7 @@ def _fake_module(name: str, **attrs) -> types.ModuleType:
 # cycle outside its valid range of 0 to PWM_REALRANGE (1_000_000).
 PI_BAD_HPWM_DUTY = -97
 PWM_REALRANGE = 1_000_000
+PI_NO_TX_WAVE = 9998  # wave_tx_at() return value when no wave is playing
 
 
 class FakePi:
@@ -148,6 +151,32 @@ class FakePi:
         if not (0 <= duty_cycle <= PWM_REALRANGE):
             return PI_BAD_HPWM_DUTY
         return 0
+
+    # Waveforms (stepper.py). Every sent wave finishes instantly: wave_tx_at()
+    # reports nothing playing, so the next update() counts all queued steps.
+    def wave_clear(self):
+        self.pending_pulses = []
+
+    def wave_add_generic(self, pulses):
+        self.pending_pulses = getattr(self, "pending_pulses", []) + list(pulses)
+
+    def wave_create(self):
+        self.waves = getattr(self, "waves", {})
+        self.next_wave_id = getattr(self, "next_wave_id", 0)
+        wave_id = self.next_wave_id
+        self.waves[wave_id] = self.pending_pulses
+        self.pending_pulses = []
+        self.next_wave_id += 1
+        return wave_id
+
+    def wave_send_using_mode(self, wave_id, mode):
+        self.sent_waves = getattr(self, "sent_waves", []) + [wave_id]
+
+    def wave_tx_at(self):
+        return PI_NO_TX_WAVE
+
+    def wave_delete(self, wave_id):
+        getattr(self, "waves", {}).pop(wave_id, None)
 
 
 class FakeI2C:
@@ -231,7 +260,7 @@ class FakeMoteusResult:
 class FakeMoteusController:
     """Stand-in for moteus.Controller, the object MoteusThread talks to.
 
-    Configure `mode`/`fault`/`position`/`velocity`/`voltage` to control what
+    Configure `mode`/`fault`/`position`/`velocity`/`voltage`/`q_current` to control what
     the next query returns, or set `raise_on_set_position` to an exception
     instance to simulate a communication failure. Every call is recorded in
     `commands` for assertions.
@@ -245,18 +274,32 @@ class FakeMoteusController:
         self.position = 0.0
         self.velocity = 0.0
         self.voltage = 24.0
+        self.q_current = 0.0
+        self.query_resolution = None
         self.raise_on_set_position: Optional[Exception] = None
+        self.stop_count = 0
+
+    async def set_stop(self, **kwargs) -> None:
+        # Sent when the command loop starts, and whenever a reply shows position timeout mode, to clear a latched
+        # watchdog timeout. Not recorded in `commands`. Like the real moteus, a stop leaves it stopped (mode 0)
+        self.stop_count += 1
+        self.mode = 0
 
     async def set_position(self, **kwargs) -> FakeMoteusResult:
         if self.raise_on_set_position is not None:
             raise self.raise_on_set_position
         self.commands.append(kwargs)
+        # Like the real moteus, a position command takes it from stopped into position mode (10). Any other mode a
+        # test sets (fault, position timeout) is kept until a stop
+        if self.mode == 0:
+            self.mode = 10
         return FakeMoteusResult({
             _MOTEUS_REGISTERS.MODE: self.mode,
             _MOTEUS_REGISTERS.FAULT: self.fault,
             _MOTEUS_REGISTERS.POSITION: self.position,
             _MOTEUS_REGISTERS.VELOCITY: self.velocity,
             _MOTEUS_REGISTERS.VOLTAGE: self.voltage,
+            _MOTEUS_REGISTERS.Q_CURRENT: self.q_current,
         })
 
 
@@ -265,23 +308,65 @@ class FakePygameSurface:
 
     def __init__(self, size=(800, 600)):
         self._size = size
+        self.fill_color: Optional[tuple] = None  # last color passed to fill(), None if never filled
+        self.fill_rects: list = []  # rect passed to each fill(), None for the whole surface
+
+    def fill(self, color, rect=None):
+        self.fill_color = tuple(color)
+        self.fill_rects.append(rect)
 
     def get_size(self):
         return self._size
 
-    def blit(self, source, dest):
+    def get_width(self):
+        return self._size[0]
+
+    def get_height(self):
+        return self._size[1]
+
+    def blit(self, source, dest, area=None):
         pass
+
+    def get_rect(self, **kwargs):
+        return FakePygameRect()
+
+
+class FakePygameRect:
+    """Stand-in for the pygame.Rect the CPR timer is drawn in."""
+
+    def union(self, other):
+        return self
+
+
+class FakePygameFont:
+    """Stand-in for pygame.font.Font. Records every string rendered in the harness's `rendered` list."""
+
+    def __init__(self, harness: "PygameHarness"):
+        self._harness = harness
+
+    def render(self, text, antialias, color):
+        self._harness.rendered.append(text)
+        return FakePygameSurface()
 
 
 class FakePygameSound:
-    """Stand-in for a pygame.mixer.Sound loaded from an audio prompt's path."""
+    """Stand-in for a pygame.mixer.Sound, loaded from an audio prompt's path or built from a raw sample buffer.
 
-    def __init__(self, path, length=1.0):
-        self.path = path
-        self._length = length
+    Like the real Sound, it holds raw samples in the mixer's format, and its length is computed from them.
+    Loaded prompts are filled with non-zero bytes, so silence appended to them (all zero bytes for the
+    default signed format) can be told apart.
+    """
+
+    def __init__(self, path, raw: bytes, bytes_per_sec: int):
+        self.path = path  # None when built from a buffer
+        self._raw = raw
+        self._bytes_per_sec = bytes_per_sec
 
     def get_length(self):
-        return self._length
+        return len(self._raw) / self._bytes_per_sec
+
+    def get_raw(self):
+        return self._raw
 
 
 class FakePygameChannel:
@@ -323,6 +408,15 @@ class PygameHarness:
         self.ticks = 0
         self.sound_length_sec = 1.0
         self.sound_loads: list = []  # paths actually passed to mixer.Sound()
+        self.mixer_settings: Optional[tuple[int, int, int]] = None  # mixer.get_init(): (frequency, format, channels), None until mixer.init()
+        self.rendered: list = []  # strings rendered with pygame.font (the CPR timer)
+        self.display_updates: int = 0  # partial display.update() calls (the CPR timer)
+        self.mouse_visible: bool = True  # pygame.mouse.set_visible(), shown until hidden like the real cursor
+        self.mouse_cursor: Optional[tuple] = None  # args of the last pygame.mouse.set_cursor(), None if never set
+        self.mouse_error: Optional[Exception] = None  # makes pygame.mouse calls fail
+        # SDL_VIDEODRIVER at each pygame.display.init(); `display_init_error` makes it fail like a missing driver
+        self.display_init_drivers: list = []
+        self.display_init_error: Optional[Exception] = None
 
         self.init_error: Optional[Exception] = None
         self.display_error: Optional[Exception] = None
@@ -363,6 +457,8 @@ def _make_pigpio_module(harness: HardwareHarness) -> types.ModuleType:
         OUTPUT=1,
         PUD_UP=2,
         PUD_DOWN=3,
+        WAVE_MODE_ONE_SHOT_SYNC=2,
+        pulse=lambda gpio_on, gpio_off, delay: (gpio_on, gpio_off, delay),
         pi=lambda: harness.pi,
     )
 
@@ -386,6 +482,7 @@ def _make_vl53l0x_module(harness: HardwareHarness) -> types.ModuleType:
             raise harness.tof_connect_error
         return harness.tof
 
+    # Only the real library's class name, so a misspelled constructor in sensing.py fails here too
     return _fake_module("adafruit_vl53l0x", VL53L0X=VL53L0X)
 
 
@@ -401,13 +498,17 @@ def _make_bno08x_modules(harness: HardwareHarness) -> tuple[types.ModuleType, ty
 
 
 def _make_moteus_module(harness: HardwareHarness) -> types.ModuleType:
-    def Controller(*, id=1, **_kwargs):
+    def Controller(*, id=1, query_resolution=None, **_kwargs):
         if harness.moteus_connect_error is not None:
             raise harness.moteus_connect_error
         harness.moteus_controller.controller_id = id
+        harness.moteus_controller.query_resolution = query_resolution
         return harness.moteus_controller
 
-    return _fake_module("moteus", Register=_MOTEUS_REGISTERS, Controller=Controller)
+    return _fake_module(
+        "moteus", Register=_MOTEUS_REGISTERS, Controller=Controller,
+        QueryResolution=types.SimpleNamespace, F32="f32",
+    )
 
 
 def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
@@ -417,20 +518,32 @@ def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
         if pg.init_error is not None:
             raise pg.init_error
 
-    def mixer_init(frequency=44100, channels=1, buffer=2048):
+    def mixer_init(frequency=44100, size=-16, channels=1, buffer=2048):
         if pg.init_error is not None:
             raise pg.init_error
+        pg.mixer_settings = (frequency, size, channels)
+
+    def mixer_get_init():
+        return pg.mixer_settings
 
     def mixer_channel(index):
         return pg.channel
 
-    def mixer_sound(path):
+    def mixer_sound(file=None, buffer=None):
+        # Like the real mixer, sounds can only be made once the mixer is initialized
+        if pg.mixer_settings is None:
+            raise RuntimeError("mixer not initialized")
+        frequency, size, channels = pg.mixer_settings
+        frame_bytes = channels * abs(size) // 8
+        if buffer is not None:
+            return FakePygameSound(None, bytes(buffer), frequency * frame_bytes)
         if pg.audio_load_error is not None:
             raise pg.audio_load_error
-        pg.sound_loads.append(path)
-        return FakePygameSound(path, length=pg.sound_length_sec)
+        pg.sound_loads.append(file)
+        raw = b"\x01" * (round(pg.sound_length_sec * frequency) * frame_bytes)
+        return FakePygameSound(file, raw, frequency * frame_bytes)
 
-    mixer_ns = types.SimpleNamespace(init=mixer_init, Channel=mixer_channel, Sound=mixer_sound)
+    mixer_ns = types.SimpleNamespace(init=mixer_init, get_init=mixer_get_init, Channel=mixer_channel, Sound=mixer_sound)
 
     def display_info():
         if pg.display_error is not None:
@@ -450,9 +563,31 @@ def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
     def display_flip():
         pass
 
+    def display_init():
+        pg.display_init_drivers.append(os.environ.get("SDL_VIDEODRIVER"))
+        if pg.display_init_error is not None:
+            raise pg.display_init_error
+
+    def display_update(rects=None):
+        pg.display_updates += 1
+
     display_ns = types.SimpleNamespace(
         Info=display_info, set_mode=display_set_mode, set_caption=display_set_caption, flip=display_flip,
+        update=display_update, get_driver=lambda: "fake", init=display_init,
     )
+    font_ns = types.SimpleNamespace(Font=lambda name, size: FakePygameFont(pg))
+
+    def mouse_set_visible(visible):
+        if pg.mouse_error is not None:
+            raise pg.mouse_error
+        pg.mouse_visible = bool(visible)
+
+    def mouse_set_cursor(*args):
+        if pg.mouse_error is not None:
+            raise pg.mouse_error
+        pg.mouse_cursor = args
+
+    mouse_ns = types.SimpleNamespace(set_visible=mouse_set_visible, set_cursor=mouse_set_cursor)
 
     def image_load(path):
         if pg.image_load_error is not None:
@@ -473,9 +608,12 @@ def _make_pygame_module(harness: HardwareHarness) -> types.ModuleType:
         "pygame",
         FULLSCREEN=0,
         Surface=FakePygameSurface,
+        Rect=FakePygameRect,
         init=pg_init,
         mixer=mixer_ns,
         display=display_ns,
+        font=font_ns,
+        mouse=mouse_ns,
         image=image_ns,
         transform=transform_ns,
         event=event_ns,
@@ -540,6 +678,19 @@ def hardware():
     _clear_app_modules()
 
 
+def init_sensing(sensing, motor_controller, harness: HardwareHarness):
+    """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware.
+
+    The ToF sensor is not pre-wired: init_sensors() must construct it and store it in
+    the `_vl53` global that read_ToF_sensor() reads, so these tests catch that wiring
+    breaking (see test_init_sensors_stores_tof_sensor_for_reads).
+
+    e.g.:
+        init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    """
+    return sensing.init_sensors(motor_controller, harness.pi)
+
+
 # -------------------- Whole-module fakes for main.py tests --------------------
 
 def install_fake_main_modules(monkeypatch) -> dict:
@@ -572,6 +723,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
     actuation_mod = _fake_module(
         "actuation",
         init_motor=lambda: ErrorCode.NORMAL_OPERATION,
+        init_steppers=lambda pi: ErrorCode.NORMAL_OPERATION,
         get_motor_controller=lambda: None,
         init_zeroing=lambda: ErrorCode.NORMAL_OPERATION,
         zeroing=lambda: ErrorCode.NORMAL_OPERATION,
@@ -579,14 +731,18 @@ def install_fake_main_modules(monkeypatch) -> dict:
         compressions=lambda: ErrorCode.NORMAL_OPERATION,
         pause_compressions=lambda: ErrorCode.NORMAL_OPERATION,
         abort_compressions=lambda: ErrorCode.NORMAL_OPERATION,
+        retract_carriage=lambda: (ErrorCode.NORMAL_OPERATION, False),
     )
     monkeypatch.setitem(sys.modules, "actuation", actuation_mod)
 
     hmi_image = types.SimpleNamespace(
         STARTUP="startup",
-        UNFOLD="unfold",
+        UNFOLD_1="unfold_1",
+        UNFOLD_2="unfold_2",
+        UNFOLD_3="unfold_3",
+        UNFOLD_4="unfold_4",
         ALIGNMENT="alignment",
-        ZEROING_PREP="zeroing_prep",
+        KNEELING="kneeling",
         ZEROING="zeroing",
         COMPRESSION_PREP="compression_prep",
         COMPRESSION="compression",
@@ -598,7 +754,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         STARTUP="startup_prompt",
         UNFOLD="unfold_prompt",
         ALIGNMENT="alignment_prompt",
-        ZEROING_PREP="zeroing_prep_prompt",
+        KNEELING="kneeling_prompt",
         ZEROING="zeroing_prompt",
         COMPRESSION_PREP="compression_prep_prompt",
         COMPRESSION="compression_prompt",
@@ -615,6 +771,8 @@ def install_fake_main_modules(monkeypatch) -> dict:
         init_HMI=lambda pi_instance: ErrorCode.NORMAL_OPERATION,
         pump_events=lambda: ErrorCode.NORMAL_OPERATION,
         set_image_audio=lambda image, prompt: ErrorCode.NORMAL_OPERATION,
+        set_image=lambda image: ErrorCode.NORMAL_OPERATION,
+        draw_timer=lambda elapsed_sec: ErrorCode.NORMAL_OPERATION,
         enable_next_button=lambda: ErrorCode.NORMAL_OPERATION,
         disable_next_button=lambda: ErrorCode.NORMAL_OPERATION,
         enable_pause_button=lambda: ErrorCode.NORMAL_OPERATION,

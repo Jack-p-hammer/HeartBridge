@@ -246,7 +246,7 @@ def test_main_calls_pump_events_every_tick_across_states(monkeypatch):
 
     # Confirm the run actually spanned multiple different states...
     assert (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP) in set_image_audio.calls
-    assert (main.HMI.Image.ZEROING_PREP, main.HMI.AudioPrompt.ZEROING_PREP) in set_image_audio.calls
+    assert (main.HMI.Image.KNEELING, main.HMI.AudioPrompt.KNEELING) in set_image_audio.calls
     # ...and pump_events() ran on every single one of those ticks, not just once.
     assert len(pump_events.calls) == 5
 
@@ -283,6 +283,28 @@ def test_main_abort_state_is_terminal(monkeypatch):
     assert abort_entries == 1
 
 
+def test_main_abort_keeps_retracting_after_retract_failure(monkeypatch):
+    """ABORT's loop feeds retract_carriage() failures into the error system, which
+    routes back to ABORT without re-running its setup, and keeps retracting."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["actuation"], "init_motor", lambda: ErrorCode.ERROR_INIT_FAILURE)
+    retract_failures = _fail_n_times(3, ErrorCode.ERROR_MOTOR_FAILURE)
+    retract_calls = {"count": 0}
+
+    def retract():
+        retract_calls["count"] += 1
+        return retract_failures(), False
+
+    setattr(modules["actuation"], "retract_carriage", retract)
+    set_image_audio = _cascade_fakes(modules)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=10)
+
+    assert set_image_audio.calls.count((main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT)) == 1
+    assert retract_calls["count"] > 3
+
+
 def test_main_advances_from_startup_when_next_pressed(monkeypatch):
     """With the Next button held down, each state's setup should run once and advance."""
     modules = install_fake_main_modules(monkeypatch)
@@ -294,25 +316,26 @@ def test_main_advances_from_startup_when_next_pressed(monkeypatch):
     _run_main_for_ticks(monkeypatch, main, max_ticks=3)
 
     assert (main.HMI.Image.STARTUP, main.HMI.AudioPrompt.STARTUP) in set_image_audio.calls
-    assert (main.HMI.Image.UNFOLD, main.HMI.AudioPrompt.UNFOLD) in set_image_audio.calls
+    assert (main.HMI.Image.UNFOLD_1, main.HMI.AudioPrompt.UNFOLD) in set_image_audio.calls
 
 
 # -------------------- flow: remaining happy-path edges --------------------
 # STARTUP -> UNFOLD_CUT_CLOTHES -> ALIGNMENT is covered above; these cover the
-# rest of the chain: ALIGNMENT -> ZEROING_PREP -> ZEROING -> COMPRESSION_PREP
-# -> COMPRESSION -> PAUSE -> COMPRESSION_PREP (loop), and KNEEL_FAILURE -> ALIGNMENT.
+# rest of the chain: ALIGNMENT -> KNEELING -> ZEROING -> COMPRESSION
+# -> PAUSE -> COMPRESSION (loop), and KNEEL_FAILURE -> ALIGNMENT.
+# COMPRESSION_PREP is deprecated and no longer reached.
 
-def test_main_flow_alignment_to_zeroing_prep(monkeypatch):
+def test_main_flow_alignment_to_kneeling(monkeypatch):
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _cascade_fakes(modules)
 
     import main
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
-    assert (main.HMI.Image.ZEROING_PREP, main.HMI.AudioPrompt.ZEROING_PREP) in set_image_audio.calls
+    assert (main.HMI.Image.KNEELING, main.HMI.AudioPrompt.KNEELING) in set_image_audio.calls
 
 
-def test_main_flow_zeroing_prep_to_zeroing(monkeypatch):
+def test_main_flow_kneeling_to_zeroing(monkeypatch):
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _cascade_fakes(modules)
 
@@ -322,15 +345,19 @@ def test_main_flow_zeroing_prep_to_zeroing(monkeypatch):
     assert (main.HMI.Image.ZEROING, main.HMI.AudioPrompt.ZEROING) in set_image_audio.calls
 
 
-def test_main_flow_zeroing_to_compression_prep_when_finished(monkeypatch):
-    """zeroing() returning ZEROING_FINISHED should advance to COMPRESSION_PREP."""
+def test_main_flow_zeroing_to_compression_when_finished(monkeypatch):
+    """zeroing() returning ZEROING_FINISHED should advance straight to COMPRESSION, without COMPRESSION_PREP."""
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _cascade_fakes(modules, zeroing_result=ErrorCode.ZEROING_FINISHED)
 
     import main
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
-    assert (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP) in set_image_audio.calls
+    calls = set_image_audio.calls
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    compression_prep = (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP)
+    assert compression in calls
+    assert compression_prep not in calls
 
 
 def test_main_flow_zeroing_stays_while_not_finished(monkeypatch):
@@ -342,11 +369,11 @@ def test_main_flow_zeroing_stays_while_not_finished(monkeypatch):
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
     assert (main.HMI.Image.ZEROING, main.HMI.AudioPrompt.ZEROING) in set_image_audio.calls
-    assert (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP) not in set_image_audio.calls
+    assert (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION) not in set_image_audio.calls
 
 
 def test_main_flow_zero_position_failure_after_zeroing_finished_routes_to_abort(monkeypatch):
-    """zeroing() finishing only advances to COMPRESSION_PREP if sensing.zero_position()
+    """zeroing() finishing only advances to COMPRESSION if sensing.zero_position()
     also succeeds right after -- a failure there should route to ABORT instead of
     silently advancing or getting stuck."""
     modules = install_fake_main_modules(monkeypatch)
@@ -357,29 +384,6 @@ def test_main_flow_zero_position_failure_after_zeroing_finished_routes_to_abort(
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
     assert (main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT) in set_image_audio.calls
-    assert (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP) not in set_image_audio.calls
-
-
-def test_main_flow_compression_prep_to_compression_when_audio_finished(monkeypatch):
-    modules = install_fake_main_modules(monkeypatch)
-    set_image_audio = _cascade_fakes(modules)
-    setattr(modules["HMI"], "audio_finished", lambda: True)
-
-    import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
-
-    assert (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION) in set_image_audio.calls
-
-
-def test_main_flow_compression_prep_stays_while_audio_not_finished(monkeypatch):
-    modules = install_fake_main_modules(monkeypatch)
-    set_image_audio = _cascade_fakes(modules)
-    setattr(modules["HMI"], "audio_finished", lambda: False)
-
-    import main
-    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
-
-    assert (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP) in set_image_audio.calls
     assert (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION) not in set_image_audio.calls
 
 
@@ -413,20 +417,39 @@ def test_main_flow_compression_does_not_pause_on_next_button_alone(monkeypatch):
     assert (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE) not in set_image_audio.calls
 
 
-def test_main_flow_pause_to_compression_prep_on_next(monkeypatch):
-    """Pause resumes back into COMPRESSION_PREP (not straight to COMPRESSION) on Next."""
+def test_main_flow_pause_to_compression_on_next(monkeypatch):
+    """Pause resumes straight back into COMPRESSION on Next, without COMPRESSION_PREP."""
     modules = install_fake_main_modules(monkeypatch)
     set_image_audio = _cascade_fakes(modules)
 
     import main
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
-    # COMPRESSION_PREP is entered once on the way to the first COMPRESSION, then
-    # again after PAUSE resumes -- two entries proves the loop-back happened.
-    compression_prep_entries = set_image_audio.calls.count(
-        (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP)
-    )
-    assert compression_prep_entries >= 2
+    calls = set_image_audio.calls
+    pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    compression_prep = (main.HMI.Image.COMPRESSION_PREP, main.HMI.AudioPrompt.COMPRESSION_PREP)
+    assert pause in calls
+    assert compression in calls[calls.index(pause):]  # compressions restarted after the pause
+    assert compression_prep not in calls
+
+
+def test_main_flow_pause_resume_does_not_wait_for_audio(monkeypatch):
+    """Resuming from PAUSE doesn't wait for any audio to finish, unlike the old COMPRESSION_PREP.
+    Audio only stays unfinished once PAUSE is entered, since STARTUP also waits for its audio before advancing."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    setattr(modules["HMI"], "audio_finished",
+            lambda: modules["HMI"].Image.PAUSE not in [image for image, _ in set_image_audio.calls])
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+
+    calls = set_image_audio.calls
+    pause = (main.HMI.Image.PAUSE, main.HMI.AudioPrompt.PAUSE)
+    compression = (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    assert pause in calls
+    assert compression in calls[calls.index(pause):]
 
 
 def test_main_flow_pause_loop_abort_failure_routes_to_abort(monkeypatch):
@@ -631,3 +654,100 @@ def test_main_flow_sensor_failure_during_pause_routes_to_abort(monkeypatch):
     _run_main_for_ticks(monkeypatch, main, max_ticks=15)
 
     assert (main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT) in set_image_audio.calls
+
+
+# -------------------- CPR timer --------------------
+
+def test_main_cpr_timer_holds_while_paused_and_resumes_from_total(monkeypatch):
+    """The CPR timer counts only while in COMPRESSION: pausing banks the time so far, and the
+    next run of compressions picks up from that total instead of restarting at zero."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, pause_pressed=False)
+
+    # Pause is pressed on every 3rd read, so each run of compressions lasts 3 ticks
+    pause_reads = {"count": 0}
+    def pause_button_pressed():
+        pause_reads["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, pause_reads["count"] % 3 == 0
+    setattr(modules["HMI"], "pause_button_pressed", pause_button_pressed)
+
+    # Log timer draws, and mark where each run of compressions starts
+    events = []
+    def draw_timer(elapsed_sec):
+        events.append(elapsed_sec)
+        return ErrorCode.NORMAL_OPERATION
+    setattr(modules["HMI"], "draw_timer", draw_timer)
+    def record_image(image, prompt):
+        if image == modules["HMI"].Image.COMPRESSION:
+            events.append("run")
+        return set_image_audio(image, prompt)
+    setattr(modules["HMI"], "set_image_audio", record_image)
+
+    import main
+    # Fake clock: each tick takes exactly 1 s, so a 3-tick run of compressions banks 2 s
+    # (the time from its first tick to the tick Pause is read on)
+    clock = {"t": 0.0}
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock["t"])
+    ticks = {"count": 0}
+    def fake_sleep(seconds):
+        clock["t"] += 1.0
+        ticks["count"] += 1
+        if ticks["count"] >= 30:
+            raise _StopMainLoop()
+    monkeypatch.setattr(main.time, "sleep", fake_sleep)
+    try:
+        main.main()
+    except _StopMainLoop:
+        pass
+
+    # Paused time (PAUSE ticks) never counts
+    assert events[:9] == ["run", 0, 1, 2, "run", 2, 3, 4, "run"]
+
+
+def test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total(monkeypatch):
+    """A kneel failure stops the CPR timer the same way a pause does: the interrupted run is
+    banked, and once compressions restart (after re-alignment and zeroing) the timer
+    carries on from that total."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, pause_pressed=False)
+
+    # Every 3rd compressions() call trips a kneel failure, so each run of compressions lasts 3 ticks
+    compression_calls = {"count": 0}
+    def compressions():
+        compression_calls["count"] += 1
+        if compression_calls["count"] % 3 == 0:
+            return ErrorCode.ERROR_IMU_KNEEL_FAILURE
+        return ErrorCode.NORMAL_OPERATION
+    setattr(modules["actuation"], "compressions", compressions)
+
+    events = []
+    def draw_timer(elapsed_sec):
+        events.append(elapsed_sec)
+        return ErrorCode.NORMAL_OPERATION
+    setattr(modules["HMI"], "draw_timer", draw_timer)
+    def record_image(image, prompt):
+        if image in (modules["HMI"].Image.COMPRESSION, modules["HMI"].Image.KNEEL_FAILURE):
+            events.append(image)
+        return set_image_audio(image, prompt)
+    setattr(modules["HMI"], "set_image_audio", record_image)
+
+    import main
+    # Fake clock: each tick takes exactly 1 s. The tick a kneel failure is returned on skips the
+    # tick's sleep, so KNEEL_FAILURE's setup runs at the same time and banks 2 s per run
+    clock = {"t": 0.0}
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock["t"])
+    ticks = {"count": 0}
+    def fake_sleep(seconds):
+        clock["t"] += 1.0
+        ticks["count"] += 1
+        if ticks["count"] >= 40:
+            raise _StopMainLoop()
+    monkeypatch.setattr(main.time, "sleep", fake_sleep)
+    try:
+        main.main()
+    except _StopMainLoop:
+        pass
+
+    run, kneel = main.HMI.Image.COMPRESSION, main.HMI.Image.KNEEL_FAILURE
+    # Time spent in KNEEL_FAILURE and back through alignment/zeroing never counts
+    assert events[:8] == [run, 0, 1, kneel, run, 2, 3, kneel]

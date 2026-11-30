@@ -495,6 +495,136 @@ def test_set_image_success_and_failure(hardware):
     assert HMI.set_image(HMI.Image.UNFOLD_1) == ErrorCode.ERROR_UNKNOWN_IMAGE
 
 
+def test_init_hmi_hides_mouse_cursor(hardware):
+    """The cursor is hidden once, at init, so it's hidden in every state: set invisible, and swapped for a fully
+    transparent 8x8 cursor (every mask byte 0) where hiding is ignored."""
+    import HMI
+    assert hardware.pygame.mouse_visible
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert not hardware.pygame.mouse_visible
+    assert hardware.pygame.mouse_cursor == ((8, 8), (0, 0), (0,) * 8, (0,) * 8)
+
+
+def test_wayland_driver_preferred_on_wayland_desktop(hardware, monkeypatch):
+    """On a Wayland desktop pygame is started on its native Wayland driver, not X11 (where the cursor stayed)."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.display_init_drivers == ["wayland"]
+    assert os.environ["SDL_VIDEODRIVER"] == "wayland"
+
+
+def test_wayland_driver_falls_back_to_x11_when_unavailable(hardware, monkeypatch, caplog):
+    """If pygame can't start on Wayland, the driver choice is cleared so pygame.init() uses its default (X11)."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    hardware.pygame.display_init_error = RuntimeError("wayland not available")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert "SDL_VIDEODRIVER" not in os.environ
+    assert "falling back to X11" in caplog.text
+
+
+def test_forced_video_driver_is_left_alone(hardware, monkeypatch):
+    """A driver already chosen in SDL_VIDEODRIVER is kept."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "x11")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.display_init_drivers == []
+    assert os.environ["SDL_VIDEODRIVER"] == "x11"
+
+
+def test_init_hmi_carries_on_when_cursor_cannot_be_hidden(hardware, caplog):
+    """Hiding the cursor is cosmetic, so failing to is logged, not an init failure."""
+    import HMI
+    hardware.pygame.mouse_error = RuntimeError("no cursor support")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert "Failed to hide the mouse cursor" in caplog.text
+
+
+def test_clear_screen_fills_black(hardware):
+    """clear_screen() fills the display with black, after an image was shown."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.UNFOLD_1)
+
+    assert HMI.clear_screen() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.screen.fill_color == (0, 0, 0)
+
+
+def test_draw_voltage_shows_then_erases(hardware):
+    """draw_voltage() renders the voltage on the black screen, erases the old text before a redraw, and erases it
+    without drawing anything new when given None."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+    screen = hardware.pygame.screen
+    screen.fill_rects.clear()
+
+    assert HMI.draw_voltage(24.46) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.rendered[-1] == "Battery: 24.5 V"
+    assert screen.fill_rects == []  # nothing drawn before, so nothing to erase
+    updates = hardware.pygame.display_updates
+
+    assert HMI.draw_voltage(24.3) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.rendered[-1] == "Battery: 24.3 V"
+    assert len(screen.fill_rects) == 1 and screen.fill_rects[0] is not None  # old text erased, not the whole screen
+    assert screen.fill_color == (0, 0, 0)
+
+    rendered = len(hardware.pygame.rendered)
+    assert HMI.draw_voltage(None) == ErrorCode.NORMAL_OPERATION
+    assert len(hardware.pygame.rendered) == rendered  # nothing new drawn
+    assert len(screen.fill_rects) == 2
+    assert hardware.pygame.display_updates == updates + 2
+
+    # Already erased: nothing more to erase or update
+    assert HMI.draw_voltage(None) == ErrorCode.NORMAL_OPERATION
+    assert len(screen.fill_rects) == 2
+    assert hardware.pygame.display_updates == updates + 2
+
+
+def test_clear_screen_forgets_drawn_voltage(hardware):
+    """After clear_screen() the voltage is already gone, so draw_voltage() doesn't erase where it used to be."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+    HMI.draw_voltage(24.0)
+    HMI.clear_screen()
+    hardware.pygame.screen.fill_rects.clear()
+
+    assert HMI.draw_voltage(24.1) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.screen.fill_rects == []
+
+
+def test_stop_audio_stops_prompt_and_reports_finished(hardware):
+    """stop_audio() stops the playing prompt, and audio_finished() then reports True."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    assert hardware.pygame.channel.sound is not None
+    assert not HMI.audio_finished()
+
+    assert HMI.stop_audio() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.channel.sound is None
+    assert HMI.audio_finished()
+
+
 def test_set_audio_plays_prompt_and_reports_failures(hardware):
     """set_audio() should start playback on the shared channel, looping, and surface failures."""
     import HMI
@@ -650,7 +780,8 @@ def test_set_image_audio_propagates_audio_failure_when_image_succeeds(hardware):
 # -------------------- audio_finished --------------------
 
 def test_audio_finished_reports_elapsed_time_against_prompt_length(hardware, monkeypatch):
-    """audio_finished() should flip true once one full loop of the prompt has elapsed.
+    """audio_finished() should flip true once the prompt's speech has played once: its length less the silence at the
+    end of the file (AUDIO_TRAILING_SILENCE_SEC).
 
     HMI.py times this with time.monotonic() (not pygame.time.get_ticks()), so
     the fake clock here patches HMI's own time.monotonic directly.
@@ -663,13 +794,26 @@ def test_audio_finished_reports_elapsed_time_against_prompt_length(hardware, mon
 
     hardware.pygame.sound_length_sec = 2.0
     HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    speech_end = 2.0 - HMI.AUDIO_TRAILING_SILENCE_SEC
 
     assert HMI.audio_finished() is False
 
-    fake_now["t"] = 1.5  # < 2.0s prompt length
+    fake_now["t"] = speech_end - 0.01  # speech still playing
     assert HMI.audio_finished() is False
 
-    fake_now["t"] = 2.0  # exactly one full loop elapsed
+    fake_now["t"] = speech_end  # speech done, only the file's trailing silence left
+    assert HMI.audio_finished() is True
+
+
+def test_audio_finished_straight_away_for_prompt_shorter_than_trailing_silence(hardware, monkeypatch):
+    """A prompt no longer than the trailing silence allowance counts as finished as soon as it starts."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    monkeypatch.setattr(HMI.time, "monotonic", lambda: 0.0)
+
+    hardware.pygame.sound_length_sec = HMI.AUDIO_TRAILING_SILENCE_SEC / 2
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+
     assert HMI.audio_finished() is True
 
 

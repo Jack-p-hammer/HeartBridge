@@ -119,6 +119,7 @@ Run these the same way, e.g. `python3 scripts/slow_jog.py`.
 - `scripts/`: bench tools
   - `slow_jog.py`: slow jog test for the plunger motor
   - `spin_test.py`: spin the motor a set number of turns and back
+  - `driver_steppers.py`: drive the carriage with the buttons, hold Next to go down and Pause to go up. No travel limits
   - `set_position_limits.py`: set the moteus position limits and save them to flash
   - `lasers.py`, `laser_toggle.py`: toggle the alignment lasers
   - `I2C_scanner.py`: list devices on the I2C bus

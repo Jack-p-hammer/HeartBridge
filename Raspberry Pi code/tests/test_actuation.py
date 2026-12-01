@@ -864,6 +864,30 @@ def test_retract_carriage_retracts_exactly_the_extended_steps(hardware):
         assert actuation.retract_target_m is None
 
 
+def test_retract_carriage_when_home_reports_home_without_logging(hardware, caplog):
+    """ABORT keeps calling retract_carriage() after the carriage is home: each call reports home straight away,
+    without starting another (empty) retraction or logging one."""
+    import logging
+    import actuation
+    import stepper
+    actuation.init_steppers(hardware.pi)
+    _run_steppers_to(stepper, 0.3 * stepper.LEAD_SCREW_TRAVEL_M, stepper.ZEROING_VELOCITY_MPS)
+    for _ in range(10_000):
+        if actuation.retract_carriage() == (ErrorCode.NORMAL_OPERATION, True):
+            break
+    else:
+        raise AssertionError("Carriage never reported home")
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        for _ in range(5):
+            assert actuation.retract_carriage() == (ErrorCode.NORMAL_OPERATION, True)
+
+    assert caplog.text == ""
+    assert stepper.position_steps == 0
+    assert actuation.retract_target_m is None
+
+
 def test_zeroing_succeeds_when_sensors_healthy(hardware):
     import time
     import actuation

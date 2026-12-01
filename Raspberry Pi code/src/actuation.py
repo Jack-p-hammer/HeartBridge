@@ -638,6 +638,11 @@ def retract_carriage() -> tuple[ErrorCode, bool]:
     """
     global retract_target_m
 
+    # Already home with nothing extended since: report home without starting (and logging) an empty retraction, since
+    # ABORT keeps calling this every tick
+    if retract_target_m is None and stepper.get_extended_distance() == 0.0 and stepper.at_target():
+        return ErrorCode.NORMAL_OPERATION, True
+
     # First tick of this retraction: stop where the already-commanded steps end, then set the target exactly the
     # commanded extension above it. Kept fixed until home, since the extending step count doesn't change while retracting
     if retract_target_m is None:

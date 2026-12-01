@@ -122,5 +122,6 @@ Run these the same way, e.g. `python3 scripts/slow_jog.py`.
   - `set_position_limits.py`: set the moteus position limits and save them to flash
   - `lasers.py`, `laser_toggle.py`: toggle the alignment lasers
   - `I2C_scanner.py`: list devices on the I2C bus
+  - `imu_calibrate.py`: one-time BNO085 accelerometer calibration, saved to the IMU's flash. Holds the board on each of its 6 faces, and prints the gravity reading before and after
   - `plot_imu_log.py`: summarize and plot an IMU log, see [IMU logs](#imu-logs)
 - `PCB validation/`: board validation checks for the buttons, force sensor and lasers

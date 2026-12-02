@@ -1,14 +1,13 @@
 # sensing.py
 """
-Library of functions for reading and validating sensor readings: the rotary encoder (from the moteus) and the IMU. These functions are non-blocking.
-The force sensor (ADC) and time-of-flight sensor are DEPRICATED, in favor of chest detection by motor current sensing (see
-_chest_contact_detected()). Their read functions are kept for reference but are not called.
-Contact detection only uses the moteus, not the carriage steppers.
+Reads and validates the sensors: the rotary encoder (from the moteus) and the IMU. Non-blocking.
+The force sensor (ADC) and time-of-flight sensor are DEPRICATED in favor of chest detection by motor current (see
+_chest_contact_detected()). Their read functions are kept for reference but not called.
 
-All functions that read sensors return a value assuming a successful read. All reading validation functions return an error code indicating whether the readings are valid or not. Therefore, try/except blocks are used when calling the read functions, all of which is done through the read_sensors() function, which is called by the main loop.
+Read functions raise on failure and validation functions return an ErrorCode, so read_sensors() wraps the reads in
+try/except.
 
-Every IMU read in read_sensors() is also written to a CSV (Logs/imu_<timestamp>.csv, opened by init_sensors()) for
-review after a run. scripts/plot_imu_log.py plots one.
+Every IMU read in read_sensors() is written to a CSV (Logs/imu_<timestamp>.csv) for review, see scripts/plot_imu_log.py.
 
 BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_zero_position VARIABLES
 """
@@ -16,6 +15,7 @@ BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_z
 import atexit
 import csv
 import dataclasses
+import math
 import os
 import threading
 import time
@@ -42,28 +42,25 @@ _i2c: busio.I2C
 _motor_controller: MoteusThread
 
 # DEPRICATED - NO MORE ADC
-# I2C address for the analog-to-digital converter. TODO: Use the I2C_scanner.py script to verify this!
-ADC_ADDR = 0x48   # A0 variant: device code 1001 + address bits 000
-ADC_VDD: float = 5.0  # 5V reference voltage for the ADC, used to convert the raw ADC reading to a voltage value
-ADC_BITS: int = 10 
+ADC_ADDR = 0x48  # I2C address
+ADC_VDD: float = 5.0  # reference voltage
+ADC_BITS: int = 10
 
-# Battery voltage threshold for low battery detection. TODO: Calibrate this value based on actual battery performance.
-BATTERY_THRESHOLD_V: float = 21.6  # 6S LiPo battery, 3.6V per cell minimum, 4.2V per cell maximum. 6S = 21.6V minimum, 25.2V maximum.
+# Low battery threshold. TODO: Calibrate against actual battery performance
+BATTERY_THRESHOLD_V: float = 21.6  # 6S LiPo at 3.6 V per cell (full is 25.2 V)
 
 # DEPRICATED - NO MORE FORCE SENSOR OR ToF
 # ZEROING_FORCE_THRESHOLD_N: float = 50.0  # Newtons, threshold for detecting contact with the patient during zeroing
 # COMPRESSION_FORCE_THRESHOLD_N: float = 500.0  # Newtons
 # POSITION_DISAGREE_THRESHOLD_MM: int = 2 # Millimeters
 
-# Chest contact detection by motor current, during the zeroing descent (see _chest_contact_detected()). Same method as
-# demo/current_zeroing/current_zeroing.py. Only uses the moteus, so it doesn't depend on the carriage steppers. TODO: Tune
+# Chest contact detection by motor current during the zeroing descent, see _chest_contact_detected(). TODO: Tune
 ZEROING_SETTLE_SEC: float = 0.5  # seconds after the descent starts before the current is trusted (acceleration transient)
 ZEROING_BASELINE_SEC: float = 0.5  # seconds of free-running current averaged into the baseline, after ZEROING_SETTLE_SEC
 # Amps above the baseline |q current| that counts as contact. Must stay below the current that
 # actuation.ZEROING_DESCENT_MAX_FORCE_N allows, since the current saturates there
-# (demo/current_zeroing/current_zeroing.py uses 1.0 A)
 ZEROING_CURRENT_THRESHOLD_A: float = 0.5
-ZEROING_SPIKE_SAMPLES: int = 3  # motor samples in a row above the threshold before it counts, rejects single-sample noise
+ZEROING_SPIKE_SAMPLES: int = 3  # samples in a row above the threshold before it counts, rejects single-sample noise
 
 # Lead screw encoder tolerances, see check_lead_screw_position()
 STEPPER_POSITION_TOLERANCE_M: float = 0.001  # meters, max allowed disagreement between commanded and encoder position. TODO: Tune
@@ -77,6 +74,7 @@ ToF_absolute_zero_position: int = 0  # The absolute position of the ToF sensor o
 rotary_zero_position: float = 0.0  # The zeroed position of the rotary encoder after zeroing
 ToF_zero_position: int = 0  # The zeroed position of the ToF sensor after zeroing
 force_zero_value: float = 0.0 # Newtons, force sensor reading under no load
+imu_zero_vector: tuple[float, float, float] = (1.0, 0.0, 0.0)  # Unit vector of IMU reading at rest, direction of gravity
 
 # Chest contact detection state, see init_contact_detection() and _chest_contact_detected()
 _contact_detection_active: bool = False  # True from init_contact_detection() until reset_contact_detection()
@@ -87,37 +85,42 @@ _baseline_sum_a: float = 0.0
 _baseline_count: int = 0
 _spike_count: int = 0  # consecutive samples above the threshold
 
-# Define setpoint struct
-# Not including position setpoints because those are validated against e/o
+# IMU limits, per control mode
 @dataclasses.dataclass()
 class SensorLimits:
     accel: tuple[float, float, float]  # IMU accelerometer readings in m/s^2 (x, y, z)
 
-# Define setpoints for zeroing and compressions
+# TODO: Placeholders that assume gravity along z. Set them relative to imu_zero_vector
 zeroing_limits = SensorLimits(
-    accel = (0.0, 0.0, 9.81)  # TODO: Determine method to set this based on IMU orientation. Assuming the IMU is oriented such that gravity is along the z-axis
+    accel = (0.0, 0.0, 9.81)
 )
 
 compression_limits = SensorLimits(
-    accel = (0.0, 0.0, 9.81) # TODO: Determine method to set this based on IMU orientation. Assuming the IMU is oriented such that gravity is along the z-axis
+    accel = (0.0, 0.0, 9.81)
 )
 
-# IMU kneel check. While False, the check still runs on every read_sensors() call and its verdict goes to the IMU log,
-# but a failure doesn't stop compressions. Off while collecting data to choose real limits from: the placeholder limits
-# above trip on any real reading, since accelerometer noise keeps x and y from ever reading exactly 0.
-# With it off, only run on the bench or a manikin, with someone on the Pause button. TODO: Turn on once the limits are set
+# While False, the kneel check still runs and goes to the IMU log, but a failure doesn't stop compressions. Off while
+# collecting data to set real limits (the placeholders trip on any real reading), so only run on the bench or a manikin
+# with someone on the Pause button. TODO: Turn on once the limits are set
 KNEEL_CHECK_ENABLED: bool = False
 
-# IMU log: every IMU read in read_sensors() becomes one row of a CSV, see init_sensors(imu_log_path) and _log_imu_row()
-# Accelerometer report period. Faster than the main loop's 50 ms tick, so each read gets a fresh sample. At the library's
-# 50 ms default the sensor and the loop run at the same rate and drift against each other, repeating or skipping samples
-IMU_REPORT_INTERVAL_US: int = 20_000
+# Accelerometer report period. Must be shorter than the main loop's tick so each read gets a fresh sample; at the same
+# rate, the two drift against each other and reads repeat or skip samples
+IMU_REPORT_INTERVAL_US: int = 15_000
+
+# IMU zeroing in init_sensors(), with the device at rest: the averaged reading must be gravity, and its direction is
+# recorded as imu_zero_vector. TODO: Build the basis matrix for IMU math from it once the IMU position is settled
+GRAVITY_MPS2: float = 9.81
+IMU_ZERO_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 the at-rest magnitude may be off by
+IMU_ZERO_SAMPLES: int = 10  # reads averaged, one per IMU_REPORT_INTERVAL_US, to smooth out sensor noise
+
+# IMU log: one CSV row per IMU read in read_sensors(), see _log_imu_row()
 IMU_LOG_FSYNC_SEC: float = 5.0  # seconds between saves to the SD card, bounds what a power cut can lose
 IMU_LOG_COLUMNS: list[str] = [
     "t_mono",          # time.monotonic() of the read, same clock as MotorState.timestamp
     "t_unix",          # time.time() of the read, same clock as the moteus_raw_*.log stamps
     "mode",            # ControlMode read_sensors() was called with
-    "kneel_check",     # "pass" or "fail": the kneel check's own verdict, whatever read_sensors() went on to return
+    "kneel_check",     # "pass" or "fail", the kneel check's own verdict
     "kneel_enforced",  # 1 if a failure stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
     "ax", "ay", "az",  # accelerometer, m/s^2
     "motor_pos_m",     # plunger travel down from the startup position (rotary absolute zero), meters
@@ -149,7 +152,7 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     global _pi, _vl53, _bno, _i2c
     global _kneel_check_failing
     global rotary_absolute_zero_position, ToF_absolute_zero_position, force_zero_value
-    global rotary_zero_position, ToF_zero_position
+    global rotary_zero_position, ToF_zero_position, imu_zero_vector
     global _motor_controller, _pi
     
     logging.debug("Initializing sensors...")
@@ -158,8 +161,7 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     _motor_controller = motor_controller
     _pi = pi
 
-    # board.SCL and board.SDA refer to the Pi's default I2C pins (GPIO 3 and 2).
-    # Both sensors share this same I2C bus.
+    # The Pi's default I2C pins (SCL GPIO 3, SDA GPIO 2)
     try:
         _i2c = busio.I2C(board.SCL, board.SDA)
     except Exception as e:
@@ -207,7 +209,30 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     #     logging.error(f"Force sensor zeroing failed: {e}")
     #     return ErrorCode.ERROR_INIT_FAILURE
     
-    # TODO: Zero the IMU?
+    # Zero the IMU: the device is assumed at rest, so the only acceleration is gravity. Its direction becomes 'down'
+    # for IMU math, so the board doesn't have to be mounted with gravity along a particular axis
+    try:
+        accel_sum: list[float] = [0.0, 0.0, 0.0]
+        for _ in range(IMU_ZERO_SAMPLES):
+            time.sleep(IMU_REPORT_INTERVAL_US / 1e6)  # a fresh report each read, and the first one time to arrive
+            sample: tuple[float, float, float] | None = read_IMU()
+            if sample is None:
+                logging.error("IMU zeroing failed: IMU read returned None")
+                return ErrorCode.ERROR_INIT_FAILURE
+            accel_sum = [total + value for total, value in zip(accel_sum, sample)]
+    except Exception as e:
+        logging.error(f"IMU zeroing failed: {e}")
+        return ErrorCode.ERROR_INIT_FAILURE
+
+    accel_at_rest: list[float] = [total / IMU_ZERO_SAMPLES for total in accel_sum]
+    magnitude: float = math.sqrt(sum(value * value for value in accel_at_rest))
+    if not abs(magnitude - GRAVITY_MPS2) <= IMU_ZERO_TOLERANCE * GRAVITY_MPS2:  # written so NaN fails too
+        logging.error(f"IMU zeroing failed: at-rest acceleration magnitude {magnitude:.3f} m/s^2 is not within "
+                      f"{IMU_ZERO_TOLERANCE:.0%} of {GRAVITY_MPS2} m/s^2. Is the device still?")
+        return ErrorCode.ERROR_INIT_FAILURE
+    imu_zero_vector = (accel_at_rest[0] / magnitude, accel_at_rest[1] / magnitude, accel_at_rest[2] / magnitude)
+    logging.info(f"IMU zeroed: gravity {magnitude:.3f} m/s^2 along "
+                 f"({imu_zero_vector[0]:.3f}, {imu_zero_vector[1]:.3f}, {imu_zero_vector[2]:.3f})")
 
     _kneel_check_failing = False
     if not KNEEL_CHECK_ENABLED:
@@ -241,8 +266,8 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
             logging.error(f"Invalid control mode for sensor reading: {control_mode}")
             return ErrorCode.ERROR_SENSOR_FAILURE
         
-    # TODO: Decide whether to store most recent sensor readings in a global variable for use by other functions, or just poll the sensors when needed. For now, just read and validate the sensors.
-    # The rotary reading isn't validated against anything since the ToF was removed, but reading it still catches a lost moteus
+    # TODO: Decide whether to keep the latest readings in globals for other functions instead of polling
+    # The rotary reading isn't validated against anything, but reading it still catches a lost moteus
     try:
         rotary_position: float = read_rotary_encoder()
     except Exception as e:
@@ -258,7 +283,7 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
         logging.error(f"IMU read failed: {e}")
         return ErrorCode.ERROR_SENSOR_FAILURE
     
-    # Defensive programming: default to error, but if all readings are valid return normal operation
+    # Default to error, only cleared by valid readings
     validation_error: ErrorCode = ErrorCode.ERROR_SENSOR_FAILURE
 
     # Check readings against limits for the current control mode
@@ -285,10 +310,10 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
     return validation_error
 
 def zero_position() -> ErrorCode:
-    """Set the zeroed position for the rotary encoder. This should be called after zeroing is complete, and the plunger is at the zeroed position.
+    """Set the rotary encoder's zeroed position. Call once zeroing is complete, with the plunger at the zeroed position.
 
     Returns:
-        ErrorCode: Error code describing the success or failure of the operation. Normal if successful, ERROR_SENSOR_FAILURE if failed.
+        ErrorCode: Normal if successful, ERROR_SENSOR_FAILURE if failed
     """
     global rotary_zero_position
 
@@ -325,8 +350,8 @@ def get_rotary_absolute_zero_position() -> float:
 
 
 def battery_check() -> ErrorCode:
-    """Ensure sufficient charge for operation. 
-    TODO: Split into startup battery check and continuous monitoring. Higher threshold on startup to prevent mid-operation shutdown, but still check battery voltage during operation.
+    """Ensure sufficient charge for operation.
+    TODO: Split into a startup check with a higher threshold, so a run doesn't die midway, and continuous monitoring.
 
     Returns:
         ErrorCode: Normal if battery is sufficient, otherwise ERROR_LOW_BATTERY
@@ -347,11 +372,9 @@ def battery_check() -> ErrorCode:
 
 
 def check_lead_screw_position(position_m: float, setpoint_m: float, encoder_positions_m: tuple[float, ...]) -> ErrorCode:
-    """Validate the lead screw encoders against the stepper position, and against each other.
-    Catches missed steps/stalls (encoders lagging behind the position) and the two lead screws drifting out of sync (racking).
-
-    While steps are playing out, the carriage may be anywhere between its position and its setpoint, so encoders
-    are accepted anywhere in that range (plus tolerance).
+    """Validate the lead screw encoders against the stepper position and against each other, catching missed steps or
+    stalls and the two lead screws drifting out of sync (racking). While steps are playing out the carriage may be
+    anywhere between its position and setpoint, so encoders are accepted anywhere in that range (plus tolerance).
 
     Args:
         position_m (float): Current carriage position from stepper.get_position(), in meters from home
@@ -394,12 +417,7 @@ def check_sensor_error(sensor_limits: SensorLimits, accel: tuple[float, float, f
     Returns:
         ErrorCode: Normal if readings are valid, ERROR_IMU_KNEEL_FAILURE if IMU error
     """
-    # Validation Method ---------------------------------------------------------------
-    # If IMU readings exceed sensor limits, kneel failure
-    # (The force limit and the ToF/rotary disagreement check went with the DEPRICATED force and ToF sensors)
-    # ---------------------------------------------------------------------------------
-
-    # Loop over accel tuple to validate each
+    # Any IMU axis over its limit is a kneel failure
     for accel_tuple_index in range(3):
         # TODO: Check is abs is correct for all 3 cases
         if abs(accel[accel_tuple_index]) > abs(sensor_limits.accel[accel_tuple_index]):
@@ -437,14 +455,13 @@ def reset_contact_detection() -> None:
 
 def _chest_contact_detected() -> bool:
     """Whether the plunger has reached the chest during the zeroing descent. Called by read_sensors() on every ZEROING
-    read. Same method as demo/current_zeroing/current_zeroing.py, applied to every motor sample since the last call
-    (MoteusThread.get_states_since()), since the main loop polls slower than the moteus replies:
+    read, and checks every motor sample since the last call:
     1. Ignore the current for ZEROING_SETTLE_SEC after the descent starts, while the motor accelerates
     2. Average |q current| for the next ZEROING_BASELINE_SEC: the free-running baseline
     3. Contact once |q current| exceeds the baseline by ZEROING_CURRENT_THRESHOLD_A for ZEROING_SPIKE_SAMPLES samples
        in a row
-    Always False before init_contact_detection(). Once True it stays True (latched) until the next
-    init_contact_detection() or reset_contact_detection().
+    False before init_contact_detection(), and latched True until the next init_contact_detection() or
+    reset_contact_detection().
 
     Returns:
         bool: True once chest contact is detected, False otherwise
@@ -471,8 +488,7 @@ def _chest_contact_detected() -> bool:
             _baseline_count += 1
             continue
 
-        # No baseline means no replies during its window, which MoteusThread.get_last_error() reports as a motor
-        # failure, so the descent stops there. Nothing to compare against until then
+        # No baseline means no replies during its window, which stops the descent as a motor failure anyway
         if _baseline_count == 0:
             continue
 
@@ -552,9 +568,8 @@ def read_IMU() -> tuple[float, float, float] | None:
 
 
 def _enable_imu_accelerometer() -> None:
-    """Turn on the BNO085's accelerometer report, every IMU_REPORT_INTERVAL_US. Older versions of
-    adafruit-circuitpython-bno08x (e.g. 1.2.0) have no report_interval argument. Those fall back to the library's 50 ms
-    default with a warning, instead of failing init.
+    """Turn on the BNO085's accelerometer report, every IMU_REPORT_INTERVAL_US. Library versions without
+    report_interval (e.g. 1.2.0) fall back to the 50 ms default with a warning instead of failing init.
     """
     global _bno
     try:
@@ -566,10 +581,8 @@ def _enable_imu_accelerometer() -> None:
 
 
 def _report_kneel_check(failed: bool, accel: tuple[float, float, float], sensor_limits: SensorLimits) -> None:
-    """Log the kneel check's verdict. With the check on (KNEEL_CHECK_ENABLED), every failure is logged, since each one
-    stops compressions. While it's only logging, only the changes are, so a stretch of failing reads (every read, with
-    the placeholder limits) doesn't flood the log at the main loop's rate. The IMU log has every read. A new failure
-    also saves the IMU log to the SD card.
+    """Log the kneel check's verdict: every failure when KNEEL_CHECK_ENABLED, otherwise only changes, so failing reads
+    don't flood the log (the IMU log has every read). A new failure also saves the IMU log to the SD card.
     """
     global _kneel_check_failing
     reading: str = f"accel ({accel[0]:.3f}, {accel[1]:.3f}, {accel[2]:.3f}) m/s^2, limits {sensor_limits.accel}"
@@ -588,10 +601,9 @@ def _report_kneel_check(failed: bool, accel: tuple[float, float, float], sensor_
 # --- IMU log ---------------------------------------------------------------------------------------------------------
 
 def _open_imu_log(path: Path) -> None:
-    """Start a new IMU log at path and write the header row, closing any log already open (a repeat init_sensors()).
-    The file is line buffered, so every row reaches the OS as it's written and a crash of this program loses nothing.
-    A power cut can still lose what the OS hasn't saved to the SD card yet, see _request_imu_log_fsync(). If the file
-    can't be opened, that's logged and the machine runs without the log.
+    """Start a new IMU log at path and write the header row, closing any log already open. Line buffered, so a crash
+    loses nothing; a power cut can lose what isn't saved to the SD card yet (see _request_imu_log_fsync()). If the
+    file can't be opened, that's logged and the machine runs without the log.
 
     Args:
         path (Path): CSV file to create, its folder is created if needed
@@ -666,10 +678,9 @@ def _motor_current_for_log() -> str:
 
 
 def _request_imu_log_fsync() -> None:
-    """Save the IMU log to the SD card (os.fsync) in a background thread. Without it, Linux can hold up to about 30 s of
-    writes in memory, all lost in a power cut. An fsync can take tens of ms on an SD card, which would stretch the main
-    loop's 50 ms tick, so it never runs on the main thread. Skipped if the last one is still running; the next one
-    covers what it missed.
+    """Save the IMU log to the SD card (os.fsync) in a background thread, since Linux can otherwise hold about 30 s of
+    writes in memory. An fsync can take tens of ms, longer than a main loop tick, so it stays off the main thread.
+    Skipped if the last one is still running; the next one covers what it missed.
     """
     global _imu_log_fsync_thread, _imu_log_last_fsync
 

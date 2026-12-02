@@ -675,6 +675,10 @@ def hardware():
     which main.py gets from HMI.init_Pi()/HMI.get_pi(); pass `hardware.pi` here.
     """
     harness = install_fake_hardware_modules()
+    # The fake IMU reads the same value every time, so averaging many samples (each a report interval's sleep) in
+    # init_sensors()'s IMU zeroing only slows the tests down
+    import sensing
+    sensing.IMU_ZERO_SAMPLES = 1
     yield harness
 
     # Close any IMU log a test opened, so its file isn't left open into later tests

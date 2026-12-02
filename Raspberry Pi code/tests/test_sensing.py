@@ -112,6 +112,65 @@ def test_init_sensors_ignores_deprecated_tof_and_force_sensors(hardware):
     assert hardware.i2c.reads == []
 
 
+# -------------------- init_sensors: IMU zeroing --------------------
+
+def test_init_sensors_records_imu_zero_vector_for_a_tilted_board(hardware):
+    """The at-rest reading's direction becomes imu_zero_vector, whatever axis the board has gravity along."""
+    hardware.imu.acceleration = (0.0, 6.0, 8.0)  # 10 m/s^2, within 5% of 9.81
+    import sensing
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert sensing.imu_zero_vector == pytest.approx((0.0, 0.6, 0.8))
+
+
+@pytest.mark.parametrize("accel", [
+    (0.0, 0.0, 9.81 * 1.06),    # too strong
+    (0.0, 0.0, 9.81 * 0.94),    # too weak
+    (0.0, 0.0, 0.0),            # no reading yet
+    (float("nan"), 0.0, 9.81),
+])
+def test_init_sensors_fails_when_imu_not_reading_gravity(hardware, caplog, accel):
+    """At rest the IMU must read gravity to within 5%, otherwise init fails and the zero vector isn't changed."""
+    hardware.imu.acceleration = accel
+    import sensing
+    sensing.imu_zero_vector = (1.0, 0.0, 0.0)
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
+    assert "IMU zeroing failed" in caplog.text
+    assert sensing.imu_zero_vector == (1.0, 0.0, 0.0)
+
+
+def test_init_sensors_averages_imu_zero_samples_one_per_report(hardware, monkeypatch):
+    """IMU zeroing averages IMU_ZERO_SAMPLES reads, one report interval apart, so a single noisy read outside the
+    tolerance doesn't fail init."""
+    import sensing
+    monkeypatch.setattr(sensing, "IMU_ZERO_SAMPLES", 3)
+    samples = iter([(0.0, 0.0, 9.0), (0.0, 0.3, 10.62), (0.0, 0.0, 9.81)])  # first one is 8% low
+    monkeypatch.setattr(sensing, "read_IMU", lambda: next(samples))
+    sleeps: list[float] = []
+    monkeypatch.setattr(sensing.time, "sleep", sleeps.append)
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert sleeps == [sensing.IMU_REPORT_INTERVAL_US / 1e6] * 3
+    average = (0.0, 0.1, 9.81)
+    magnitude = sum(value * value for value in average) ** 0.5
+    assert sensing.imu_zero_vector == pytest.approx(tuple(value / magnitude for value in average))
+
+
+@pytest.mark.parametrize("raise_on_read, accel", [
+    (RuntimeError("device not found"), (0.0, 0.0, 9.81)),
+    (None, None),
+])
+def test_init_sensors_fails_when_imu_zeroing_read_fails(hardware, caplog, raise_on_read, accel):
+    """An IMU read raising or returning None while zeroing is an init failure, not an exception."""
+    hardware.imu.raise_on_read = raise_on_read
+    hardware.imu.acceleration = accel
+    import sensing
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
+    assert "IMU zeroing failed" in caplog.text
+
+
 def test_init_sensors_integrates_with_real_motor_controller(hardware):
     """End-to-end check through the real actuation.init_motor() -> MoteusThread path.
 
@@ -627,6 +686,91 @@ def test_close_imu_log_is_safe_to_repeat(hardware, tmp_path):
     sensing.close_imu_log()
 
     assert _read_imu_log(tmp_path / "imu.csv") == [sensing.IMU_LOG_COLUMNS]
+
+
+def test_imu_log_creates_its_folder(hardware, tmp_path):
+    import sensing
+    log_path = tmp_path / "Logs" / "nested" / "imu.csv"
+
+    assert init_sensing(sensing, _fake_controller(), hardware, log_path) == ErrorCode.NORMAL_OPERATION
+    assert log_path.exists()
+
+
+def test_imu_log_rows_reach_the_file_before_close(hardware, tmp_path):
+    """The log is line buffered, so a crash before close_imu_log() still leaves every row in the file."""
+    import sensing
+    log_path = tmp_path / "imu.csv"
+    init_sensing(sensing, _fake_controller(), hardware, log_path)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)
+
+    assert len(_read_imu_log(log_path)) == 2  # header + 1 row, without closing
+
+
+def test_imu_log_close_registered_with_atexit_once(hardware, tmp_path, monkeypatch):
+    """close_imu_log() runs on a normal exit (including sys.exit()), registered once however many logs are opened."""
+    import sensing
+    registered: list = []
+    monkeypatch.setattr(sensing.atexit, "register", registered.append)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "first.csv")
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "second.csv")
+
+    assert registered == [sensing.close_imu_log]
+
+
+class _FakeFsyncThread:
+    """Stands in for a background save, alive until told otherwise."""
+    def __init__(self):
+        self.alive = True
+
+    def is_alive(self):
+        return self.alive
+
+
+def test_imu_log_save_skipped_while_last_one_runs(hardware, tmp_path):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    running = _FakeFsyncThread()
+    setattr(sensing, "_imu_log_fsync_thread", running)
+
+    sensing._request_imu_log_fsync()
+    assert sensing._imu_log_fsync_thread is running  # no second save started
+
+    running.alive = False
+    sensing._request_imu_log_fsync()
+    assert sensing._imu_log_fsync_thread is not running  # the next one starts once it's done
+
+
+def test_background_imu_log_save_ignores_errors(hardware, tmp_path):
+    """A failed background save is ignored, close_imu_log() does a last save itself."""
+    import os
+    import sensing
+    fd = os.open(tmp_path / "closed.csv", os.O_CREAT | os.O_WRONLY)
+    os.close(fd)
+
+    sensing._fsync_quietly(fd)  # file already closed, doesn't raise
+
+
+def test_close_imu_log_waits_for_a_background_save(hardware, tmp_path):
+    import threading
+    import time
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    save = threading.Thread(target=time.sleep, args=(0.1,))
+    save.start()
+    setattr(sensing, "_imu_log_fsync_thread", save)
+
+    sensing.close_imu_log()
+
+    assert not save.is_alive()
+    assert sensing._imu_log_fsync_thread is None
+
+
+def test_imu_report_interval_shorter_than_main_loop_tick(hardware):
+    """Each main loop read must get a fresh IMU sample, so the IMU has to report faster than the loop ticks."""
+    import main
+    import sensing
+
+    assert sensing.IMU_REPORT_INTERVAL_US / 1e6 < main.LOOP_TICK_SEC
 
 
 def test_imu_accelerometer_enabled_at_report_interval(hardware):

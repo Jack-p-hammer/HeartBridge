@@ -14,8 +14,8 @@ import HMI
 from Enums.error_codes import ErrorCode
 from Enums.states import CPRState
 
-# TODO: Optimize loop speed
-LOOP_TICK_SEC = 0.02  # 50ms per tick, 20 Hz
+
+LOOP_TICK_SEC = 0.02  # 20ms per tick, 50 Hz
 
 # Frames cycled during the unfold step, and how long each one stays up
 UNFOLD_FRAMES = [HMI.Image.UNFOLD_1, HMI.Image.UNFOLD_2, HMI.Image.UNFOLD_3, HMI.Image.UNFOLD_4]

@@ -733,6 +733,8 @@ def install_fake_main_modules(monkeypatch) -> dict:
         "sensing",
         init_sensors=lambda motor_controller, pi, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
         close_imu_log=lambda: None,
+        IMU_LOG_FSYNC_SEC=5.0,
+        _fsync_quietly=lambda fd: None,
         zero_position=lambda: ErrorCode.NORMAL_OPERATION,
         battery_check=lambda: ErrorCode.NORMAL_OPERATION,
     )

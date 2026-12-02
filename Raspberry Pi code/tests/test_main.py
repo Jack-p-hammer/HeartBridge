@@ -7,10 +7,7 @@ state"). So tests that want to observe non-fatal routing use
 _run_main_for_ticks() below to bail out after a bounded number of
 iterations, instead of letting main() run forever.
 
-Note: calling main.main() runs its real configure_logging(), which creates a
-new (small, mostly empty) log file under <repo root>/Logs/ each time -- a
-pre-existing side effect of importing/running main.py, not something these
-tests add.
+main.main() runs its real configure_logging(); conftest's _no_main_log_files fixture keeps it from writing log files.
 """
 import pytest
 
@@ -197,6 +194,57 @@ def test_main_closes_imu_log_after_aborting_motor_on_fatal_exit(monkeypatch):
         main.main()
 
     assert events == ["abort", "close_imu_log"]
+
+
+class _FakeLogStream:
+    """Stands in for LOG_FILE's open stream: request_log_fsync() only needs its file descriptor"""
+    def fileno(self) -> int:
+        return 7
+
+
+def test_request_log_fsync_saves_the_log_file_in_the_background(monkeypatch):
+    """The main log is saved to the SD card off the main thread, using the IMU log's fsync helper."""
+    modules = install_fake_main_modules(monkeypatch)
+    fsynced: list[int] = []
+    setattr(modules["sensing"], "_fsync_quietly", lambda fd: fsynced.append(fd))
+    import main
+    monkeypatch.setattr(main, "_log_stream", _FakeLogStream())
+
+    main.request_log_fsync()
+    assert main._log_fsync_thread is not None
+    main._log_fsync_thread.join(timeout=1.0)
+
+    assert fsynced == [7]
+
+
+def test_request_log_fsync_without_a_log_file_does_nothing(monkeypatch):
+    """With no log file open (logging not configured), there's nothing to save."""
+    install_fake_main_modules(monkeypatch)
+    import main
+    monkeypatch.setattr(main, "_log_stream", None)
+
+    main.request_log_fsync()
+
+    assert main._log_fsync_thread is None
+
+
+def test_main_saves_log_on_state_changes_and_before_fatal_exit(monkeypatch):
+    """The main log is saved after each new state's first tick, and once more (not in the background) on a fatal exit."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["HMI"], "set_image_audio", lambda image, prompt: ErrorCode.ERROR_UNKNOWN_IMAGE)
+    exit_fsyncs: list[int] = []
+    setattr(modules["sensing"], "_fsync_quietly", lambda fd: exit_fsyncs.append(fd))
+    import main
+    monkeypatch.setattr(main, "configure_logging", lambda: None)
+    monkeypatch.setattr(main, "_log_stream", _FakeLogStream())
+    requests: list[str] = []
+    monkeypatch.setattr(main, "request_log_fsync", lambda: requests.append("fsync"))
+
+    with pytest.raises(SystemExit):
+        main.main()
+
+    assert requests  # INIT_STARTUP's tick ends in a state change
+    assert exit_fsyncs == [7]
 
 
 def test_main_exits_on_pi_daemon_failure(monkeypatch):
@@ -1001,3 +1049,202 @@ def test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total(monke
     run, kneel = main.HMI.Image.COMPRESSION, main.HMI.Image.KNEEL_FAILURE
     # Time spent in KNEEL_FAILURE and back through alignment/zeroing never counts
     assert events[:8] == [run, 0, 1, kneel, run, 2, 3, kneel]
+
+
+def _run_main_with_clock(monkeypatch: pytest.MonkeyPatch, main, max_ticks: int, tick_sec: float) -> list[float]:
+    """Run main.main() for max_ticks ticks on a fake clock that advances tick_sec per tick. Returns each sleep's arg."""
+    clock = {"t": 0.0}
+    sleeps: list[float] = []
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock["t"])
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock["t"] += tick_sec
+        if len(sleeps) >= max_ticks:
+            raise _StopMainLoop()
+
+    monkeypatch.setattr(main.time, "sleep", fake_sleep)
+    try:
+        main.main()
+    except _StopMainLoop:
+        pass
+    return sleeps
+
+
+def test_main_cpr_timer_redraws_only_when_second_changes(monkeypatch):
+    """The CPR timer is drawn on COMPRESSION's first loop tick, then only redrawn when the displayed second changes."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, pause_pressed=False)
+    draw_timer = _Recorder()
+    setattr(modules["HMI"], "draw_timer", draw_timer)
+
+    import main
+    _run_main_with_clock(monkeypatch, main, max_ticks=20, tick_sec=0.0)  # frozen clock: the second never changes
+
+    assert set_image_audio.calls[-1] == (main.HMI.Image.COMPRESSION, main.HMI.AudioPrompt.COMPRESSION)
+    assert draw_timer.calls == [(0,)]
+
+
+def test_main_reset_device_zeroes_cpr_timer(monkeypatch):
+    """RESET_DEVICE zeroes the CPR timer, so the next run of compressions after WAIT counts from 0 again."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, pause_pressed=False)
+    setattr(modules["actuation"], "retract_carriage", lambda: (ErrorCode.NORMAL_OPERATION, True))
+    # Pause on every 3rd read, so each run of compressions lasts 3 ticks (2 s on the 1 s/tick clock)
+    pause_reads = {"count": 0}
+
+    def pause_button_pressed() -> tuple[ErrorCode, bool]:
+        pause_reads["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, pause_reads["count"] % 3 == 0
+
+    setattr(modules["HMI"], "pause_button_pressed", pause_button_pressed)
+    # Dual press in WAIT and in every PAUSE, so each pause resets the device
+    both_calls = {"count": 0}
+
+    def both_buttons_pressed() -> tuple[ErrorCode, bool]:
+        both_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, both_calls["count"] == 1 or _pause_entered(modules, set_image_audio)
+
+    setattr(modules["HMI"], "both_buttons_pressed", both_buttons_pressed)
+    events: list[object] = []
+
+    def draw_timer(elapsed_sec: int) -> ErrorCode:
+        events.append(elapsed_sec)
+        return ErrorCode.NORMAL_OPERATION
+
+    setattr(modules["HMI"], "draw_timer", draw_timer)
+
+    def record_image(image: str, prompt: str) -> ErrorCode:
+        if image == modules["HMI"].Image.COMPRESSION:
+            events.append("run")
+        return set_image_audio(image, prompt)
+
+    setattr(modules["HMI"], "set_image_audio", record_image)
+
+    import main
+    _run_main_with_clock(monkeypatch, main, max_ticks=40, tick_sec=1.0)
+
+    # Without the reset, the second run would pick up from 2
+    assert events[:6] == ["run", 0, 1, 2, "run", 0]
+
+
+def test_main_sleeps_out_rest_of_tick(monkeypatch):
+    """Each tick sleeps LOOP_TICK_SEC (20 ms) minus the time the tick took, and never a negative amount."""
+    install_fake_main_modules(monkeypatch)
+    import main
+    assert main.LOOP_TICK_SEC == 0.02
+
+    sleeps = _run_main_with_clock(monkeypatch, main, max_ticks=5, tick_sec=0.0)  # ticks take no time
+    assert sleeps == [main.LOOP_TICK_SEC] * 5
+
+    # Every monotonic() read advances 1 s, so every tick overruns
+    clock = {"t": 0.0}
+
+    def slow_monotonic() -> float:
+        clock["t"] += 1.0
+        return clock["t"]
+
+    monkeypatch.setattr(main.time, "monotonic", slow_monotonic)
+    overrun_sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        overrun_sleeps.append(seconds)
+        if len(overrun_sleeps) >= 5:
+            raise _StopMainLoop()
+
+    monkeypatch.setattr(main.time, "sleep", fake_sleep)
+    try:
+        main.main()
+    except _StopMainLoop:
+        pass
+    assert overrun_sleeps == [0] * 5
+
+
+def test_main_unfold_animation_cycles_frames_without_restarting_audio(monkeypatch):
+    """UNFOLD_CUT_CLOTHES shows the next UNFOLD_FRAMES frame (wrapping) every UNFOLD_FRAME_SEC with set_image, so its
+    audio prompt starts only once, on entry."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules)
+    unfold = (modules["HMI"].Image.UNFOLD_1, modules["HMI"].AudioPrompt.UNFOLD)
+    setattr(modules["HMI"], "audio_finished", lambda: unfold not in set_image_audio.calls)  # stay in UNFOLD
+    frames: list[tuple[float, str]] = []
+
+    import main
+
+    def set_image(image: str) -> ErrorCode:
+        frames.append((main.time.monotonic(), image))
+        return ErrorCode.NORMAL_OPERATION
+
+    setattr(modules["HMI"], "set_image", set_image)
+    _run_main_with_clock(monkeypatch, main, max_ticks=20, tick_sec=0.25)
+
+    image = main.HMI.Image
+    assert set_image_audio.calls == [(image.STARTUP, main.HMI.AudioPrompt.STARTUP), unfold]
+    assert [frame for _, frame in frames[:5]] == [image.UNFOLD_2, image.UNFOLD_3, image.UNFOLD_4, image.UNFOLD_1,
+                                                   image.UNFOLD_2]
+    times = [t for t, _ in frames]
+    assert all(later - earlier == main.UNFOLD_FRAME_SEC for earlier, later in zip(times, times[1:]))
+
+
+def test_main_wait_buttons_wait_for_audio(monkeypatch):
+    """WAIT turns its buttons on (and reads the dual press) only once the last audio prompt has finished."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["HMI"], "audio_finished", lambda: False)
+    enable_next = _Recorder()
+    enable_pause = _Recorder()
+    setattr(modules["HMI"], "enable_next_button", enable_next)
+    setattr(modules["HMI"], "enable_pause_button", enable_pause)
+    set_image_audio = _Recorder()
+    setattr(modules["HMI"], "set_image_audio", set_image_audio)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=10)
+
+    assert enable_next.calls == []
+    assert enable_pause.calls == []
+    assert set_image_audio.calls == []  # the fake's first dual press was never read, so STARTUP never ran
+
+
+def test_main_abort_retracts_and_sleeps_every_tick_despite_failures(monkeypatch):
+    """ABORT calls retract_carriage() once per tick even while it keeps failing: no continue, so every tick sleeps."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["actuation"], "init_motor", lambda: ErrorCode.ERROR_INIT_FAILURE)  # first tick: no sleep
+    retract = _Recorder((ErrorCode.ERROR_MOTOR_FAILURE, False))
+    setattr(modules["actuation"], "retract_carriage", retract)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=10)
+
+    assert len(retract.calls) == 10  # one per sleep, every slept tick spent in ABORT
+
+
+def test_main_abort_setup_fatal_error_exits(monkeypatch):
+    """ABORT's setup still checks errors, so a fatal one there ends the loop and exits."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["actuation"], "init_motor", lambda: ErrorCode.ERROR_INIT_FAILURE)
+    # Fails in ABORT's setup only, not in the shutdown sequence's abort
+    setattr(modules["actuation"], "abort_compressions", _fail_n_times(1, ErrorCode.ERROR_PI_DAEMON_FAILURE))
+
+    import main
+    with pytest.raises(SystemExit) as exc_info:
+        main.main()
+
+    assert exc_info.value.code == 1
+
+
+def test_main_logs_to_console_and_file(monkeypatch):
+    """configure_logging() logs every level (DEBUG and up) to both the console and LOG_FILE."""
+    install_fake_main_modules(monkeypatch)
+    import main
+    config: dict = {}
+    monkeypatch.setattr(main.logging, "basicConfig", lambda **kwargs: config.update(kwargs))
+    file_handler = main.logging.NullHandler()  # conftest already keeps FileHandler off disk; this records its path
+    file_paths: list[object] = []
+    monkeypatch.setattr(main.logging, "FileHandler", lambda path: file_paths.append(path) or file_handler)
+
+    main.configure_logging()
+
+    assert config["level"] == main.logging.DEBUG
+    assert file_paths == [main.LOG_FILE]
+    assert file_handler in config["handlers"]
+    assert any(type(handler) is main.logging.StreamHandler for handler in config["handlers"])

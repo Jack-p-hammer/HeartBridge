@@ -1370,3 +1370,275 @@ def test_abort_compressions_does_not_require_sensing_init(hardware):
     # Deliberately skip init_sensing() -- abort must not depend on it.
 
     assert actuation.abort_compressions() == ErrorCode.NORMAL_OPERATION
+
+
+def test_abort_compressions_returns_plunger_to_top_without_sensors_or_carriage(hardware, monkeypatch):
+    """abort_compressions() targets the top of the ball screw travel, without reading sensors or moving the carriage."""
+    import actuation
+    import sensing
+    from moteus_thread import BLDC_ROTATIONS_PER_M
+    actuation.init_motor()
+    _forbid_steppers(monkeypatch)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Sensors read during abort")
+    monkeypatch.setattr(sensing, "read_sensors", forbidden)
+    # A zeroed position away from the top, so the two retract targets differ
+    monkeypatch.setattr(sensing, "get_rotary_zero_position",
+                        lambda: sensing.get_rotary_absolute_zero_position() + 0.05 * BLDC_ROTATIONS_PER_M)
+
+    assert actuation.abort_compressions() == ErrorCode.NORMAL_OPERATION
+    assert actuation.get_motor_controller()._target.position == pytest.approx(sensing.get_rotary_absolute_zero_position())
+
+
+def test_abort_compressions_reports_motor_command_failure(hardware, monkeypatch):
+    """A refused motor command during abort is ERROR_MOTOR_FAILURE."""
+    import actuation
+    actuation.init_motor()
+    monkeypatch.setattr(actuation.get_motor_controller(), "set_target",
+                        lambda *args, **kwargs: ErrorCode.ERROR_MOTOR_FAILURE)
+
+    assert actuation.abort_compressions() == ErrorCode.ERROR_MOTOR_FAILURE
+
+
+# -------------------- constants --------------------
+
+def test_compression_constants_follow_aha_guidelines(hardware):
+    """Depth is 2 in, within the AHA 2 to 2.4 in, the rate is within 100 to 120 per minute, and STROKE_SEC is half a
+    compression."""
+    import actuation
+
+    assert actuation.COMPRESSION_DEPTH_CM == pytest.approx(2.0 * 2.54)
+    assert 2.0 * 2.54 <= actuation.COMPRESSION_DEPTH_CM <= 2.4 * 2.54
+    assert 100.0 <= actuation.COMPRESSIONS_PER_MIN <= 120.0
+    assert 2.0 * actuation.STROKE_SEC == pytest.approx(60.0 / actuation.COMPRESSIONS_PER_MIN)
+
+
+def test_zeroing_carriage_timeout_is_1_5x_time_to_lower_carriage(hardware):
+    """ZEROING_TIMEOUT_SEC is 1.5x the time to lower the carriage to EXTENSION_STROKE_LIMIT_M at zeroing speed."""
+    import actuation
+    import stepper
+
+    assert actuation.ZEROING_TIMEOUT_SEC == pytest.approx(
+        1.5 * actuation.EXTENSION_STROKE_LIMIT_M / stepper.ZEROING_VELOCITY_MPS)
+
+
+def test_zeroing_plunger_ready_timeout_matches_zeroing_hold_speed(hardware):
+    """ZEROING_PLUNGER_READY_TIMEOUT_SEC is 1.5x the time to cross the ball screw at the speed the ZEROING hold moves
+    at, which is moteus_thread.RETRACT_VELOCITY_MPS."""
+    import actuation
+    import moteus_thread
+    from Enums.control_modes import ControlMode
+    from moteus_thread import MoteusThread
+
+    assert actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC == pytest.approx(
+        1.5 * moteus_thread.BALL_SCREW_TRAVEL_M / moteus_thread.RETRACT_VELOCITY_MPS)
+    thread = MoteusThread()  # never started, set_target() only stores the target
+    assert thread.set_target(ControlMode.ZEROING, 3.0, 3.0) == ErrorCode.NORMAL_OPERATION
+    assert thread._target.velocity_limit == pytest.approx(
+        moteus_thread.RETRACT_VELOCITY_MPS * abs(moteus_thread.BLDC_ROTATIONS_PER_M))
+
+
+# -------------------- zeroing stages, stops and retraction --------------------
+
+def test_zeroing_stage_change_restarts_stage_timeout(hardware, monkeypatch):
+    """Moving on to the next stage restarts the timeout, so time spent in the last stage doesn't count against it."""
+    import time
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=False)
+    actuation.zeroing_start_time = time.monotonic() - actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC + 0.5
+    _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)
+
+    before = time.monotonic()
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
+    assert actuation.zeroing_start_time >= before
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
+def test_zeroing_motor_command_failure_is_motor_failure(hardware, monkeypatch, stage_name):
+    """A refused motor command in any stage is ERROR_MOTOR_FAILURE."""
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    actuation._start_zeroing_stage(actuation.ZeroingStage[stage_name])
+    _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)  # ready for, and well short of the limit in, DESCENT
+    monkeypatch.setattr(actuation.get_motor_controller(), "set_target",
+                        lambda *args, **kwargs: ErrorCode.ERROR_MOTOR_FAILURE)
+
+    assert actuation.zeroing() == ErrorCode.ERROR_MOTOR_FAILURE
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY"])
+def test_zeroing_stop_outside_descent_keeps_plunger_at_descent_start(hardware, monkeypatch, stage_name):
+    """Stopping zeroing outside DESCENT leaves the plunger held at its descent start, where those stages hold it."""
+    import time
+    from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    stage = actuation.ZeroingStage[stage_name]
+    actuation._start_zeroing_stage(stage)
+    _plunger_at(hardware, sensing, 0.0)  # far from the descent start, so PLUNGER_READY doesn't finish
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+
+    actuation.zeroing_start_time = time.monotonic() - actuation._zeroing_stage_timeout_sec(stage) - 0.05
+    assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
+    expected_hold = sensing.get_rotary_absolute_zero_position() + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M
+    assert actuation.get_motor_controller()._target.position == pytest.approx(expected_hold)
+
+
+def test_zeroing_carriage_stop_ends_where_queued_steps_end(hardware, monkeypatch):
+    """Stopping the CARRIAGE stage keeps the steps already queued: the carriage stops where they end, not where it is."""
+    import time
+    import stepper
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
+    assert stepper.chunk_queue  # steps queued, none played yet
+    queued_end_steps = stepper.queued_end_steps()
+    assert queued_end_steps > stepper.position_steps
+
+    actuation.zeroing_start_time = time.monotonic() - actuation.ZEROING_TIMEOUT_SEC - 0.05
+    assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
+    assert stepper.target_steps == queued_end_steps
+
+
+def test_init_steppers_clears_retraction_in_progress(hardware):
+    """init_steppers() zeroes the extending step count, so it also forgets any retraction in progress."""
+    import actuation
+    actuation.retract_target_m = 0.01
+
+    assert actuation.init_steppers(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert actuation.retract_target_m is None
+
+
+def test_retract_carriage_stops_queued_steps_then_keeps_target_until_home(hardware):
+    """Retracting mid-descent stops where the queued steps end, sets the target on the first tick, and keeps it fixed
+    until home."""
+    import actuation
+    import stepper
+    actuation.init_steppers(hardware.pi)
+    assert stepper.set_target(0.8 * stepper.LEAD_SCREW_TRAVEL_M, stepper.ZEROING_VELOCITY_MPS) == ErrorCode.NORMAL_OPERATION
+    assert stepper.update() == ErrorCode.NORMAL_OPERATION  # chunks queued, the descent not finished
+    queued_end_steps = stepper.queued_end_steps()
+    assert 0 < queued_end_steps < stepper.target_steps
+
+    assert actuation.retract_carriage() == (ErrorCode.NORMAL_OPERATION, False)
+    first_target_m = actuation.retract_target_m
+    assert first_target_m == pytest.approx(0.0, abs=0.5 / stepper.STEPS_PER_M)
+    deepest_steps = stepper.position_steps
+    for _ in range(10_000):
+        error, home = actuation.retract_carriage()
+        assert error == ErrorCode.NORMAL_OPERATION
+        deepest_steps = max(deepest_steps, stepper.position_steps)
+        if home:
+            break
+        assert actuation.retract_target_m == first_target_m
+    else:
+        raise AssertionError("Carriage never reported home")
+
+    assert deepest_steps <= queued_end_steps
+    assert stepper.position_steps == 0
+
+
+# -------------------- compressions, pause and reset (comment claims) --------------------
+
+@pytest.mark.parametrize("actuation_fn_name", ["compressions", "pause_compressions", "compressions_streamed_deprecated"])
+def test_compressions_and_pause_keep_carriage_and_finish_queued_steps(hardware, actuation_fn_name):
+    """Compressions and pause leave the carriage setpoint where zeroing left it, and play out any steps still queued."""
+    import time
+    import actuation
+    import sensing
+    import stepper
+    actuation.init_motor()
+    actuation.init_steppers(hardware.pi)
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    actuation.init_compressions()
+    time.sleep(0.05)  # let the background command loop report a healthy motor first
+    zeroed_m = 0.3 * stepper.LEAD_SCREW_TRAVEL_M
+    assert stepper.set_target(zeroed_m, stepper.ZEROING_VELOCITY_MPS) == ErrorCode.NORMAL_OPERATION
+    setpoint_m = stepper.get_setpoint()
+
+    for _ in range(10_000):
+        assert getattr(actuation, actuation_fn_name)() == ErrorCode.NORMAL_OPERATION
+        assert stepper.get_setpoint() == setpoint_m
+        if stepper.at_target():
+            break
+    else:
+        raise AssertionError("Queued steps never played out")
+    assert stepper.get_position() == pytest.approx(zeroed_m, abs=1.0 / stepper.STEPS_PER_M)
+
+
+@pytest.mark.parametrize("failure", ["kneel", "sensor", "motor"])
+def test_compressions_streamed_deprecated_reports_failures_like_compressions(hardware, monkeypatch, failure):
+    """The deprecated streamed mode returns the same errors as compressions(): kneel and other sensor failures, and
+    motor failures."""
+    import time
+    import actuation
+    import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    actuation.init_motor()
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    actuation.init_compressions()
+    if failure == "kneel":
+        hardware.imu.acceleration = (0.0, 0.0, 20.0)
+    elif failure == "sensor":
+        hardware.imu.raise_on_read = RuntimeError("device not found")
+    else:
+        hardware.moteus_controller.raise_on_set_position = RuntimeError("comm lost")
+    time.sleep(0.05)
+
+    expected = actuation.compressions()
+    assert expected == {"kneel": ErrorCode.ERROR_IMU_KNEEL_FAILURE, "sensor": ErrorCode.ERROR_SENSOR_FAILURE,
+                        "motor": ErrorCode.ERROR_MOTOR_FAILURE}[failure]
+    assert actuation.compressions_streamed_deprecated() == expected
+
+
+def test_pause_compressions_returns_plunger_to_zeroed_position(hardware, monkeypatch):
+    """pause_compressions() targets the zeroed position, not the top of the ball screw."""
+    import time
+    import actuation
+    import sensing
+    from moteus_thread import BLDC_ROTATIONS_PER_M
+    actuation.init_motor()
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    zero = sensing.get_rotary_absolute_zero_position() + 0.05 * BLDC_ROTATIONS_PER_M
+    monkeypatch.setattr(sensing, "get_rotary_zero_position", lambda: zero)
+    time.sleep(0.05)  # let the background command loop report a healthy motor first
+
+    assert actuation.pause_compressions() == ErrorCode.NORMAL_OPERATION
+    assert actuation.get_motor_controller()._target.position == pytest.approx(zero)
+
+
+def test_reset_motor_holds_and_sends_startup_stop_on_next_cycle(hardware):
+    """reset_motor() puts the target back to hold position straight away, and the moteus thread sends a stop soon
+    after."""
+    import time
+    import actuation
+    from Enums.control_modes import ControlMode
+    actuation.init_motor()
+    time.sleep(0.05)  # startup stop done
+    motor = actuation.get_motor_controller()
+    abs_zero = motor.get_rotary_position()
+    assert motor.set_target(ControlMode.ZEROING, abs_zero, abs_zero) == ErrorCode.NORMAL_OPERATION
+    assert not _is_hold_target(motor._target)
+    stops_before = hardware.moteus_controller.stop_count
+
+    assert actuation.reset_motor() == ErrorCode.NORMAL_OPERATION
+    assert _is_hold_target(motor._target)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and hardware.moteus_controller.stop_count == stops_before:
+        time.sleep(0.005)
+    assert hardware.moteus_controller.stop_count > stops_before
+
+
+def test_depricated_setpoint_is_0_56_s_trapezoid(hardware, monkeypatch):
+    """The old waveform repeats every 0.56 s: hold at the top, down, hold at the bottom, back up."""
+    import actuation
+
+    fake_time = {"t": 0.0}
+    monkeypatch.setattr(actuation.time, "monotonic", lambda: fake_time["t"])
+    actuation.init_compressions()
+    depth = actuation.COMPRESSION_DEPTH_CM / 100.0
+
+    for t, position in [(0.06, 0.0), (0.18, 0.5 * depth), (0.28, depth), (0.4415, 0.5 * depth),
+                        (0.56 + 0.06, 0.0), (0.56 + 0.28, depth)]:
+        fake_time["t"] = t
+        assert actuation.DEPRICATED_computeCompressionSetpoint() == pytest.approx(position), t

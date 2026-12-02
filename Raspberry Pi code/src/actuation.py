@@ -1,13 +1,16 @@
 # actuation.py
-"""Functions that dictate actuation of the plunger, including zeroing and compressions. These functions are non-blocking.
+"""Plunger actuation: zeroing, compressions, pause, abort and carriage retraction. These functions are non-blocking.
 
 The plunger is a nested two-stage actuator:
-- Two lead screws, driven by steppers sharing one STEP/DIR input (stepper.py), move the whole carriage. Used for the first, rough stage of zeroing (STEPPER_ZEROING) and fully retracting on abort.
-- The moteus-driven BLDC moves the plunger along a ball screw within the carriage (moteus_thread.py). Used to finish zeroing (descending until the motor current shows chest contact) and for compressions.
+- Two lead screws, driven by steppers sharing one STEP/DIR input (stepper.py), move the whole carriage. Used for the
+  rough first stage of zeroing (STEPPER_ZEROING) and fully retracting on abort.
+- The moteus-driven BLDC moves the plunger along a ball screw within the carriage (moteus_thread.py). Used to finish
+  zeroing (descending until the motor current shows chest contact) and for compressions.
 
-The system is assumed to start fully retracted on both stages.
+Both stages are assumed to start fully retracted.
 
-NOTE: ALL SETPOINTS ARE IN METERS, AND COMPRESSION SETPOINTS ARE RELATIVE TO ZEROED POSITION. DO NOT CONVERT TO ROTATIONS OR STEPS, THAT IS ALL DONE WITHIN moteus_thread.py AND stepper.py
+NOTE: ALL SETPOINTS ARE IN METERS, AND COMPRESSION SETPOINTS ARE RELATIVE TO ZEROED POSITION. DO NOT CONVERT TO
+ROTATIONS OR STEPS, THAT IS ALL DONE WITHIN moteus_thread.py AND stepper.py
 """
 
 # External imports
@@ -27,57 +30,50 @@ import stepper
 from stepper import LEAD_SCREW_TRAVEL_M, ZEROING_VELOCITY_MPS, RETRACT_VELOCITY_MPS
 
 
-COMPRESSION_DEPTH_CM: float = 5.08 # depth of compressions in cm (2 in, same as demo/jog_compressions.py). AHA adult depth is 2 to 2.4 in
-COMPRESSIONS_PER_MIN: float = 110.0 # AHA rate is 100 to 120 per minute, same as demo/jog_compressions.py
+COMPRESSION_DEPTH_CM: float = 5.08 # depth of compressions in cm (2 in). AHA adult depth is 2 to 2.4 in
+COMPRESSIONS_PER_MIN: float = 110.0 # AHA rate is 100 to 120 per minute
 STROKE_SEC: float = 60.0 / COMPRESSIONS_PER_MIN / 2.0 # time for one stroke in one direction, half a compression
-# Compressions work like demo/jog_compressions.py: the moteus is only ever sent the extreme of the current stroke (the
-# bottom, then the top), with its speed capped at COMPRESSION_SPEED_MPS and its acceleration capped at
-# COMPRESSION_ACCEL_MPS2. So each stroke speeds up at the acceleration cap, cruises at the speed cap, and slows down at
-# the acceleration cap to stop at the extreme. These caps make that take exactly STROKE_SEC, a third each:
-# reaching the speed cap in a third of the stroke time needs a cap of 1.5 * depth / time and 4.5 * depth / time^2
+# The moteus is only sent the extreme of the current stroke (bottom, then top), with speed and acceleration capped, so
+# each stroke speeds up, cruises and slows down to stop at the extreme. A third of STROKE_SEC each needs caps of
+# 1.5 * depth / time and 4.5 * depth / time^2
 COMPRESSION_SPEED_MPS: float = 1.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC # speed cap, meters per second
 COMPRESSION_ACCEL_MPS2: float = 4.5 * (COMPRESSION_DEPTH_CM / 100.0) / STROKE_SEC ** 2 # acceleration cap, meters per second squared
 
 # --- Zeroing (see zeroing()) ---
-# Zeroing runs in stages. Only the first (CARRIAGE) uses the lead screw steppers; the plunger stages only use the ball
-# screw, and their limits and timeouts come from the ball screw and compression constants alone. To remove stepper
-# zeroing, set STEPPER_ZEROING to False (zeroing then starts at PLUNGER_READY), then delete the carriage stage
-# (_zero_carriage() and the constants in its block below)
+# Only the first stage (CARRIAGE) uses the lead screw steppers. To remove stepper zeroing, set STEPPER_ZEROING to False
+# (zeroing then starts at PLUNGER_READY), then delete the carriage stage (_zero_carriage() and its constants below)
 STEPPER_ZEROING: bool = True
 
-# Carriage stage, steppers only. The steppers lower the carriage to the hardcoded zeroing distance (LEAD_SCREW_TRAVEL_M,
-# the same distance as demo/actuation.py's DEMO_ZERO_POSITION_M) less ZEROING_CARRIAGE_STANDOFF_M, so the chest is still
-# below the plunger when its descent starts
+# Carriage stage: the steppers lower the carriage to the hardcoded zeroing distance (LEAD_SCREW_TRAVEL_M) less
+# ZEROING_CARRIAGE_STANDOFF_M, so the chest is still below the plunger when its descent starts
 ZEROING_CARRIAGE_STANDOFF_M: float = 0.5 * 0.0254  # meters, 0.5 in
 EXTENSION_STROKE_LIMIT_M: float = LEAD_SCREW_TRAVEL_M - ZEROING_CARRIAGE_STANDOFF_M # carriage position the stage lowers to, in meters
-# 1.5x buffer on top of the time to reach it, for accel ramps. Name kept since demo/actuation.py uses it. TODO: Tune
+# 1.5x the time to reach it, for accel ramps. TODO: Tune
 ZEROING_TIMEOUT_SEC: float = 1.5 * EXTENSION_STROKE_LIMIT_M / ZEROING_VELOCITY_MPS # maximum time for the carriage stage, in seconds
 
-# Plunger stages, ball screw only. The plunger first moves to BALL_SCREW_TOP_CLEARANCE_M below the top of its travel
-# (PLUNGER_READY), then descends at ZEROING_DESCENT_VELOCITY_MPS until sensing sees the motor current spike on chest
-# contact (DESCENT)
-# Plunger speed down the ball screw while finding the chest, same as demo/current_zeroing/current_zeroing.py. Sent to the
-# moteus with each descent command (ControlMode.ZEROING_DESCENT). TODO: Tune
+# Plunger stages, ball screw only: move to BALL_SCREW_TOP_CLEARANCE_M below the top of travel (PLUNGER_READY), then
+# descend until sensing sees the motor current spike on chest contact (DESCENT)
+# Descent speed, sent with each ControlMode.ZEROING_DESCENT command. TODO: Tune
 ZEROING_DESCENT_VELOCITY_MPS: float = 0.02  # meters per second
-# Force cap on the plunger while descending, same as demo/current_zeroing/current_zeroing.py. Well under
-# moteus_thread.MAX_PLUNGER_FORCE_N, since contact is what's being looked for. The q current saturates at the torque
-# this allows, so sensing.ZEROING_CURRENT_THRESHOLD_A must stay below the current it allows. TODO: Tune
+# Force cap while descending, well under moteus_thread.MAX_PLUNGER_FORCE_N since only contact is looked for. The q
+# current saturates at the torque this allows, so sensing.ZEROING_CURRENT_THRESHOLD_A must stay below that current.
+# TODO: Tune
 ZEROING_DESCENT_MAX_FORCE_N: float = 50.0  # newtons
-ZEROING_PLUNGER_READY_TOLERANCE_M: float = 0.002  # meters from the start position that counts as there. TODO: Tune
-# 1.5x the time to cross the whole ball screw at the speed the ZEROING hold moves at
+ZEROING_PLUNGER_READY_TOLERANCE_M: float = 0.002  # meters from the descent start that counts as there. TODO: Tune
+# 1.5x the time to cross the whole ball screw at the ZEROING hold's speed (moteus_thread.RETRACT_VELOCITY_MPS)
 ZEROING_PLUNGER_READY_TIMEOUT_SEC: float = 1.5 * BALL_SCREW_TRAVEL_M / moteus_thread.RETRACT_VELOCITY_MPS
 ZEROING_COAST_MARGIN_M: float = 0.005  # meters, the plunger coasts a little past where the stop is commanded
-# Deepest the plunger may find the chest, in meters below the top of the ball screw: the compressions below it still
-# have to fit in the ball screw travel. The descent fails (overextension) if it gets here without contact
+# Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
+# it. Reaching it without contact fails the descent (overextension)
 ZEROING_PLUNGER_TRAVEL_LIMIT_M: float = BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0 - ZEROING_COAST_MARGIN_M
 ZEROING_DESCENT_DISTANCE_M: float = ZEROING_PLUNGER_TRAVEL_LIMIT_M - BALL_SCREW_TOP_CLEARANCE_M # longest descent, in meters
-# 1.5x buffer on top of the time for the longest descent, for the accel ramp (same as demo/current_zeroing/current_zeroing.py)
+# 1.5x the time for the longest descent, for the accel ramp
 ZEROING_DESCENT_TIMEOUT_SEC: float = 1.5 * ZEROING_DESCENT_DISTANCE_M / ZEROING_DESCENT_VELOCITY_MPS
 
 if ZEROING_DESCENT_DISTANCE_M <= 0.0:
     raise ValueError(f"No ball screw travel left to zero in: the {COMPRESSION_DEPTH_CM} cm compressions and "
                      f"{BALL_SCREW_TOP_CLEARANCE_M} m top clearance don't fit in {BALL_SCREW_TRAVEL_M} m of travel")
-# The carriage stops ZEROING_CARRIAGE_STANDOFF_M early, so the plunger must be able to reach at least that much further
+# The descent must cover the ZEROING_CARRIAGE_STANDOFF_M the carriage stops short
 if STEPPER_ZEROING and ZEROING_DESCENT_DISTANCE_M < ZEROING_CARRIAGE_STANDOFF_M:
     raise ValueError(f"The plunger's {ZEROING_DESCENT_DISTANCE_M} m descent can't cover the "
                      f"{ZEROING_CARRIAGE_STANDOFF_M} m the carriage stops short")
@@ -94,15 +90,14 @@ class ZeroingStage(Enum):
 
 zeroing_stage: ZeroingStage = ZeroingStage.CARRIAGE  # current zeroing stage, set by init_zeroing()
 zeroing_start_time: float = 0.0 # time.monotonic() of when the current zeroing stage started
-compression_start_time: float = 0.0 # time.monotonic() of when compressions started, used to compute trapezoidal waveform
-retract_target_m: float | None = None # Carriage position the current retraction ends at, set on its first tick, None while not retracting
+compression_start_time: float = 0.0 # time.monotonic() compressions started, the trapezoidal waveform is timed from it
+retract_target_m: float | None = None # carriage position the retraction ends at, None while not retracting
 
 _motor_controller: MoteusThread  # The shared moteus controller instance
 
 
 def init_motor() -> ErrorCode:
-    """Initialize moteus-x1 motor driver thread and controller settings.
-    Motor controller communication is done via CAN-FD board over USB (from raspi side)
+    """Start the moteus-x1 motor thread. Communication is over the CAN-FD adapter on USB.
 
     Returns:
         ErrorCode: Normal operation if successful, ERROR_INIT_FAILURE if failed
@@ -163,8 +158,8 @@ def get_motor_controller() -> MoteusThread:
     return _motor_controller
 
 def init_zeroing() -> ErrorCode:
-    """Perform pre-zeroing setup: start at the first stage, and clear any earlier chest contact detection (e.g. from a
-    zeroing before a kneel failure). Non-blocking.
+    """Start zeroing at its first stage and clear any earlier chest contact detection (e.g. from a zeroing before a
+    kneel failure). Non-blocking.
 
     Returns:
         ErrorCode: Normal operation
@@ -179,13 +174,12 @@ def init_zeroing() -> ErrorCode:
 def zeroing() -> ErrorCode:
     """Perform the zeroing procedure. Non-blocking, call every tick until it returns something other than
     NORMAL_OPERATION. Runs in stages, each with its own timeout:
-    1. CARRIAGE (only with STEPPER_ZEROING): hold the plunger just below the top of its ball screw travel, and lower the
-       carriage with the steppers to EXTENSION_STROKE_LIMIT_M, ZEROING_CARRIAGE_STANDOFF_M short of the hardcoded
-       zeroing distance. The carriage holds there for the rest of compressions
+    1. CARRIAGE (STEPPER_ZEROING only): hold the plunger at its descent start and lower the carriage to
+       EXTENSION_STROKE_LIMIT_M. The carriage stays there through compressions
     2. PLUNGER_READY: hold the plunger at BALL_SCREW_TOP_CLEARANCE_M below the top of travel until it's there
-    3. DESCENT: descend the plunger at constant velocity until sensing sees the motor current spike on chest contact
-       (via read_sensors), then hold it there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first
-    Sensors are read every tick in every stage, so a kneel failure or sensor failure stops zeroing in any of them.
+    3. DESCENT: descend the plunger at constant velocity until read_sensors() sees the motor current spike on chest
+       contact, then hold it there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first
+    Sensors are read every tick in every stage, so a kneel or sensor failure stops zeroing in any of them.
 
     Returns:
         ErrorCode: Normal while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (a stage timed
@@ -208,7 +202,7 @@ def zeroing() -> ErrorCode:
         _stop_zeroing_motion()
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Move the current stage along, can be done repeatedly since it is non-blocking
+    # Advance the current stage
     match zeroing_stage:
         case ZeroingStage.CARRIAGE:
             error = _zero_carriage()
@@ -220,9 +214,8 @@ def zeroing() -> ErrorCode:
         _stop_zeroing_motion()
         return error
 
-    # Read sensors to determine if chest reached. Contact is only looked for during DESCENT, see sensing.init_contact_detection()
-    # ZEROING_FINISHED exists to transmit zeroing success to state machine, just pass along results of sensor read
-    # All sensor reading logic is in sensing.py
+    # read_sensors() reports chest contact as ZEROING_FINISHED (only looked for during DESCENT, see
+    # sensing.init_contact_detection()), passed straight on to the state machine
     result: ErrorCode = sensing.read_sensors(ControlMode.ZEROING)
     if result != ErrorCode.NORMAL_OPERATION:
         # Chest found (or a sensor failure), stop either way
@@ -304,8 +297,8 @@ def _zero_carriage() -> ErrorCode:
         logging.error(f"Zeroing failed on stepper: {error}")
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Done once every step to the target has played. Checked in steps with at_target(), not by comparing get_position()
-    # to EXTENSION_STROKE_LIMIT_M: the target rounds to a whole step, so the position can read just under it
+    # Done once every step has played. Checked with at_target(), not get_position(): the target rounds to a whole step,
+    # so the position can read just under EXTENSION_STROKE_LIMIT_M
     if stepper.at_target():
         logging.info(f"Carriage lowered to {stepper.get_position():.4f} m, "
                      f"{ZEROING_CARRIAGE_STANDOFF_M} m short of the zeroing distance")
@@ -361,11 +354,11 @@ def _descend_plunger() -> ErrorCode:
 
 
 def init_compressions() -> tuple[ErrorCode, float]:
-    """Perform pre-compressions setup. Non-blocking.
+    """Restart the compression waveform from the start of a down stroke. Non-blocking.
 
     Returns:
         ErrorCode: Normal operation
-        float: The start time of the compressions
+        float: The start time of the compressions (time.monotonic())
     """
     global compression_start_time
     compression_start_time = time.monotonic()
@@ -378,7 +371,8 @@ def compressions() -> ErrorCode:
     """Perform compressions. Non-blocking.
 
     Returns:
-        ErrorCode: Normal operation while compressing, ERROR_SENSOR_FAILURE if sensor failure detected
+        ErrorCode: Normal operation while compressing, ERROR_IMU_KNEEL_FAILURE on a kneel failure, ERROR_SENSOR_FAILURE
+            on any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
     """
     global _motor_controller
 
@@ -403,8 +397,7 @@ def compressions() -> ErrorCode:
         logging.error(f"Compressions failed on stepper: {error}")
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Update compression setpoint: the extreme of the current stroke. The speed and acceleration caps set how the moteus
-    # moves there, so this only changes twice per compression
+    # Setpoint is the extreme of the current stroke, so it only changes twice per compression. The caps shape the motion
     error = _motor_controller.set_target(ControlMode.COMPRESSIONS,
                                          sensing.get_rotary_zero_position(),
                                          sensing.get_rotary_absolute_zero_position(),
@@ -419,18 +412,17 @@ def compressions() -> ErrorCode:
 
 
 def compressions_streamed_deprecated() -> ErrorCode:
-    """DEPRECATED: use compressions(). Perform compressions by streaming every position and velocity along the stroke
-    profile from the main loop, instead of sending the stroke's extreme with speed and acceleration caps. Kept for
-    profiles that capping speed and acceleration can't produce (e.g. a hold at the bottom of each stroke).
-    Follows the main loop's tick, so late ticks and lost frames show up in the motion. Non-blocking.
-    Call init_compressions() first, same as compressions().
+    """DEPRECATED: use compressions(). Streams every position and velocity along the stroke profile from the main loop
+    instead of sending the stroke's extreme with speed and acceleration caps. Kept for profiles the caps can't produce
+    (e.g. a hold at the bottom). Late ticks and lost frames show up in the motion. Non-blocking. Call
+    init_compressions() first.
 
     Returns:
-        ErrorCode: Normal operation while compressing, ERROR_SENSOR_FAILURE if sensor failure detected
+        ErrorCode: Same as compressions()
     """
     global _motor_controller
 
-    # Read sensors. Same sensor limits as compressions(), so the sensing modules don't need the deprecated mode
+    # Same sensor limits as compressions(), so sensing needs no deprecated mode
     error = sensing.read_sensors(ControlMode.COMPRESSIONS)
     if error == ErrorCode.ERROR_IMU_KNEEL_FAILURE:
         logging.error(f"Compressions failed on IMU kneel: {error}")
@@ -451,7 +443,7 @@ def compressions_streamed_deprecated() -> ErrorCode:
         logging.error(f"Compressions failed on stepper: {error}")
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Update compression setpoint: the current position along the profile, and its velocity
+    # Setpoint is the current position along the profile, and its velocity
     position_m, velocity_mps = computeCompressionSetpoint_streamed_deprecated()
     error = _motor_controller.set_target(ControlMode.COMPRESSIONS_STREAMED_DEPRECATED,
                                          sensing.get_rotary_zero_position(),
@@ -466,10 +458,11 @@ def compressions_streamed_deprecated() -> ErrorCode:
 
 
 def pause_compressions() -> ErrorCode:
-    """Pause compressions by returning to zeroed position. Non-blocking.
+    """Pause compressions by returning the plunger to the zeroed position. Non-blocking.
 
     Returns:
-        ErrorCode: Normal operation if successful, ERROR_SENSOR_FAILURE if failed
+        ErrorCode: Normal operation if successful, ERROR_IMU_KNEEL_FAILURE on a kneel failure, ERROR_SENSOR_FAILURE on
+            any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
     """
     global _motor_controller
     
@@ -494,8 +487,7 @@ def pause_compressions() -> ErrorCode:
         logging.error(f"Pause retract failed on stepper: {error}")
         return ErrorCode.ERROR_MOTOR_FAILURE
 
-    # Update motor command to pause retract
-    # This works because motor setpoints are retained between calls
+    # Retract the plunger to the zeroed position
     error = _motor_controller.set_target(ControlMode.PAUSE_RETRACT, 
                                          sensing.get_rotary_zero_position(), 
                                          sensing.get_rotary_absolute_zero_position())
@@ -506,9 +498,8 @@ def pause_compressions() -> ErrorCode:
 
 
 def reset_motor() -> ErrorCode:
-    """Put the motor back the way it is after a power cycle: target back to the startup default (hold position) and
-    the same stop sequence the moteus thread sends at startup. Non-blocking, the stop goes out on the moteus thread's
-    next cycle.
+    """Put the motor back the way it is after a power cycle: hold-position target and the startup stop sequence.
+    Non-blocking, the stop goes out on the moteus thread's next cycle.
 
     Returns:
         ErrorCode: Normal operation
@@ -520,18 +511,15 @@ def reset_motor() -> ErrorCode:
 
 
 def abort_compressions() -> ErrorCode:
-    """Return plunger to the top of its ball screw travel for compressions abort. Non-blocking.
+    """Return the plunger to the top of its ball screw travel for an abort, as fast as possible: doesn't read sensors.
+    Non-blocking, can be called every tick.
     NOTE: This does not move the carriage. Use retract_carriage() to fully retract.
 
     Returns:
-        ErrorCode: Normal operation if successful, ERROR_ZEROING_FAILURE if failed
+        ErrorCode: Normal operation if successful, ERROR_MOTOR_FAILURE if the motor command fails
     """
     global _motor_controller
-    
-    # Abort process does not call sensors, just return to absolute zero position ASAP
-    # If this happens we don't care about state, but whatever
-    
-    # Update motor command to pause retract, non-blocking so it can be called repeatedly
+
     error = _motor_controller.set_target(ControlMode.ABORT_RETRACT, 
                                          sensing.get_rotary_zero_position(), 
                                          sensing.get_rotary_absolute_zero_position())
@@ -544,13 +532,9 @@ def abort_compressions() -> ErrorCode:
     
 
 def computeCompressionSetpoint() -> float:
-    """Computes the current compression setpoint, returns position relative to zeroed position.
-
-    Same as demo/jog_compressions.py: the setpoint is the extreme of the current stroke, COMPRESSION_DEPTH_CM down for
-    the first half of each cycle, then back to the zeroed position for the second half, at COMPRESSIONS_PER_MIN.
-    The motion in between comes from the moteus capping speed at COMPRESSION_SPEED_MPS and acceleration at
-    COMPRESSION_ACCEL_MPS2 on its way to the extreme, which takes exactly STROKE_SEC, so it stops there just as the
-    setpoint flips to the other extreme.
+    """Current compression setpoint: the extreme of the current stroke, COMPRESSION_DEPTH_CM down for the first half of
+    each cycle, then the zeroed position for the second half, at COMPRESSIONS_PER_MIN. The moteus's speed and
+    acceleration caps make each stroke take exactly STROKE_SEC, so it stops at each extreme just as the setpoint flips.
 
     Returns:
         float: compression setpoint, relative to zeroed position, in meters. Down (towards the chest) is positive
@@ -562,14 +546,10 @@ def computeCompressionSetpoint() -> float:
 
 
 def computeCompressionSetpoint_streamed_deprecated() -> tuple[float, float]:
-    """DEPRECATED: used by compressions_streamed_deprecated(). Computes the current position and velocity along the
-    stroke profile, relative to zeroed position.
-
-    Same motion the speed and acceleration caps give compressions(): each cycle is a down stroke of
-    COMPRESSION_DEPTH_CM then an up stroke back to the zeroed position, with no hold at either end, at
-    COMPRESSIONS_PER_MIN. Each stroke takes STROKE_SEC, a third each: speed up at COMPRESSION_ACCEL_MPS2, cruise at
-    COMPRESSION_SPEED_MPS, slow down at COMPRESSION_ACCEL_MPS2 to a stop. Here every position and velocity along it is
-    computed in Python instead.
+    """DEPRECATED: used by compressions_streamed_deprecated(). Current position and velocity along the stroke profile,
+    relative to zeroed position. The same motion the caps give compressions(): down COMPRESSION_DEPTH_CM and back, no
+    hold at either end, each STROKE_SEC stroke a third speeding up at COMPRESSION_ACCEL_MPS2, a third cruising at
+    COMPRESSION_SPEED_MPS and a third slowing down to a stop.
 
     Returns:
         tuple[float, float]: position in meters and velocity in meters per second, relative to zeroed position.
@@ -602,7 +582,8 @@ def computeCompressionSetpoint_streamed_deprecated() -> tuple[float, float]:
 
 
 def DEPRICATED_computeCompressionSetpoint() -> float:
-    """Computes the current compression setpoint from the trapezoidal waveform, returns position relative to zeroed position
+    """DEPRECATED: compression setpoint from the old fixed 0.56 s trapezoidal waveform (hold at the top, down, hold at
+    the bottom, up), relative to zeroed position
 
     Returns:
         float: compression setpoint, relative to zeroed position, in meters
@@ -613,7 +594,7 @@ def DEPRICATED_computeCompressionSetpoint() -> float:
     outputPos_cm: float = 0.0
     
     # Piecewise trapezoidal profile (periodic)
-    # Down (towards the chest) is positive. moteus_thread.py converts this to motor rotations, including the gear train's reversal
+    # Down (towards the chest) is positive
     if cycle_time < 0.12:
         outputPos_cm = 0.0
     elif cycle_time < 0.24:
@@ -627,10 +608,9 @@ def DEPRICATED_computeCompressionSetpoint() -> float:
     return outputPos_cm / 100.0
 
 def retract_carriage() -> tuple[ErrorCode, bool]:
-    """Retract the carriage to its home (startup) position with the steppers, by retracting exactly as many steps as
-    have been commanded in the extending direction (stepper.get_extended_distance()). Non-blocking, must be called
-    every tick until the carriage is home. Like abort_compressions(), does not read sensors.
-    Once home, the extending step count is reset so the next retraction only undoes extension commanded after this one.
+    """Retract the carriage home (its startup position) by exactly the steps commanded in the extending direction
+    (stepper.get_extended_distance()), then reset that count so the next retraction only undoes later extension.
+    Non-blocking, call every tick until home. Like abort_compressions(), doesn't read sensors.
 
     Returns:
         ErrorCode: Normal operation if successful, ERROR_MOTOR_FAILURE if failed
@@ -638,13 +618,12 @@ def retract_carriage() -> tuple[ErrorCode, bool]:
     """
     global retract_target_m
 
-    # Already home with nothing extended since: report home without starting (and logging) an empty retraction, since
-    # ABORT keeps calling this every tick
+    # Already home: report it without starting (and logging) an empty retraction, since ABORT calls this every tick
     if retract_target_m is None and stepper.get_extended_distance() == 0.0 and stepper.at_target():
         return ErrorCode.NORMAL_OPERATION, True
 
-    # First tick of this retraction: stop where the already-commanded steps end, then set the target exactly the
-    # commanded extension above it. Kept fixed until home, since the extending step count doesn't change while retracting
+    # First tick: stop where the already-queued steps end, then target the commanded extension above that. Fixed until
+    # home, since retracting doesn't change the extending step count
     if retract_target_m is None:
         stepper.halt()
         retract_target_m = stepper.get_setpoint() - stepper.get_extended_distance()

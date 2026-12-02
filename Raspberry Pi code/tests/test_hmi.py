@@ -381,6 +381,21 @@ def test_both_buttons_read_failure_reports_pi_daemon_error(hardware):
     assert HMI.both_buttons_pressed() == (ErrorCode.ERROR_PI_DAEMON_FAILURE, False)
 
 
+def test_both_buttons_read_failure_during_dual_hold_is_not_a_new_press(hardware, monkeypatch):
+    """A failed read keeps the dual hold latched, so the same hold doesn't trip again once reads recover."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    fake_now = _fake_button_clock(monkeypatch, HMI)
+
+    _set_buttons(hardware, HMI, True, True)
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC
+    hardware.pi.raise_on_read = RuntimeError("daemon hiccup")
+    assert HMI.both_buttons_pressed() == (ErrorCode.ERROR_PI_DAEMON_FAILURE, False)
+    hardware.pi.raise_on_read = None
+    assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+
+
 # -------------------- laser control --------------------
 
 def test_lasers_respond_to_enable_disable(hardware):
@@ -469,6 +484,31 @@ def test_laser_pwm_failure_reports_pi_daemon_error(hardware):
     assert HMI.disable_lasers() == ErrorCode.ERROR_PI_DAEMON_FAILURE
 
 
+def test_laser_pwm_negative_status_reports_failure(hardware, monkeypatch):
+    """A negative hardware_PWM() status fails init_HMI() (ERROR_INIT_FAILURE) and disable_lasers() (daemon error)."""
+    import HMI
+    monkeypatch.setattr(hardware.pi, "hardware_PWM", lambda pin, frequency, duty_cycle: -1)
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.ERROR_INIT_FAILURE
+    assert HMI.disable_lasers() == ErrorCode.ERROR_PI_DAEMON_FAILURE
+
+
+def test_disable_lasers_drives_laser_pin_low(hardware):
+    """disable_lasers() stops the PWM, then holds the laser pin low as an output; enable_lasers() restarts PWM."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.enable_lasers()
+    hardware.pi.modes.pop(HMI.LASER_PIN)
+
+    assert HMI.disable_lasers() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pi.pwm_calls[-1] == (HMI.LASER_PIN, 0, 0)
+    assert hardware.pi.modes[HMI.LASER_PIN] == 1   # pigpio.OUTPUT
+    assert hardware.pi.writes[-1] == (HMI.LASER_PIN, 0)
+
+    assert HMI.enable_lasers() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pi.pwm_calls[-1][1] == HMI.LASER_PWM_FREQUENCY
+
+
 # -------------------- pump_events --------------------
 
 def test_pump_events_normal_and_failure(hardware):
@@ -549,6 +589,36 @@ def test_forced_video_driver_is_left_alone(hardware, monkeypatch):
     assert os.environ["SDL_VIDEODRIVER"] == "x11"
 
 
+def test_local_display_used_when_launched_without_one(hardware, monkeypatch):
+    """Launched with no display set (e.g. over SSH), pygame is pointed at the Pi's own desktop and sound server."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    for name in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "SDL_VIDEODRIVER"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert os.environ["WAYLAND_DISPLAY"] == "wayland-0"
+    assert os.environ["DISPLAY"] == ":0"
+    assert os.environ["XDG_RUNTIME_DIR"] == "/run/user/1000"
+
+
+def test_existing_display_is_left_alone(hardware, monkeypatch):
+    """A display already set (e.g. a terminal on the Pi's desktop) isn't overridden."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":1")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert os.environ["DISPLAY"] == ":1"
+    assert "WAYLAND_DISPLAY" not in os.environ
+
+
 def test_init_hmi_carries_on_when_cursor_cannot_be_hidden(hardware, caplog):
     """Hiding the cursor is cosmetic, so failing to is logged, not an init failure."""
     import HMI
@@ -610,6 +680,56 @@ def test_clear_screen_forgets_drawn_voltage(hardware):
 
     assert HMI.draw_voltage(24.1) == ErrorCode.NORMAL_OPERATION
     assert hardware.pygame.screen.fill_rects == []
+
+
+def test_set_image_forgets_drawn_voltage(hardware):
+    """A new image already covers the voltage, so draw_voltage() doesn't erase where it used to be."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+    HMI.draw_voltage(24.0)
+    HMI.set_image(HMI.Image.STARTUP)
+    hardware.pygame.screen.fill_rects.clear()
+
+    assert HMI.draw_voltage(None) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.screen.fill_rects == []
+
+
+def test_clear_screen_failure_reports_pygame_error(hardware, monkeypatch):
+    """A pygame failure while clearing the screen reports ERROR_PYGAME_FAILURE rather than raising."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+
+    def broken_fill(color, rect=None):
+        raise RuntimeError("display gone")
+    monkeypatch.setattr(hardware.pygame.screen, "fill", broken_fill)
+
+    assert HMI.clear_screen() == ErrorCode.ERROR_PYGAME_FAILURE
+
+
+def test_draw_voltage_failure_reports_pygame_error(hardware, monkeypatch):
+    """A pygame failure while drawing the voltage reports ERROR_PYGAME_FAILURE rather than raising."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+
+    def broken_update(rect):
+        raise RuntimeError("display gone")
+    monkeypatch.setattr(HMI.pygame.display, "update", broken_update)
+
+    assert HMI.draw_voltage(24.0) == ErrorCode.ERROR_PYGAME_FAILURE
+
+
+def test_stop_audio_failure_reports_pygame_error(hardware, monkeypatch):
+    """A pygame failure while stopping the prompt reports ERROR_PYGAME_FAILURE rather than raising."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+
+    def broken_stop():
+        raise RuntimeError("mixer gone")
+    monkeypatch.setattr(hardware.pygame.channel, "stop", broken_stop)
+
+    assert HMI.stop_audio() == ErrorCode.ERROR_PYGAME_FAILURE
 
 
 def test_stop_audio_stops_prompt_and_reports_finished(hardware):
@@ -856,6 +976,46 @@ def test_draw_timer_formats_elapsed_time_and_updates_only_its_area(hardware):
 
     assert hardware.pygame.rendered == ["00:00", "00:07", "12:34", "1:05:00"]
     assert hardware.pygame.display_updates == 4
+
+
+def _record_blits(monkeypatch, screen) -> list:
+    """Record (source, dest, area) for every blit onto the fake screen."""
+    blits: list = []
+    monkeypatch.setattr(screen, "blit", lambda source, dest, area=None: blits.append((source, dest, area)))
+    return blits
+
+
+def test_draw_timer_erases_previous_text_from_image(hardware, monkeypatch):
+    """A redraw erases the old timer text by restoring that patch of the current image."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.COMPRESSION)
+    blits = _record_blits(monkeypatch, hardware.pygame.screen)
+
+    HMI.draw_timer(1)
+    assert len(blits) == 1  # nothing to erase yet, just the text
+    old_rect = HMI._timer_rect
+
+    HMI.draw_timer(2)
+    assert blits[1] == (HMI._background, old_rect, old_rect)  # old patch restored from the image
+    assert len(blits) == 3
+
+
+@pytest.mark.parametrize("reset_fn_name", ["set_image", "clear_screen"])
+def test_new_image_or_clear_screen_forgets_drawn_timer(hardware, monkeypatch, reset_fn_name):
+    """A new image or black screen already covers the timer, so the next draw_timer() doesn't erase the old spot."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.COMPRESSION)
+    HMI.draw_timer(1)
+    if reset_fn_name == "set_image":
+        HMI.set_image(HMI.Image.PAUSE)
+    else:
+        HMI.clear_screen()
+    blits = _record_blits(monkeypatch, hardware.pygame.screen)
+
+    assert HMI.draw_timer(2) == ErrorCode.NORMAL_OPERATION
+    assert len(blits) == 1  # just the new text
 
 
 def test_draw_timer_failure_reports_pygame_error(hardware, monkeypatch):

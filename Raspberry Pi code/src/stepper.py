@@ -44,6 +44,7 @@ ZEROING_VELOCITY_MPS: float = 0.0135  #(starting 0.04) meters per second, carria
 RETRACT_VELOCITY_MPS: float = ZEROING_VELOCITY_MPS  # meters per second, carriage velocity when retracting to home
 STEPPER_ACCEL_MPS2: float = 0.2  # meters per second^2, ramp limit so the steppers don't stall. TODO: Tune
 STEP_PULSE_HIGH_US: int = 5  # STEP high time, most drivers need 1-2us
+DIR_SETUP_US: int = 5  # DIR settle time before a chunk's first step, most drivers need under 1us
 
 # See sensing.py for lead screw encoder tolerance constants
 
@@ -290,13 +291,16 @@ def queue_next_chunk() -> ErrorCode:
     step_period_us: int = max(2 * STEP_PULSE_HIGH_US, int(1e6 / rate))
 
     step_mask: int = 1 << STEPPER_STEP_PIN
-    pulses: list = []
+    # DIR is set by the chunk's own waveform, not written straight away: earlier chunks may still be playing, and
+    # changing DIR under them would run their remaining steps the wrong way while they're counted the right way
+    dir_mask: int = 1 << STEPPER_DIR_PIN
+    dir_level: int = STEPPER_DIR_DOWN_LEVEL if direction > 0 else 1 - STEPPER_DIR_DOWN_LEVEL
+    pulses: list = [pigpio.pulse(dir_mask, 0, DIR_SETUP_US) if dir_level else pigpio.pulse(0, dir_mask, DIR_SETUP_US)]
     for _ in range(num_steps):
         pulses.append(pigpio.pulse(step_mask, 0, STEP_PULSE_HIGH_US))
         pulses.append(pigpio.pulse(0, step_mask, step_period_us - STEP_PULSE_HIGH_US))
 
     try:
-        _pi.write(STEPPER_DIR_PIN, STEPPER_DIR_DOWN_LEVEL if direction > 0 else 1 - STEPPER_DIR_DOWN_LEVEL)
         _pi.wave_add_generic(pulses)
         wave_id: int = _pi.wave_create()
     except Exception as e:
@@ -307,8 +311,12 @@ def queue_next_chunk() -> ErrorCode:
         logging.error(f"pigpio wave_create failed: {wave_id}")
         return ErrorCode.ERROR_MOTOR_FAILURE
 
+    # SYNC links the new wave onto the tail of the last wave sent. pigpio warns that deleting that wave before
+    # syncing is unsafe: its freed memory can be reused by the new wave, which then links to itself and replays
+    # forever. With an empty queue every sent wave has been deleted and nothing is playing, so send it plainly.
+    send_mode: int = pigpio.WAVE_MODE_ONE_SHOT_SYNC if chunk_queue else pigpio.WAVE_MODE_ONE_SHOT
     try:
-        _pi.wave_send_using_mode(wave_id, pigpio.WAVE_MODE_ONE_SHOT_SYNC)
+        _pi.wave_send_using_mode(wave_id, send_mode)
     except Exception as e:
         logging.error(f"Failed to send stepper waveform {wave_id}: {e}")
         return ErrorCode.ERROR_MOTOR_FAILURE

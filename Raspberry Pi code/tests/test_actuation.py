@@ -730,7 +730,7 @@ def test_stepper_set_target_rejects_invalid_targets(hardware, caplog, position_m
     assert stepper.get_setpoint() == 0.0  # previous setpoint kept
 
 
-def test_zeroing_reports_stepper_failure_and_halts(hardware, caplog):
+def test_zeroing_reports_stepper_failure_and_halts(hardware, monkeypatch, caplog):
     """A pigpio failure while lowering the carriage is a motor failure, and the steppers stop."""
     import time
     import actuation
@@ -739,7 +739,7 @@ def test_zeroing_reports_stepper_failure_and_halts(hardware, caplog):
     actuation.init_steppers(hardware.pi)
     actuation.init_zeroing()
     time.sleep(0.05)
-    hardware.pi.raise_on_write = RuntimeError("daemon gone")
+    monkeypatch.setattr(hardware.pi, "wave_add_generic", _daemon_gone)
 
     assert actuation.zeroing() == ErrorCode.ERROR_MOTOR_FAILURE
     assert stepper.get_setpoint() == stepper.get_position()
@@ -757,10 +757,26 @@ def test_stepper_update_reports_rejected_waveform(hardware, monkeypatch, caplog)
     assert "wave_create failed" in caplog.text
 
 
+def test_stepper_only_syncs_onto_a_queued_chunk(hardware, monkeypatch):
+    """A chunk sent with nothing queued is sent plainly: the waves it would sync onto were deleted, and pigpio
+    warns syncing onto a deleted wave is unsafe. Chunks sent behind a queued chunk sync onto it."""
+    import pigpio
+    import stepper
+    stepper.init_steppers(hardware.pi)
+    assert stepper.set_target(0.5 * stepper.LEAD_SCREW_TRAVEL_M, stepper.ZEROING_VELOCITY_MPS) == ErrorCode.NORMAL_OPERATION
+
+    assert stepper.update() == ErrorCode.NORMAL_OPERATION  # empty queue: first chunk plain, second syncs onto it
+    assert hardware.pi.sent_modes == [pigpio.WAVE_MODE_ONE_SHOT, pigpio.WAVE_MODE_ONE_SHOT_SYNC]
+
+    playing_id = stepper.chunk_queue[-1][0]
+    monkeypatch.setattr(hardware.pi, "wave_tx_at", lambda: playing_id)  # last chunk still playing
+    assert stepper.update() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pi.sent_modes[2:] == [pigpio.WAVE_MODE_ONE_SHOT_SYNC]
+
+
 @pytest.mark.parametrize("pigpio_method, log_text", [
     ("wave_tx_at", "Failed to read the playing stepper waveform"),
     ("wave_delete", "Failed to delete stepper waveform"),
-    ("write", "Failed to build stepper waveform"),
     ("wave_add_generic", "Failed to build stepper waveform"),
     ("wave_create", "Failed to build stepper waveform"),
     ("wave_send_using_mode", "Failed to send stepper waveform"),
@@ -800,14 +816,14 @@ def test_compressions_and_pause_report_stepper_failure(hardware, monkeypatch, ac
     assert "Failed to read the playing stepper waveform" in caplog.text
 
 
-def test_retract_carriage_reports_pigpio_failure(hardware):
+def test_retract_carriage_reports_pigpio_failure(hardware, monkeypatch):
     """A pigpio failure while retracting surfaces as a motor failure rather than raising."""
     import actuation
     import stepper
     actuation.init_steppers(hardware.pi)
     stepper.position_steps = round(0.05 * stepper.STEPS_PER_M)  # carriage lowered, so retracting needs new steps
     stepper.extended_steps = stepper.position_steps  # as if those steps were commanded down
-    hardware.pi.raise_on_write = RuntimeError("daemon gone")
+    monkeypatch.setattr(hardware.pi, "wave_add_generic", _daemon_gone)
 
     assert actuation.retract_carriage() == (ErrorCode.ERROR_MOTOR_FAILURE, False)
 
@@ -1006,23 +1022,62 @@ def test_bldc_targets_follow_gear_ratio_sign(hardware):
                              compressionVelocityLimit=0.5, compressionAccelLimit=5.0) == ErrorCode.ERROR_MOTOR_FAILURE
 
 
+def _chunk_dir_level(hardware, stepper, wave_id: int) -> int:
+    """DIR level a queued chunk's waveform sets with its first pulse, before any step. The fake pigpio.pulse() is a
+    (gpio_on, gpio_off, delay) tuple"""
+    gpio_on, gpio_off, _delay = hardware.pi.waves[wave_id][0]
+    dir_mask: int = 1 << stepper.STEPPER_DIR_PIN
+    assert (gpio_on | gpio_off) & dir_mask, "chunk doesn't start by setting DIR"
+    assert not (gpio_on | gpio_off) & (1 << stepper.STEPPER_STEP_PIN), "DIR must settle before the first step"
+    return 1 if gpio_on & dir_mask else 0
+
+
 def test_stepper_dir_pin_follows_gear_ratio_sign(hardware):
-    """Lowering the carriage writes STEPPER_DIR_DOWN_LEVEL to the DIR pin, and raising it writes the other level."""
+    """A chunk lowering the carriage sets the DIR pin to STEPPER_DIR_DOWN_LEVEL, and one raising it sets the other
+    level, both from within the chunk's waveform."""
     import stepper
     stepper.init_steppers(hardware.pi)
 
-    def last_dir_write() -> int:
-        return [value for pin, value in hardware.pi.writes if pin == stepper.STEPPER_DIR_PIN][-1]
-
     assert stepper.set_target(0.5 * stepper.LEAD_SCREW_TRAVEL_M, stepper.ZEROING_VELOCITY_MPS) == ErrorCode.NORMAL_OPERATION
     assert stepper.update() == ErrorCode.NORMAL_OPERATION
-    assert last_dir_write() == stepper.STEPPER_DIR_DOWN_LEVEL
+    assert _chunk_dir_level(hardware, stepper, stepper.chunk_queue[-1][0]) == stepper.STEPPER_DIR_DOWN_LEVEL
 
     stepper.init_steppers(hardware.pi)
     stepper.position_steps = round(0.5 * stepper.LEAD_SCREW_TRAVEL_M * stepper.STEPS_PER_M)  # carriage lowered, so retracting moves up
     stepper.set_target(0.0, stepper.RETRACT_VELOCITY_MPS)
     assert stepper.update() == ErrorCode.NORMAL_OPERATION
-    assert last_dir_write() == 1 - stepper.STEPPER_DIR_DOWN_LEVEL
+    assert _chunk_dir_level(hardware, stepper, stepper.chunk_queue[-1][0]) == 1 - stepper.STEPPER_DIR_DOWN_LEVEL
+
+
+def test_stepper_reversal_does_not_change_dir_under_playing_chunks(hardware, monkeypatch):
+    """Reversing while down chunks are still playing (e.g. a retract starting mid-descent) must not touch the DIR pin
+    straight away: the playing chunks keep their own DIR, and only the new up chunk sets the up level when it starts.
+    Otherwise their remaining steps run up while being counted as down, and the retract overshoots home."""
+    import stepper
+    stepper.init_steppers(hardware.pi)
+
+    # Keep the first queued chunk "playing", so update() can't retire the down chunks
+    playing: dict[str, int] = {"id": -1}
+    monkeypatch.setattr(hardware.pi, "wave_tx_at", lambda: playing["id"])
+    stepper.set_target(0.5 * stepper.LEAD_SCREW_TRAVEL_M, stepper.ZEROING_VELOCITY_MPS)
+    assert stepper.update() == ErrorCode.NORMAL_OPERATION
+    down_chunks: list[tuple[int, int]] = list(stepper.chunk_queue)
+    assert all(steps > 0 for _, steps in down_chunks)
+    playing["id"] = down_chunks[0][0]
+
+    # Retract starts: stop where the queued steps end, then reverse. The playing chunk frees a queue slot for the up chunk
+    stepper.halt()
+    stepper.chunk_queue.pop()  # make room as if the second chunk had finished
+    stepper.position_steps += down_chunks[1][1]
+    writes_before: int = len(hardware.pi.writes)
+    stepper.set_target(0.0, stepper.RETRACT_VELOCITY_MPS)
+    assert stepper.update() == ErrorCode.NORMAL_OPERATION
+
+    assert [pin for pin, _ in hardware.pi.writes[writes_before:]].count(stepper.STEPPER_DIR_PIN) == 0
+    up_wave_id, up_steps = stepper.chunk_queue[-1]
+    assert up_steps < 0
+    assert _chunk_dir_level(hardware, stepper, down_chunks[0][0]) == stepper.STEPPER_DIR_DOWN_LEVEL
+    assert _chunk_dir_level(hardware, stepper, up_wave_id) == 1 - stepper.STEPPER_DIR_DOWN_LEVEL
 
 
 # -------------------- computeCompressionSetpoint (pure) --------------------

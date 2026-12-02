@@ -172,6 +172,7 @@ class FakePi:
 
     def wave_send_using_mode(self, wave_id, mode):
         self.sent_waves = getattr(self, "sent_waves", []) + [wave_id]
+        self.sent_modes = getattr(self, "sent_modes", []) + [mode]
 
     def wave_tx_at(self):
         return PI_NO_TX_WAVE
@@ -465,6 +466,7 @@ def _make_pigpio_module(harness: HardwareHarness) -> types.ModuleType:
         OUTPUT=1,
         PUD_UP=2,
         PUD_DOWN=3,
+        WAVE_MODE_ONE_SHOT=0,
         WAVE_MODE_ONE_SHOT_SYNC=2,
         pulse=lambda gpio_on, gpio_off, delay: (gpio_on, gpio_off, delay),
         pi=lambda: harness.pi,

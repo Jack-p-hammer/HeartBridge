@@ -13972,7 +13972,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(fields_autoplaced yes)
 		(uuid "3caa8bc6-4a6f-44c9-a87f-ab4bf59b500a")
 		(property "Reference" "D1"
@@ -17282,7 +17282,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(uuid "50a1c59c-5274-4d89-a8b5-16026c0e3920")
 		(property "Reference" "D2"
 			(at 29.464 25.654 90)

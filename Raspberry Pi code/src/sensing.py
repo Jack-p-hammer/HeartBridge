@@ -109,7 +109,7 @@ KNEEL_CHECK_ENABLED: bool = False
 IMU_REPORT_INTERVAL_US: int = 15_000
 
 # IMU zeroing in init_sensors(), with the device at rest: the averaged reading must be gravity, and its direction is
-# recorded as imu_zero_vector. TODO: Build the basis matrix for IMU math from it once the IMU position is settled
+# recorded as imu_zero_vector. TODO: Build the basis matrix for IMU math from it once the IMU location is settled
 GRAVITY_MPS2: float = 9.81
 IMU_ZERO_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 the at-rest magnitude may be off by
 IMU_ZERO_SAMPLES: int = 10  # reads averaged, one per IMU_REPORT_INTERVAL_US, to smooth out sensor noise

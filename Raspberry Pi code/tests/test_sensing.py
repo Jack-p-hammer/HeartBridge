@@ -16,7 +16,7 @@ import pytest
 
 from Enums.error_codes import ErrorCode
 from Enums.control_modes import ControlMode
-from conftest import init_sensing
+from conftest import LEVEL_ACCEL, init_sensing, level_baseline, tilted_accel
 
 if TYPE_CHECKING:
     # Only needed for the cast() below -- importing the real module here would
@@ -394,34 +394,37 @@ def test_read_sensors_ignores_deprecated_tof_and_force_sensors(hardware):
     assert hardware.i2c.reads == []
 
 
-def test_read_sensors_accel_within_tolerance_is_normal_operation(hardware):
-    """IMU shift detection: an orientation within the tolerance band is not a fault."""
-    hardware.imu.acceleration = (0.0, 0.0, 9.0)  # under the 9.81 compression limit
+def test_read_sensors_tilt_within_limit_is_normal_operation(hardware, monkeypatch, instant_tilt):
+    """IMU shift detection: tipping less than the limit since the baseline is not a fault."""
     import sensing
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(sensing.compression_limits.tilt_x_deg - 1.0)
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
 
 
-def test_read_sensors_detects_accel_over_limit(hardware, monkeypatch):
-    """IMU shift detection: an orientation beyond the tolerance band is a kneel
-    failure specifically, not the generic ERROR_SENSOR_FAILURE (contrast with
-    test_read_sensors_detects_imu_disconnect_mid_operation below, a non-kneel failure)."""
-    hardware.imu.acceleration = (0.0, 0.0, 20.0)  # exceeds the 9.81 compression limit
+def test_read_sensors_detects_tilt_over_limit(hardware, monkeypatch, instant_tilt):
+    """IMU shift detection: tipping past the limit since the baseline is a kneel failure specifically, not the generic
+    ERROR_SENSOR_FAILURE (contrast with test_read_sensors_detects_imu_disconnect_mid_operation below)."""
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(sensing.compression_limits.tilt_x_deg + 1.0)
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
 
-def test_read_sensors_chest_contact_outranks_kneel_failure_like_before(hardware, monkeypatch):
+def test_read_sensors_chest_contact_outranks_kneel_failure_like_before(hardware, monkeypatch, instant_tilt):
     """Same precedence the force sensor had: a zeroing read with chest contact reports ZEROING_FINISHED even
-    if the IMU is out of range. Pinned here so a change to that precedence is a deliberate one."""
-    hardware.imu.acceleration = (0.0, 0.0, 20.0)
+    if the frame has tipped too far. Pinned here so a change to that precedence is a deliberate one."""
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.ZEROING)  # level baseline
+    hardware.imu.acceleration = tilted_accel(10.0)
     monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
@@ -454,6 +457,376 @@ def test_read_sensors_detects_imu_disconnect_mid_operation(hardware):
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
 
 
+# -------------------- IMU mount calibration and tilt --------------------
+
+# The real calibration (imu_mount.json, 2026-12-03): the IMU sits about 8 degrees off, with -Y up
+_REAL_MOUNT: dict = {
+    "device_x": [-0.9899, 0.132, 0.05179],
+    "device_y": [-0.04877, 0.02599, -0.99847],
+    "device_z": [-0.13315, -0.99091, -0.01929],
+}
+
+
+def _use_mount(sensing, path, mount) -> None:
+    """Point sensing at a mount calibration file with these contents."""
+    import json
+    path.write_text(json.dumps(mount))
+    sensing.IMU_MOUNT_FILE = path
+
+
+def _in_imu_axes(mount: dict, device_reading) -> tuple:
+    """A reading given in device axes, as the IMU on this mount would read it."""
+    axes = [mount[name] for name in ("device_x", "device_y", "device_z")]
+    return tuple(sum(device_reading[k] * axes[k][i] for k in range(3)) for i in range(3))
+
+
+def test_init_sensors_fails_without_imu_mount_calibration(hardware, tmp_path, caplog):
+    import sensing
+    sensing.IMU_MOUNT_FILE = tmp_path / "missing.json"
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
+    assert "imu_mount_calibrate.py" in caplog.text
+
+
+@pytest.mark.parametrize("mount", [
+    {"device_x": [1.1, 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1]},      # not unit length
+    {"device_x": [1, 0, 0], "device_y": [1, 0, 0], "device_z": [0, 0, 1]},        # not perpendicular
+    {"device_x": [1, 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, -1]},       # left-handed
+    {"device_x": [1, 0, 0], "device_y": [0, 1, 0]},                               # an axis missing
+    {"device_x": [1, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1]},           # too few values
+    {"device_x": ["nan", 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1]},    # NaN
+    {"device_x": ["one", 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1]},    # not a number
+])
+def test_init_sensors_rejects_a_bad_imu_mount_calibration(hardware, tmp_path, caplog, mount):
+    import sensing
+    _use_mount(sensing, tmp_path / "imu_mount.json", mount)
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
+    assert "imu_mount_calibrate.py" in caplog.text
+
+
+def test_init_sensors_rejects_an_unreadable_imu_mount_file(hardware, tmp_path, caplog):
+    import sensing
+    sensing.IMU_MOUNT_FILE = tmp_path / "imu_mount.json"
+    sensing.IMU_MOUNT_FILE.write_text("not json")
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
+
+
+def test_committed_imu_mount_calibration_loads(hardware):
+    """imu_mount.json in the repo, if there is one, is a valid calibration."""
+    import sensing
+    from conftest import ROOT
+    path = ROOT / "imu_mount.json"
+    if not path.exists():
+        pytest.skip("no imu_mount.json in the repo")
+    sensing.IMU_MOUNT_FILE = path
+
+    assert sensing._load_imu_mount() == ErrorCode.NORMAL_OPERATION
+
+
+def test_real_mount_calibration_turns_readings_into_device_axes(hardware, tmp_path):
+    import sensing
+    _use_mount(sensing, tmp_path / "imu_mount.json", _REAL_MOUNT)
+    hardware.imu.acceleration = _in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL)
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert sensing._to_device_axes(_in_imu_axes(_REAL_MOUNT, (0.0, 0.0, 9.81))) == pytest.approx((0, 0, 9.81), abs=1e-3)
+    assert sensing._to_device_axes(_in_imu_axes(_REAL_MOUNT, (2.0, -1.0, 0.0))) == pytest.approx((2, -1, 0), abs=1e-3)
+
+
+def test_tilt_uses_the_mount_calibration(hardware, tmp_path, instant_tilt):
+    """With the real, 8 degree off mount, tipping the frame 10 degrees toward end A reads as 10 degrees along
+    device_x, not split across the IMU's axes."""
+    sensing = instant_tilt
+    _use_mount(sensing, tmp_path / "imu_mount.json", _REAL_MOUNT)
+    hardware.imu.acceleration = _in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL)
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    assert sensing._update_tilt(_in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL), 0.0) == pytest.approx((0, 0), abs=1e-6)
+    assert sensing._update_tilt(_in_imu_axes(_REAL_MOUNT, tilted_accel(10.0)), 0.02) == pytest.approx(
+        (10.0, 0.0), abs=0.1)
+
+
+@pytest.mark.parametrize("tilt", [(8.0, 0.0), (-8.0, 0.0), (0.0, 6.0), (0.0, -6.0), (4.0, -3.0)])
+def test_tilt_has_the_sign_of_the_lean(hardware, instant_tilt, tilt):
+    """Positive along device_x when the top leans toward end A, along device_y when it leans toward device_y."""
+    import time
+    sensing = instant_tilt
+    init_sensing(sensing, _fake_controller(), hardware)
+    level_baseline(sensing)
+
+    assert sensing._update_tilt(tilted_accel(*tilt), time.monotonic()) == pytest.approx(tilt, abs=1e-6)
+
+
+@pytest.mark.parametrize("tilt_x, tilt_y, tripped", [
+    (6.0, 0.0, True), (-6.0, 0.0, True), (0.0, 6.0, True), (0.0, -6.0, True),
+    (4.0, 0.0, False), (-4.0, 4.0, False),
+])
+def test_tilt_limits_apply_both_ways_along_both_axes(hardware, monkeypatch, instant_tilt, tilt_x, tilt_y, tripped):
+    """The frame works either way round, so each limit applies to tipping toward either end, and either side."""
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "compression_limits", sensing.SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0))
+    init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(tilt_x, tilt_y)
+
+    expected = ErrorCode.ERROR_IMU_KNEEL_FAILURE if tripped else ErrorCode.NORMAL_OPERATION
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == expected
+
+
+def test_tilt_limits_follow_the_control_mode(hardware, monkeypatch, instant_tilt):
+    """Zeroing has its own limits. Pause uses the compression limits."""
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "zeroing_limits", sensing.SensorLimits(tilt_x_deg=3.0, tilt_y_deg=3.0))
+    monkeypatch.setattr(sensing, "compression_limits", sensing.SensorLimits(tilt_x_deg=8.0, tilt_y_deg=8.0))
+    init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.ZEROING)  # level baseline
+    hardware.imu.acceleration = tilted_accel(5.0)
+
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+    assert sensing.read_sensors(ControlMode.PAUSE_RETRACT) == ErrorCode.NORMAL_OPERATION
+
+
+def test_tilt_is_measured_from_where_the_frame_was_placed(hardware, monkeypatch, instant_tilt):
+    """On a sloped chest the frame starts out tipped. That's the baseline, so only tipping further counts."""
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    hardware.imu.acceleration = tilted_accel(12.0)
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION  # the baseline
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION  # still where it was placed
+    hardware.imu.acceleration = tilted_accel(12.0 + sensing.compression_limits.tilt_x_deg + 1.0)
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+
+
+def test_tilt_baseline_averages_the_first_reads(hardware):
+    """No tilt until TILT_BASELINE_SEC of reads are in. The baseline is their average, not one noisy read."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    step_sec = sensing.TILT_BASELINE_SEC / 10
+
+    for step in range(10):  # leaning 2 degrees one way, then the other
+        assert sensing._update_tilt(tilted_accel(2.0 if step % 2 else -2.0), step * step_sec) is None
+    tilt = sensing._update_tilt(LEVEL_ACCEL, sensing.TILT_BASELINE_SEC * 1.01)
+
+    assert sensing._tilt_baseline_deg == pytest.approx((0.0, 0.0), abs=0.05)
+    assert tilt == pytest.approx((0.0, 0.0), abs=0.05)
+
+
+def test_tilt_averages_out_compression_shaking(hardware):
+    """Compressions shake the frame on every stroke. A single read can look like a 10 degree tilt, but TILT_AVERAGE_SEC
+    is a whole number of compressions, so averaged over it the shaking cancels out."""
+    import math
+    import actuation
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = 0.0
+    while t <= sensing.TILT_BASELINE_SEC:  # level baseline
+        sensing._update_tilt(LEVEL_ACCEL, t)
+        t += 0.02
+
+    compressions_per_sec = actuation.COMPRESSIONS_PER_MIN / 60.0
+    assert sensing.TILT_AVERAGE_SEC * compressions_per_sec == pytest.approx(round(sensing.TILT_AVERAGE_SEC
+                                                                                  * compressions_per_sec))
+    tilt = None
+    for _ in range(round(2 * sensing.TILT_AVERAGE_SEC / 0.02)):  # read every 20 ms, like main.py
+        phase = math.sin(2 * math.pi * compressions_per_sec * t)
+        tilt = sensing._update_tilt((3.0 * phase, 1.0 * phase, 9.81 + 6.0 * phase), t)
+        t += 0.02
+
+    assert abs(math.degrees(math.atan2(3.0, 9.81 + 6.0))) > sensing.compression_limits.tilt_x_deg  # one read alone
+    assert tilt is not None
+    assert abs(tilt[0]) < 1.0 and abs(tilt[1]) < 1.0
+
+
+def test_tilt_carries_on_across_a_wait_between_reads(hardware):
+    """After a wait with no reads (COMPRESSION_PREP, a pause), the average carries on from the last reads, so the first
+    shaken read after it doesn't look like a tilt on its own."""
+    import math
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = 0.0
+    while t <= sensing.TILT_BASELINE_SEC + sensing.TILT_AVERAGE_SEC:  # level, through the baseline and a full window
+        sensing._update_tilt(LEVEL_ACCEL, t)
+        t += 0.02
+
+    t += 2.0  # nothing read for 2 s
+    shaken = (3.0, 1.0, 9.81 + 6.0)  # one read at the peak of a stroke
+
+    assert abs(math.degrees(math.atan2(3.0, 9.81 + 6.0))) > sensing.compression_limits.tilt_x_deg  # alone, a big tilt
+    tilt = sensing._update_tilt(shaken, t)
+    assert tilt is not None
+    assert abs(tilt[0]) < 1.0 and abs(tilt[1]) < 1.0
+
+
+def test_reset_tilt_baseline_starts_over(hardware, instant_tilt):
+    """A new placement (zeroing again after a kneel failure) takes a new baseline."""
+    import time
+    sensing = instant_tilt
+    init_sensing(sensing, _fake_controller(), hardware)
+    level_baseline(sensing)
+    assert sensing._update_tilt(tilted_accel(10.0), time.monotonic()) == pytest.approx((10.0, 0.0), abs=1e-6)
+
+    sensing.reset_tilt_baseline()
+
+    assert sensing._update_tilt(tilted_accel(10.0), time.monotonic()) == pytest.approx((0.0, 0.0), abs=1e-6)
+
+
+# -------------------- Shove check --------------------
+READ_SEC = 0.02  # main.py's tick
+
+
+def _pushed(push_x: float = 0.0, push_y: float = 0.0) -> tuple[float, float, float]:
+    """A level read while the frame accelerates along the floor (the test mount's device axes are the IMU axes)."""
+    return (LEVEL_ACCEL[0] + push_x, LEVEL_ACCEL[1] + push_y, LEVEL_ACCEL[2])
+
+
+def _feed(sensing, reading, t: float, seconds: float) -> tuple[float, list]:
+    """Reads of reading every READ_SEC for seconds from t, through _update_tilt() then _shove_mps2(), like
+    read_sensors(). Returns the time after the last read and each read's shove."""
+    shoves = []
+    for _ in range(round(seconds / READ_SEC)):
+        sensing._update_tilt(reading, t)
+        shoves.append(sensing._shove_mps2())
+        t += READ_SEC
+    return t, shoves
+
+
+def _settled(sensing) -> float:
+    """Level through the tilt baseline and a full tilt window. Returns the time after the last read."""
+    t, _ = _feed(sensing, LEVEL_ACCEL, 0.0, sensing.TILT_BASELINE_SEC + sensing.TILT_AVERAGE_SEC + 0.1)
+    return t
+
+
+def test_no_shove_while_the_tilt_baseline_is_taken(hardware):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+
+    _t, shoves = _feed(sensing, LEVEL_ACCEL, 0.0, sensing.TILT_BASELINE_SEC / 2)
+
+    assert shoves and all(shove is None for shove in shoves)
+    assert not sensing.shove_detected(sensing.compression_limits, None)
+
+
+def test_a_still_frame_has_no_shove(hardware):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = _settled(sensing)
+
+    _t, shoves = _feed(sensing, LEVEL_ACCEL, t, 0.2)
+
+    assert all(shove == pytest.approx((0.0, 0.0), abs=1e-9) for shove in shoves)
+
+
+def test_a_shove_reads_the_push_then_the_stop(hardware):
+    """Pushed toward end A, the frame speeds up (+) and then stops (-). Once it's still again, there's no shove."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = _settled(sensing)
+
+    t, push = _feed(sensing, _pushed(push_x=3.0), t, 0.16)
+    t, stop = _feed(sensing, _pushed(push_x=-3.0), t, 0.16)
+    _t, after = _feed(sensing, LEVEL_ACCEL, t, sensing.TILT_AVERAGE_SEC + 0.1)
+
+    limit = sensing.compression_limits.shove_x_mps2
+    assert max(shove[0] for shove in push) > limit
+    assert min(shove[0] for shove in stop) < -limit
+    assert all(abs(shove[1]) < 1e-9 for shove in push + stop)
+    assert after[-1] == pytest.approx((0.0, 0.0), abs=1e-9)
+
+
+def test_a_slow_lean_is_not_a_shove(hardware):
+    """Leaning 8 degrees over a second (a knee coming up slowly) is the kneel check's job, not a shove."""
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = _settled(sensing)
+
+    shoves = []
+    for step in range(50):
+        sensing._update_tilt(tilted_accel(8.0 * (step + 1) / 50), t)
+        shoves.append(sensing._shove_mps2())
+        t += READ_SEC
+    _t, held = _feed(sensing, tilted_accel(8.0), t, sensing.TILT_AVERAGE_SEC)
+
+    assert max(abs(shove[0]) for shove in shoves + held) < 0.8
+    assert not any(sensing.shove_detected(sensing.compression_limits, shove) for shove in shoves + held)
+
+
+@pytest.mark.parametrize("shove, detected", [
+    ((1.4, -1.4), False),
+    ((1.6, 0.0), True),   # toward end A
+    ((-1.6, 0.0), True),  # toward the other end, the same once the frame is turned round
+    ((0.0, 1.6), True),
+    ((0.0, -1.6), True),
+    ((float("nan"), 0.0), True),
+])
+def test_shove_limits_apply_both_ways_along_both_axes(hardware, shove, detected):
+    import sensing
+    limits = sensing.SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0, shove_x_mps2=1.5, shove_y_mps2=1.5)
+    assert sensing.shove_detected(limits, shove) is detected
+
+
+def test_no_shove_limits_turns_the_shove_check_off(hardware):
+    import sensing
+    assert not sensing.shove_detected(sensing.SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0), (50.0, -50.0))
+
+
+def test_reset_tilt_baseline_waits_again_for_the_shove(hardware):
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware)
+    t = _settled(sensing)
+    assert sensing._shove_mps2() is not None
+
+    sensing.reset_tilt_baseline()
+
+    _t, shoves = _feed(sensing, LEVEL_ACCEL, t, READ_SEC)
+    assert shoves == [None]
+
+
+def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, monkeypatch, caplog):
+    """A push and its stop are one shove in the log (see SHOVE_MERGE_SEC), and the shove check is log only."""
+    import logging
+    import time
+    import types
+    import sensing
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    now = [0.0]
+    monkeypatch.setattr(sensing, "time", types.SimpleNamespace(monotonic=lambda: now[0], time=time.time,
+                                                               sleep=time.sleep))
+    caplog.set_level(logging.INFO)
+
+    def reads(reading, seconds):
+        hardware.imu.acceleration = reading
+        for _ in range(round(seconds / READ_SEC)):
+            assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
+            now[0] += READ_SEC
+
+    reads(LEVEL_ACCEL, sensing.TILT_BASELINE_SEC + sensing.TILT_AVERAGE_SEC + 0.1)
+    reads(_pushed(push_x=3.0), 0.16)
+    reads(_pushed(push_x=-3.0), 0.16)
+    reads(LEVEL_ACCEL, sensing.SHOVE_MERGE_SEC + 0.1)
+    sensing.close_imu_log()
+
+    messages = [record.getMessage() for record in caplog.records if "IMU shove" in record.getMessage()]
+    assert len(messages) == 2
+    assert messages[0].startswith("IMU shove detected (log only")
+    assert messages[1].startswith("IMU shove over")
+    assert "peak -" in messages[1] or "peak +" in messages[1]
+
+    header, *rows = _read_imu_log(tmp_path / "imu.csv")
+    values = [dict(zip(header, row)) for row in rows]
+    assert values[0]["shove_check"] == "wait" and values[0]["shove_x_mps2"] == ""
+    assert all((row["shove_check"] == "wait") == (row["shove_x_mps2"] == "") for row in values)
+    failing = [row for row in values if row["shove_check"] == "fail"]
+    assert failing and all(abs(float(row["shove_x_mps2"])) > sensing.compression_limits.shove_x_mps2
+                           for row in failing)
+
+
 # -------------------- IMU log and the log-only kneel check --------------------
 
 def _read_imu_log(path) -> list[list[str]]:
@@ -464,7 +837,8 @@ def _read_imu_log(path) -> list[list[str]]:
 
 
 def test_imu_log_writes_header_then_one_row_per_read(hardware, tmp_path):
-    hardware.imu.acceleration = (0.0, 0.0, 9.5)  # within the placeholder limits
+    """Reads right after init are inside the TILT_BASELINE_SEC baseline, so they have no tilt yet ("wait")."""
+    hardware.imu.acceleration = (0.0, 0.0, 9.5)
     import sensing
     log_path = tmp_path / "imu.csv"
     init_sensing(sensing, _fake_controller(), hardware, log_path)
@@ -478,8 +852,13 @@ def test_imu_log_writes_header_then_one_row_per_read(hardware, tmp_path):
     assert all(len(row) == len(header) for row in rows)
     values = [dict(zip(header, row)) for row in rows]
     assert [row["mode"] for row in values] == ["ZEROING", "COMPRESSIONS", "PAUSE_RETRACT"]
-    assert all(row["kneel_check"] == "pass" for row in values)
+    assert all(row["kneel_check"] == "wait" and row["shove_check"] == "wait" for row in values)
+    assert all(row["tilt_x_deg"] == "" and row["tilt_y_deg"] == "" for row in values)
+    assert all(row["shove_x_mps2"] == "" and row["shove_y_mps2"] == "" for row in values)
     assert (float(values[0]["ax"]), float(values[0]["ay"]), float(values[0]["az"])) == pytest.approx((0.0, 0.0, 9.5))
+    # The test mount's device axes are the IMU axes
+    assert (float(values[0]["dev_x"]), float(values[0]["dev_y"]), float(values[0]["dev_z"])) == pytest.approx(
+        (0.0, 0.0, 9.5))
     t_mono = [float(row["t_mono"]) for row in values]
     assert t_mono == sorted(t_mono)
     float(values[0]["t_unix"])  # parses
@@ -515,62 +894,69 @@ def test_imu_log_has_motor_current_from_a_real_motor_controller(hardware, tmp_pa
     float(dict(zip(header, row))["motor_iq_a"])  # a number, not blank
 
 
-def test_log_only_kneel_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch):
-    hardware.imu.acceleration = (0.5, 0.0, 9.5)  # x over its 0.0 limit
+def test_log_only_kneel_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch,
+                                                                           instant_tilt):
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(10.0, -3.0)
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
     sensing.close_imu_log()
 
-    header, row = _read_imu_log(tmp_path / "imu.csv")
+    header, baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
+    assert dict(zip(header, baseline_row))["kneel_check"] == "pass"
     values = dict(zip(header, row))
     assert values["kneel_check"] == "fail"
     assert values["kneel_enforced"] == "0"
-    assert float(values["ax"]) == pytest.approx(0.5)
+    assert (float(values["tilt_x_deg"]), float(values["tilt_y_deg"])) == pytest.approx((10.0, -3.0), abs=1e-3)
 
 
-def test_enforced_kneel_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch):
-    hardware.imu.acceleration = (0.5, 0.0, 9.5)
+def test_enforced_kneel_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch,
+                                                                         instant_tilt):
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(10.0)
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
     sensing.close_imu_log()
 
-    header, row = _read_imu_log(tmp_path / "imu.csv")
+    header, _baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
     values = dict(zip(header, row))
     assert values["kneel_check"] == "fail"
     assert values["kneel_enforced"] == "1"
 
 
-def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path, monkeypatch):
+def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path, monkeypatch, instant_tilt):
     """A zeroing read with chest contact returns ZEROING_FINISHED, but the log still has the kneel check failing."""
-    hardware.imu.acceleration = (0.5, 0.0, 9.5)
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    sensing.read_sensors(ControlMode.ZEROING)  # level baseline
+    hardware.imu.acceleration = tilted_accel(10.0)
     monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
     sensing.close_imu_log()
 
-    header, row = _read_imu_log(tmp_path / "imu.csv")
+    header, _baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
     assert dict(zip(header, row))["kneel_check"] == "fail"
 
 
-def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplog):
+def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplog, instant_tilt):
     """While only logging, a stretch of failing reads is one log line, not one per read."""
     import logging
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
     init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     caplog.clear()
     caplog.set_level(logging.INFO)
 
-    for acceleration, reads in (((0.5, 0.0, 9.5), 3), ((0.0, 0.0, 9.5), 3), ((0.5, 0.0, 9.5), 2)):
+    for acceleration, reads in ((tilted_accel(10.0), 3), (LEVEL_ACCEL, 3), (tilted_accel(-10.0), 2)):
         hardware.imu.acceleration = acceleration
         for _ in range(reads):
             sensing.read_sensors(ControlMode.COMPRESSIONS)
@@ -582,12 +968,13 @@ def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplo
     assert messages[2].startswith("IMU kneel check failing (log only")
 
 
-def test_enforced_kneel_check_logs_every_failure(hardware, monkeypatch, caplog):
+def test_enforced_kneel_check_logs_every_failure(hardware, monkeypatch, caplog, instant_tilt):
     """With the check on, each failure stops compressions, so each one is logged."""
-    hardware.imu.acceleration = (0.5, 0.0, 9.5)
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    hardware.imu.acceleration = tilted_accel(10.0)
 
     for _ in range(3):
         sensing.read_sensors(ControlMode.COMPRESSIONS)
@@ -595,7 +982,7 @@ def test_enforced_kneel_check_logs_every_failure(hardware, monkeypatch, caplog):
     assert sum("IMU kneel check failed" in record.getMessage() for record in caplog.records) == 3
 
 
-def test_imu_log_saved_to_disk_on_mode_change_and_new_kneel_failure(hardware, tmp_path, monkeypatch):
+def test_imu_log_saved_to_disk_on_mode_change_and_new_kneel_failure(hardware, tmp_path, monkeypatch, instant_tilt):
     import sensing
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     monkeypatch.setattr(sensing, "IMU_LOG_FSYNC_SEC", 1e9)  # only the event-driven saves
@@ -603,11 +990,11 @@ def test_imu_log_saved_to_disk_on_mode_change_and_new_kneel_failure(hardware, tm
     monkeypatch.setattr(sensing, "_request_imu_log_fsync", lambda: saves.append(True))
 
     reads = [
-        ((0.0, 0.0, 9.5), ControlMode.ZEROING),       # first row: save
-        ((0.0, 0.0, 9.5), ControlMode.ZEROING),
-        ((0.0, 0.0, 9.5), ControlMode.COMPRESSIONS),  # mode change: save
-        ((0.5, 0.0, 9.5), ControlMode.COMPRESSIONS),  # kneel check starts failing: save
-        ((0.5, 0.0, 9.5), ControlMode.COMPRESSIONS),
+        (LEVEL_ACCEL, ControlMode.ZEROING),             # first row, the baseline: save
+        (LEVEL_ACCEL, ControlMode.ZEROING),
+        (LEVEL_ACCEL, ControlMode.COMPRESSIONS),        # mode change: save
+        (tilted_accel(10.0), ControlMode.COMPRESSIONS),  # kneel check starts failing: save
+        (tilted_accel(10.0), ControlMode.COMPRESSIONS),
     ]
     for acceleration, control_mode in reads:
         hardware.imu.acceleration = acceleration

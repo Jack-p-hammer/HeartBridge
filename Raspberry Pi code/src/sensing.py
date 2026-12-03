@@ -9,12 +9,22 @@ try/except.
 
 Every IMU read in read_sensors() is written to a CSV (Logs/imu_<timestamp>.csv) for review, see scripts/plot_imu_log.py.
 
+The kneel check is a tilt check. Readings are turned into the frame's own axes with the IMU mount calibration
+(imu_mount.json), and the frame's tilt since it was placed on the patient is compared with limits per control mode, see
+_update_tilt() and check_sensor_error().
+
+The shove check looks for the frame being pushed along the floor: a quick acceleration along device_x or device_y, with
+gravity and any slow lean taken out, compared with limits per control mode. Log only for now, see _shove_mps2() and
+shove_detected().
+
 BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_zero_position VARIABLES
 """
 # External imports
 import atexit
+import collections
 import csv
 import dataclasses
+import json
 import math
 import os
 import threading
@@ -85,22 +95,23 @@ _baseline_sum_a: float = 0.0
 _baseline_count: int = 0
 _spike_count: int = 0  # consecutive samples above the threshold
 
-# IMU limits, per control mode
+# IMU check limits, per control mode. Both directions alike, since the frame works either way round
+# Kneel check: how far the frame may tip since the tilt baseline (taken once it's placed on the patient, see
+# reset_tilt_baseline()), in degrees. Shove check: how hard the frame may be pushed along the floor, in m/s^2
 @dataclasses.dataclass()
 class SensorLimits:
-    accel: tuple[float, float, float]  # IMU accelerometer readings in m/s^2 (x, y, z)
+    tilt_x_deg: float  # most |tilt| along device_x, toward either end of the frame
+    tilt_y_deg: float  # most |tilt| along device_y, toward either side
+    shove_x_mps2: float = math.inf  # most |shove| along device_x (along the body). inf turns the shove check off
+    shove_y_mps2: float = math.inf  # most |shove| along device_y (across the body)
 
-# TODO: Placeholders that assume gravity along z. Set them relative to imu_zero_vector
-zeroing_limits = SensorLimits(
-    accel = (0.0, 0.0, 9.81)
-)
-
-compression_limits = SensorLimits(
-    accel = (0.0, 0.0, 9.81)
-)
+# TODO: Placeholders. Set them from manikin data, the tilt_x_deg/tilt_y_deg and shove_x_mps2/shove_y_mps2 columns of
+# the IMU log (scripts/plot_imu_log.py summarizes them per mode, and scripts/movement_check.py shows them live)
+zeroing_limits = SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0, shove_x_mps2=1.5, shove_y_mps2=1.5)
+compression_limits = SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0, shove_x_mps2=1.5, shove_y_mps2=1.5)
 
 # While False, the kneel check still runs and goes to the IMU log, but a failure doesn't stop compressions. Off while
-# collecting data to set real limits (the placeholders trip on any real reading), so only run on the bench or a manikin
+# collecting data to set real limits (the current ones are placeholders), so only run on the bench or a manikin
 # with someone on the Pause button. TODO: Turn on once the limits are set
 KNEEL_CHECK_ENABLED: bool = False
 
@@ -109,10 +120,35 @@ KNEEL_CHECK_ENABLED: bool = False
 IMU_REPORT_INTERVAL_US: int = 15_000
 
 # IMU zeroing in init_sensors(), with the device at rest: the averaged reading must be gravity, and its direction is
-# recorded as imu_zero_vector. TODO: Build the basis matrix for IMU math from it once the IMU location is settled
+# recorded as imu_zero_vector. The device axes for IMU math come from the mount calibration instead, see IMU_MOUNT_FILE
 GRAVITY_MPS2: float = 9.81
 IMU_ZERO_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 the at-rest magnitude may be off by
 IMU_ZERO_SAMPLES: int = 10  # reads averaged, one per IMU_REPORT_INTERVAL_US, to smooth out sensor noise
+
+# Device axes from the IMU mount calibration (scripts/imu_mount_calibrate.py), unit vectors in IMU axes: device_x toward
+# end A of the frame, device_y left when facing end A, device_z up. Readings are turned into device axes with them
+IMU_MOUNT_FILE: Path = Path(__file__).resolve().parent.parent / "imu_mount.json"
+IMU_MOUNT_TOLERANCE: float = 0.02  # most the axes may be off unit length, or off perpendicular (as a dot product)
+
+# Tilt: the gravity direction averaged over the last TILT_AVERAGE_SEC of reads, compared with the baseline averaged over
+# the first TILT_BASELINE_SEC of reads after reset_tilt_baseline()
+TILT_BASELINE_SEC: float = 1.0
+# Two compressions at actuation.COMPRESSIONS_PER_MIN (110 a minute). A whole number of compressions, so their shaking
+# cancels out of the average. Keep it in step if the rate changes (sensing can't import actuation, which imports it)
+TILT_AVERAGE_SEC: float = 2 * 60.0 / 110.0
+# The averages run on their own clock, where a wait between reads (COMPRESSION_PREP, a pause) counts as at most this
+# long. So they carry on from the last reads, instead of starting over from the first few shaken ones
+TILT_MAX_STEP_SEC: float = 0.25
+
+# Shove: the reading averaged over the last SHOVE_AVERAGE_SEC, minus the tilt average over TILT_AVERAGE_SEC (gravity plus
+# any slow lean), along device_x and device_y. What's left is how hard the frame is accelerating along the floor. A shove
+# reads one sign while the frame speeds up and the other as it stops. A slow slide barely accelerates, so this misses
+# it; and a quick change of lean looks like a shove for a moment, since an accelerometer can't tell the two apart.
+# Log only for now: nothing stops compressions on a shove, there's no error code or state for one yet
+SHOVE_AVERAGE_SEC: float = 0.1  # about 5 reads, smooths out single-read noise but keeps a push of 0.1-0.3 s
+# A shove is only over once the check has passed for this long, so a push and the stop after it (the other sign, with a
+# pass or two between as it crosses zero) are logged as one shove
+SHOVE_MERGE_SEC: float = 0.3
 
 # IMU log: one CSV row per IMU read in read_sensors(), see _log_imu_row()
 IMU_LOG_FSYNC_SEC: float = 5.0  # seconds between saves to the SD card, bounds what a power cut can lose
@@ -120,9 +156,15 @@ IMU_LOG_COLUMNS: list[str] = [
     "t_mono",          # time.monotonic() of the read, same clock as MotorState.timestamp
     "t_unix",          # time.time() of the read, same clock as the moteus_raw_*.log stamps
     "mode",            # ControlMode read_sensors() was called with
-    "kneel_check",     # "pass" or "fail", the kneel check's own verdict
+    "kneel_check",     # "pass" or "fail", the kneel check's own verdict, or "wait" while the tilt baseline is taken
     "kneel_enforced",  # 1 if a failure stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
-    "ax", "ay", "az",  # accelerometer, m/s^2
+    "shove_check",     # "pass" or "fail" (a shove past the mode's limit), or "wait" while the tilt baseline is taken
+    "ax", "ay", "az",  # accelerometer, m/s^2, in IMU axes
+    "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_MOUNT_FILE), m/s^2
+    "tilt_x_deg",      # tilt since the baseline along device_x, positive toward end A. Blank while the baseline is taken
+    "tilt_y_deg",      # tilt since the baseline along device_y, positive toward device_y. Blank while the baseline is taken
+    "shove_x_mps2",    # shove along device_x, m/s^2, positive while accelerating toward end A. Blank like tilt_x_deg
+    "shove_y_mps2",    # shove along device_y, m/s^2, positive while accelerating toward device_y. Blank like tilt_y_deg
     "motor_pos_m",     # plunger travel down from the startup position (rotary absolute zero), meters
     "motor_iq_a",      # motor q-axis current, amps. Blank if the motor controller can't give one
 ]
@@ -135,6 +177,23 @@ _imu_log_last_fsync: float = 0.0  # time.monotonic() of the last save to the SD 
 _imu_log_fsync_thread: threading.Thread | None = None  # see _request_imu_log_fsync()
 _imu_log_atexit_registered: bool = False
 _kneel_check_failing: bool = False  # verdict of the last kneel check, so log-only mode logs only the changes
+
+# Tilt state, see _update_tilt()
+_device_axes: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] = (
+    (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))  # device_x, device_y, device_z, set by _load_imu_mount()
+_tilt_window: collections.deque[tuple[float, tuple[float, float, float]]] = collections.deque()  # (time, reading)
+_tilt_baseline_start: float | None = None  # tilt clock time of the first baseline read, None before one
+_tilt_baseline_sum: list[float] = [0.0, 0.0, 0.0]
+_tilt_baseline_count: int = 0
+_tilt_baseline_deg: tuple[float, float] | None = None  # baseline angles (x, y), None while the baseline is taken
+_tilt_clock: float = 0.0  # seconds, the clock the tilt averages run on, see TILT_MAX_STEP_SEC
+_tilt_last_read: float | None = None  # time.monotonic() of the last read added
+
+# Shove check state, see _report_shove_check()
+_shove_active: bool = False  # a shove is under way: it passed the limits less than SHOVE_MERGE_SEC ago
+_shove_start: float = 0.0  # time.monotonic() of the current shove's first read past the limits
+_shove_last_seen: float = 0.0  # time.monotonic() of its latest read past the limits
+_shove_peak: list[float] = [0.0, 0.0]  # the current shove's largest reading along (device_x, device_y), signed
 
 
 def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Path | None = None) -> ErrorCode:
@@ -184,6 +243,11 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     except Exception as e:
         logging.error(f"BNO085 initialization failed: {e}")
         return ErrorCode.ERROR_INIT_FAILURE
+
+    # Device axes, without which there's no tilt and so no kneel check
+    error: ErrorCode = _load_imu_mount()
+    if error != ErrorCode.NORMAL_OPERATION:
+        return error
     
     # Zero the position sensors
     try:
@@ -235,6 +299,7 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
                  f"({imu_zero_vector[0]:.3f}, {imu_zero_vector[1]:.3f}, {imu_zero_vector[2]:.3f})")
 
     _kneel_check_failing = False
+    reset_tilt_baseline()
     if not KNEEL_CHECK_ENABLED:
         logging.warning("IMU kneel check is OFF (log only): a kneel failure won't stop compressions. "
                         "Set KNEEL_CHECK_ENABLED in sensing.py to turn it on")
@@ -286,13 +351,19 @@ def read_sensors(control_mode: ControlMode) -> ErrorCode:
     # Default to error, only cleared by valid readings
     validation_error: ErrorCode = ErrorCode.ERROR_SENSOR_FAILURE
 
-    # Check readings against limits for the current control mode
-    check_result: ErrorCode = check_sensor_error(sensor_limits, current_accel)
+    # Check the tilt against the limits for the current control mode
+    tilt: tuple[float, float] | None = _update_tilt(current_accel, time.monotonic())
+    check_result: ErrorCode = check_sensor_error(sensor_limits, tilt)
     kneel_check_failed: bool = check_result == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
-    # Log the read with the kneel check's own verdict, before chest contact below can change what's returned
-    _log_imu_row(control_mode, current_accel, kneel_check_failed, rotary_position)
-    _report_kneel_check(kneel_check_failed, current_accel, sensor_limits)
+    # Check for a shove. Log only: it doesn't change what's returned (see SHOVE_AVERAGE_SEC)
+    shove: tuple[float, float] | None = _shove_mps2()
+    shove_found: bool = shove_detected(sensor_limits, shove)
+
+    # Log the read with the checks' own verdicts, before chest contact below can change what's returned
+    _log_imu_row(control_mode, current_accel, tilt, kneel_check_failed, rotary_position, shove, shove_found)
+    _report_kneel_check(kneel_check_failed, tilt, sensor_limits)
+    _report_shove_check(shove_found, shove, sensor_limits)
 
     if(check_result == ErrorCode.NORMAL_OPERATION):
         validation_error = ErrorCode.NORMAL_OPERATION
@@ -407,24 +478,40 @@ def check_lead_screw_position(position_m: float, setpoint_m: float, encoder_posi
     
 # -------- PRIVATE FUNCTIONS --------
 
-def check_sensor_error(sensor_limits: SensorLimits, accel: tuple[float, float, float]) -> ErrorCode:
-    """Determines if any sensor readings are out of intended range.
+def check_sensor_error(sensor_limits: SensorLimits, tilt: tuple[float, float] | None) -> ErrorCode:
+    """Determines if the frame has tipped too far since the tilt baseline, in either direction along either axis.
 
     Args:
-        sensor_limits (SensorLimits): Sensor limits struct for the current operation
-        accel (tuple[float, float, float]): Current IMU accelerometer reading in m/s^2 (x, y, z)
+        sensor_limits (SensorLimits): Tilt limits for the current operation
+        tilt (tuple[float, float] | None): Tilt since the baseline in degrees (along device_x, along device_y), from
+            _update_tilt(). None while the baseline is taken, which passes
 
     Returns:
-        ErrorCode: Normal if readings are valid, ERROR_IMU_KNEEL_FAILURE if IMU error
+        ErrorCode: ERROR_IMU_KNEEL_FAILURE if either tilt is past its limit, otherwise NORMAL_OPERATION
     """
-    # Any IMU axis over its limit is a kneel failure
-    for accel_tuple_index in range(3):
-        # TODO: Check is abs is correct for all 3 cases
-        if abs(accel[accel_tuple_index]) > abs(sensor_limits.accel[accel_tuple_index]):
-            # Logged by _report_kneel_check(), which knows whether the check is only logging
-            return ErrorCode.ERROR_IMU_KNEEL_FAILURE
-
+    if tilt is None:
+        return ErrorCode.NORMAL_OPERATION
+    # Written so NaN fails too. Logged by _report_kneel_check(), which knows whether the check is only logging
+    if not (abs(tilt[0]) <= sensor_limits.tilt_x_deg and abs(tilt[1]) <= sensor_limits.tilt_y_deg):
+        return ErrorCode.ERROR_IMU_KNEEL_FAILURE
     return ErrorCode.NORMAL_OPERATION
+
+
+def shove_detected(sensor_limits: SensorLimits, shove: tuple[float, float] | None) -> bool:
+    """Determines if the frame is being pushed along the floor harder than the limits, either way along either axis.
+
+    Args:
+        sensor_limits (SensorLimits): Shove limits for the current operation
+        shove (tuple[float, float] | None): Shove in m/s^2 (along device_x, along device_y), from _shove_mps2(). None
+            while the tilt baseline is taken, which passes
+
+    Returns:
+        bool: True if either shove is past its limit
+    """
+    if shove is None:
+        return False
+    # Written so NaN counts as a shove too
+    return not (abs(shove[0]) <= sensor_limits.shove_x_mps2 and abs(shove[1]) <= sensor_limits.shove_y_mps2)
 
 
 def init_contact_detection() -> None:
@@ -451,6 +538,19 @@ def reset_contact_detection() -> None:
     global _contact_detection_active, _contact_detected
     _contact_detection_active = False
     _contact_detected = False
+
+
+def reset_tilt_baseline() -> None:
+    """Take a new tilt baseline from the next TILT_BASELINE_SEC of reads, once the frame is placed on the patient
+    (actuation.init_zeroing()). Until then there's no tilt or shove, and both checks pass. Non-blocking.
+    """
+    global _tilt_baseline_start, _tilt_baseline_sum, _tilt_baseline_count, _tilt_baseline_deg, _shove_active
+    _tilt_window.clear()
+    _tilt_baseline_start = None
+    _tilt_baseline_sum = [0.0, 0.0, 0.0]
+    _tilt_baseline_count = 0
+    _tilt_baseline_deg = None
+    _shove_active = False
 
 
 def _chest_contact_detected() -> bool:
@@ -580,12 +680,14 @@ def _enable_imu_accelerometer() -> None:
         _bno.enable_feature(adafruit_bno08x.BNO_REPORT_ACCELEROMETER)
 
 
-def _report_kneel_check(failed: bool, accel: tuple[float, float, float], sensor_limits: SensorLimits) -> None:
+def _report_kneel_check(failed: bool, tilt: tuple[float, float] | None, sensor_limits: SensorLimits) -> None:
     """Log the kneel check's verdict: every failure when KNEEL_CHECK_ENABLED, otherwise only changes, so failing reads
     don't flood the log (the IMU log has every read). A new failure also saves the IMU log to the SD card.
     """
     global _kneel_check_failing
-    reading: str = f"accel ({accel[0]:.3f}, {accel[1]:.3f}, {accel[2]:.3f}) m/s^2, limits {sensor_limits.accel}"
+    reading: str = ("no tilt yet, the baseline is being taken" if tilt is None else
+                    f"tilt {tilt[0]:+.1f} deg along device_x (limit {sensor_limits.tilt_x_deg:g}), "
+                    f"{tilt[1]:+.1f} deg along device_y (limit {sensor_limits.tilt_y_deg:g})")
     if failed and KNEEL_CHECK_ENABLED:
         logging.error(f"IMU kneel check failed: {reading}")
     elif failed and not _kneel_check_failing:
@@ -596,6 +698,161 @@ def _report_kneel_check(failed: bool, accel: tuple[float, float, float], sensor_
     if failed and not _kneel_check_failing:
         _request_imu_log_fsync()
     _kneel_check_failing = failed
+
+
+def _report_shove_check(detected: bool, shove: tuple[float, float] | None, sensor_limits: SensorLimits) -> None:
+    """Log each shove: once when it starts, and once it's over (SHOVE_MERGE_SEC of passing reads) with how long it was
+    past the limits and its peak, for setting the limits. A new shove also saves the IMU log to the SD card.
+    """
+    global _shove_active, _shove_start, _shove_last_seen
+    now: float = time.monotonic()
+    if detected and shove is not None:
+        if not _shove_active:
+            _shove_active = True
+            _shove_start = now
+            _shove_peak[:] = [0.0, 0.0]
+            logging.warning(f"IMU shove detected (log only, compressions continue): {shove[0]:+.2f} m/s^2 along device_x "
+                            f"(limit {sensor_limits.shove_x_mps2:g}), {shove[1]:+.2f} along device_y "
+                            f"(limit {sensor_limits.shove_y_mps2:g})")
+            _request_imu_log_fsync()
+        _shove_last_seen = now
+        for axis in range(2):
+            if not abs(shove[axis]) <= abs(_shove_peak[axis]):  # written so NaN is kept as the peak
+                _shove_peak[axis] = shove[axis]
+    elif _shove_active and now - _shove_last_seen >= SHOVE_MERGE_SEC:
+        _shove_active = False
+        logging.info(f"IMU shove over: past the limits for {_shove_last_seen - _shove_start:.2f} s, peak "
+                     f"{_shove_peak[0]:+.2f} m/s^2 along device_x, {_shove_peak[1]:+.2f} along device_y")
+
+
+# --- Tilt ------------------------------------------------------------------------------------------------------------
+
+def _dot(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float]:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _load_imu_mount() -> ErrorCode:
+    """Load the device axes from IMU_MOUNT_FILE, written by scripts/imu_mount_calibrate.py.
+
+    Returns:
+        ErrorCode: NORMAL_OPERATION if loaded, ERROR_INIT_FAILURE if the file is missing or unreadable, or its axes
+        aren't unit length, perpendicular and right-handed (to within IMU_MOUNT_TOLERANCE)
+    """
+    global _device_axes
+    try:
+        data: dict = json.loads(IMU_MOUNT_FILE.read_text())
+        axes = tuple(tuple(float(value) for value in data[name]) for name in ("device_x", "device_y", "device_z"))
+        if any(len(axis) != 3 for axis in axes):
+            raise ValueError("each axis needs 3 values")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logging.error(f"Couldn't load the IMU mount calibration from {IMU_MOUNT_FILE}: {e!r}. "
+                      "Run scripts/imu_mount_calibrate.py")
+        return ErrorCode.ERROR_INIT_FAILURE
+
+    device_x, device_y, device_z = axes
+    # Written so NaN fails too
+    unit_length: bool = all(abs(math.sqrt(_dot(axis, axis)) - 1.0) <= IMU_MOUNT_TOLERANCE for axis in axes)
+    perpendicular: bool = all(abs(_dot(a, b)) <= IMU_MOUNT_TOLERANCE
+                              for a, b in ((device_x, device_y), (device_y, device_z), (device_z, device_x)))
+    right_handed: bool = _dot(_cross(device_x, device_y), device_z) >= 1.0 - IMU_MOUNT_TOLERANCE
+    if not (unit_length and perpendicular and right_handed):
+        logging.error(f"The IMU mount calibration in {IMU_MOUNT_FILE} isn't a set of unit length, perpendicular, "
+                      "right-handed axes. Run scripts/imu_mount_calibrate.py again")
+        return ErrorCode.ERROR_INIT_FAILURE
+
+    _device_axes = (device_x, device_y, device_z)
+    logging.info(f"IMU mount calibration loaded from {IMU_MOUNT_FILE.name}")
+    return ErrorCode.NORMAL_OPERATION
+
+
+def _to_device_axes(accel: tuple[float, float, float]) -> tuple[float, float, float]:
+    """An IMU reading in device axes (device_x, device_y, device_z), see IMU_MOUNT_FILE."""
+    return (_dot(_device_axes[0], accel), _dot(_device_axes[1], accel), _dot(_device_axes[2], accel))
+
+
+def _tilt_angles_deg(reading: tuple[float, ...]) -> tuple[float, float]:
+    """Which way the frame leans, from an at-rest reading in device axes: (toward end A, toward device_y), in degrees.
+    Leaning the top one way shifts the measured up the other way, hence the minus signs."""
+    return math.degrees(math.atan2(-reading[0], reading[2])), math.degrees(math.atan2(-reading[1], reading[2]))
+
+
+def _update_tilt(accel: tuple[float, float, float], now: float) -> tuple[float, float] | None:
+    """Add a read to the tilt averages and return the tilt since the baseline.
+
+    Args:
+        accel (tuple[float, float, float]): IMU accelerometer reading in m/s^2, in IMU axes
+        now (float): time.monotonic() of the read
+
+    Returns:
+        tuple[float, float] | None: Tilt since the baseline in degrees, (along device_x, along device_y), positive when
+        the top leans toward end A, toward device_y. Averaged over the last TILT_AVERAGE_SEC of reads, on the tilt
+        clock (see TILT_MAX_STEP_SEC). None until the first TILT_BASELINE_SEC of reads after reset_tilt_baseline()
+        have been averaged into the baseline
+    """
+    global _tilt_baseline_start, _tilt_baseline_count, _tilt_baseline_deg, _tilt_clock, _tilt_last_read
+
+    # A long wait between reads only moves the tilt clock TILT_MAX_STEP_SEC
+    if _tilt_last_read is not None:
+        _tilt_clock += max(0.0, min(now - _tilt_last_read, TILT_MAX_STEP_SEC))
+    _tilt_last_read = now
+    clock: float = _tilt_clock
+
+    reading: tuple[float, float, float] = _to_device_axes(accel)
+    _tilt_window.append((clock, reading))
+    if TILT_AVERAGE_SEC <= 0.0:
+        while len(_tilt_window) > 1:
+            _tilt_window.popleft()
+    while _tilt_window[0][0] < clock - TILT_AVERAGE_SEC:
+        _tilt_window.popleft()
+
+    if _tilt_baseline_deg is None:
+        if _tilt_baseline_start is None:
+            _tilt_baseline_start = clock
+        for axis in range(3):
+            _tilt_baseline_sum[axis] += reading[axis]
+        _tilt_baseline_count += 1
+        if clock - _tilt_baseline_start < TILT_BASELINE_SEC:
+            return None
+        _tilt_baseline_deg = _tilt_angles_deg(tuple(total / _tilt_baseline_count for total in _tilt_baseline_sum))
+        logging.info(f"Tilt baseline taken from {_tilt_baseline_count} reads: the frame leans "
+                     f"{_tilt_baseline_deg[0]:+.1f} deg toward end A, {_tilt_baseline_deg[1]:+.1f} deg toward device_y")
+
+    average: tuple[float, ...] = tuple(sum(item[1][axis] for item in _tilt_window) / len(_tilt_window)
+                                       for axis in range(3))
+    angles: tuple[float, float] = _tilt_angles_deg(average)
+    return angles[0] - _tilt_baseline_deg[0], angles[1] - _tilt_baseline_deg[1]
+
+
+# --- Shove -----------------------------------------------------------------------------------------------------------
+
+def _shove_mps2() -> tuple[float, float] | None:
+    """How hard the frame is accelerating along the floor, from the reads _update_tilt() keeps. Call it after
+    _update_tilt() for the latest read.
+
+    Returns:
+        tuple[float, float] | None: Shove in m/s^2, (along device_x, along device_y), positive while accelerating toward
+        end A, toward device_y: the average reading over the last SHOVE_AVERAGE_SEC minus the average over the last
+        TILT_AVERAGE_SEC (gravity plus any slow lean), on the tilt clock. None while the tilt baseline is taken
+    """
+    if _tilt_baseline_deg is None or not _tilt_window:
+        return None
+    latest: float = _tilt_window[-1][0]
+    long_sum: list[float] = [0.0, 0.0]
+    short_sum: list[float] = [0.0, 0.0]
+    short_count: int = 0
+    for clock, reading in _tilt_window:
+        long_sum[0] += reading[0]
+        long_sum[1] += reading[1]
+        if clock >= latest - SHOVE_AVERAGE_SEC:
+            short_sum[0] += reading[0]
+            short_sum[1] += reading[1]
+            short_count += 1
+    count: int = len(_tilt_window)
+    return (short_sum[0] / short_count - long_sum[0] / count, short_sum[1] / short_count - long_sum[1] / count)
 
 
 # --- IMU log ---------------------------------------------------------------------------------------------------------
@@ -630,8 +887,9 @@ def _open_imu_log(path: Path) -> None:
     logging.info(f"Logging IMU reads to {path}")
 
 
-def _log_imu_row(control_mode: ControlMode, accel: tuple[float, float, float], kneel_check_failed: bool,
-                 rotary_position: float) -> None:
+def _log_imu_row(control_mode: ControlMode, accel: tuple[float, float, float], tilt: tuple[float, float] | None,
+                 kneel_check_failed: bool, rotary_position: float, shove: tuple[float, float] | None = None,
+                 shove_found: bool = False) -> None:
     """Write one IMU read to the IMU log as a row of IMU_LOG_COLUMNS, if a log is open. Never raises: if the write
     fails, that's logged and IMU logging stops for the rest of the run, but the machine carries on. Saves the log to the
     SD card when the mode changes, and every IMU_LOG_FSYNC_SEC.
@@ -639,8 +897,11 @@ def _log_imu_row(control_mode: ControlMode, accel: tuple[float, float, float], k
     Args:
         control_mode (ControlMode): Mode read_sensors() was called with
         accel (tuple[float, float, float]): IMU accelerometer reading in m/s^2 (x, y, z)
+        tilt (tuple[float, float] | None): Tilt since the baseline from _update_tilt(), None while it's taken
         kneel_check_failed (bool): The kneel check's verdict for this reading
         rotary_position (float): Motor rotary position in rotations, from the same read_sensors() call
+        shove (tuple[float, float] | None): Shove from _shove_mps2(), None while the tilt baseline is taken
+        shove_found (bool): The shove check's verdict for this reading
     """
     global _imu_log_last_mode
 
@@ -649,13 +910,20 @@ def _log_imu_row(control_mode: ControlMode, accel: tuple[float, float, float], k
 
     try:
         motor_pos_m: float = (rotary_position - rotary_absolute_zero_position) / BLDC_ROTATIONS_PER_M
+        device: tuple[float, float, float] = _to_device_axes(accel)
         _imu_log_writer.writerow([
             f"{time.monotonic():.4f}",
             f"{time.time():.4f}",
             control_mode.name,
-            "fail" if kneel_check_failed else "pass",
+            "wait" if tilt is None else ("fail" if kneel_check_failed else "pass"),
             int(KNEEL_CHECK_ENABLED),
+            "wait" if shove is None else ("fail" if shove_found else "pass"),
             f"{accel[0]:.4f}", f"{accel[1]:.4f}", f"{accel[2]:.4f}",
+            f"{device[0]:.4f}", f"{device[1]:.4f}", f"{device[2]:.4f}",
+            "" if tilt is None else f"{tilt[0]:.3f}",
+            "" if tilt is None else f"{tilt[1]:.3f}",
+            "" if shove is None else f"{shove[0]:.4f}",
+            "" if shove is None else f"{shove[1]:.4f}",
             f"{motor_pos_m:.5f}",
             _motor_current_for_log(),
         ])

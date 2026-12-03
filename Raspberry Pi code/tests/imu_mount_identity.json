@@ -1,0 +1,6 @@
+{
+  "device_x": [1.0, 0.0, 0.0],
+  "device_y": [0.0, 1.0, 0.0],
+  "device_z": [0.0, 0.0, 1.0],
+  "note": "Test IMU mount calibration: device axes equal the IMU axes, so a fake IMU reading is already in device axes. conftest.py points sensing.IMU_MOUNT_FILE here"
+}

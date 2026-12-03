@@ -159,12 +159,14 @@ def get_motor_controller() -> MoteusThread:
 
 def init_zeroing() -> ErrorCode:
     """Start zeroing at its first stage and clear any earlier chest contact detection (e.g. from a zeroing before a
-    kneel failure). Non-blocking.
+    kneel failure). Also starts a new tilt baseline for the kneel check, since the frame has just been placed on the
+    patient with the rescuers on the knee pads. Non-blocking.
 
     Returns:
         ErrorCode: Normal operation
     """
     sensing.reset_contact_detection()
+    sensing.reset_tilt_baseline()
     _start_zeroing_stage(ZeroingStage.CARRIAGE if STEPPER_ZEROING else ZeroingStage.PLUNGER_READY)
     logging.debug("Zeroing initialized")
 

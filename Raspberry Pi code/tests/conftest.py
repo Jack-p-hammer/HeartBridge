@@ -679,6 +679,8 @@ def hardware():
     # init_sensors()'s IMU zeroing only slows the tests down
     import sensing
     sensing.IMU_ZERO_SAMPLES = 1
+    # Device axes equal the IMU axes, so tests don't depend on the real calibration in imu_mount.json
+    sensing.IMU_MOUNT_FILE = TEST_IMU_MOUNT_FILE
     yield harness
 
     # Close any IMU log a test opened, so its file isn't left open into later tests
@@ -696,6 +698,37 @@ def hardware():
             controller.stop()
 
     _clear_app_modules()
+
+
+# -------------------- Tilt helpers --------------------
+
+TEST_IMU_MOUNT_FILE = Path(__file__).resolve().parent / "imu_mount_identity.json"
+LEVEL_ACCEL = (0.0, 0.0, 9.81)  # fake IMU reading with the frame level, for the test mount
+
+
+def tilted_accel(tilt_x_deg: float, tilt_y_deg: float = 0.0) -> tuple[float, float, float]:
+    """Fake IMU reading at rest, for the test mount, with the top of the frame leaning tilt_x_deg toward end A
+    (device_x) and tilt_y_deg toward device_y. Leaning shifts the measured up the other way."""
+    import math
+    x: float = -math.tan(math.radians(tilt_x_deg))
+    y: float = -math.tan(math.radians(tilt_y_deg))
+    scale: float = 9.81 / math.sqrt(x * x + y * y + 1.0)
+    return (x * scale, y * scale, scale)
+
+
+@pytest.fixture
+def instant_tilt(hardware, monkeypatch):
+    """Tilt without averaging: the baseline is the first read after init_sensors() or reset_tilt_baseline(), and the
+    tilt is each read on its own. So a level read then a tipped one trips the kneel check."""
+    import sensing
+    monkeypatch.setattr(sensing, "TILT_BASELINE_SEC", 0.0)
+    monkeypatch.setattr(sensing, "TILT_AVERAGE_SEC", 0.0)
+    return sensing
+
+
+def level_baseline(sensing) -> None:
+    """Take a level tilt baseline straight away (with instant_tilt), without a read_sensors() call."""
+    sensing._update_tilt(LEVEL_ACCEL, time.monotonic())
 
 
 def init_sensing(sensing, motor_controller, harness: HardwareHarness, imu_log_path: Optional[Path] = None):

@@ -2,13 +2,17 @@
 """Plot and summarize an IMU log written by src/sensing.py (Logs/imu_<timestamp>.csv, one per run of src/main.py).
 
 Every IMU read during zeroing, compressions and pause is one row (see sensing.IMU_LOG_COLUMNS). This prints a summary
-(rate, gaps, repeated samples, kneel check failures, and accelerometer statistics per mode, for choosing the kneel
-check's limits) and plots the three accelerometer axes and the plunger position against time.
+(rate, gaps, repeated samples, kneel check failures and shoves, and tilt, shove and accelerometer statistics per mode,
+for choosing the kneel and shove checks' limits) and plots against time: the accelerometer along each device axis, the
+tilt since the frame was placed, the shove, and the plunger position. Logs from before the tilt check (no dev_* or
+tilt_* columns) plot the IMU's own axes instead, and logs from before the shove check have no shove.
 
 Usage, from the "Raspberry Pi code" folder:
     python scripts/plot_imu_log.py                         # newest Logs/imu_*.csv
     python scripts/plot_imu_log.py Logs/imu_<timestamp>.csv
     python scripts/plot_imu_log.py --start 30 --end 45     # only 30-45 s after the first read
+    python scripts/plot_imu_log.py --tilt-limit 5          # mark +-5 deg on the tilt panel
+    python scripts/plot_imu_log.py --shove-limit 1.5       # mark +-1.5 m/s^2 on the shove panel
     python scripts/plot_imu_log.py --save run.png          # write a PNG instead of opening a window
     python scripts/plot_imu_log.py --summary               # summary only, no plot
 
@@ -17,6 +21,7 @@ The summary needs only the standard library, so it runs on the Pi as is. Plottin
 """
 import argparse
 import csv
+import io
 import math
 import os
 import statistics
@@ -27,17 +32,23 @@ from pathlib import Path
 
 LOG_DIR: Path = Path(__file__).resolve().parent.parent / "Logs"
 
-LOOP_TICK_SEC: float = 0.05  # main.py's tick. While logging, rows come one per tick
+LOOP_TICK_SEC: float = 0.02  # main.py's tick. While logging, rows come one per tick
 GAP_SEC: float = 2 * LOOP_TICK_SEC  # a longer wait between rows in the same segment counts as a gap
 SEGMENT_BREAK_SEC: float = 0.5  # a longer wait between rows starts a new segment (and breaks the plotted line)
 LABEL_MIN_FRACTION: float = 0.04  # mode names are only drawn over segments at least this wide a fraction of the plot
+SHOVE_MERGE_SEC: float = 0.3  # sensing.SHOVE_MERGE_SEC: failing stretches closer than this are one shove (push and stop)
 
 # Reference data-viz palette, light mode. x, y and z are categorical slots 1-3, which validate as a set; each panel
-# also names its axis, so identity never rests on color alone. Kneel failures use the status "critical" color, always
-# with a legend label
-AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894"}
+# also names its axis, so identity never rests on color alone. Color follows the axis: the tilt along device_x has
+# device_x's color. Kneel failures use the status "critical" color and shoves "warning", each in its own labeled lane
+AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894",
+                               "dev_x": "#257de0", "dev_y": "#f47230", "dev_z": "#00b894",
+                               "tilt_x": "#257de0", "tilt_y": "#f47230",
+                               "shove_x": "#257de0", "shove_y": "#f47230"}
+LIMIT_COLOR: str = "#898989"  # the --tilt-limit and --shove-limit reference lines
 MOTOR_COLOR: str = "#191919"
 KNEEL_FAIL_COLOR: str = "#dc3c3d"
+SHOVE_COLOR: str = "#fbb315"
 TEXT_PRIMARY: str = "#191919"
 TEXT_SECONDARY: str = "#666666"
 GRID_COLOR: str = "#e7e7e7"
@@ -51,10 +62,19 @@ class Row:
     t_unix: float
     mode: str
     kneel_fail: bool
+    kneel_wait: bool  # no tilt yet, the baseline was being taken
     kneel_enforced: bool
     ax: float
     ay: float
     az: float
+    dev_x: float | None  # the reading in device axes. None in logs from before the tilt check
+    dev_y: float | None
+    dev_z: float | None
+    tilt_x: float | None  # degrees since the baseline. None while it was taken, and in older logs
+    tilt_y: float | None
+    shove_fail: bool  # the shove check's verdict, False in logs from before it
+    shove_x: float | None  # m/s^2. None while the tilt baseline was taken, and in older logs
+    shove_y: float | None
     motor_pos_m: float | None
     motor_iq_a: float | None
 
@@ -71,37 +91,54 @@ def newest_log() -> Path:
     return logs[-1]
 
 
-def _optional_float(text: str) -> float | None:
-    return float(text) if text.strip() else None
+def _optional_float(text: str | None) -> float | None:
+    """A column that can be blank, or missing from older logs."""
+    return float(text) if text is not None and text.strip() else None
 
 
-def load(path: Path) -> tuple[list[Row], int]:
-    """Read the log. Returns its rows and how many rows were skipped as malformed (e.g. a last line cut off by a
-    power cut)."""
+def load(path: Path) -> tuple[list[Row], int, int]:
+    """Read the log.
+
+    Returns:
+        tuple[list[Row], int, int]: Its rows, how many rows were skipped as malformed (e.g. a last line cut off by a
+        power cut), and how many NUL bytes were removed. A power cut can leave NULs where the end of the file never
+        reached the SD card
+    """
+    raw: bytes = path.read_bytes()
+    nul_bytes: int = raw.count(b"\x00")
+    text: str = raw.replace(b"\x00", b"").decode("utf-8", errors="replace")
     rows: list[Row] = []
     skipped = 0
     t0: float | None = None
-    with open(path, newline="") as log_file:
-        for record in csv.DictReader(log_file):
-            try:
-                t_mono = float(record["t_mono"])
-                if t0 is None:
-                    t0 = t_mono
-                rows.append(Row(
-                    t=t_mono - t0,
-                    t_unix=float(record["t_unix"]),
-                    mode=record["mode"],
-                    kneel_fail=record["kneel_check"] == "fail",
-                    kneel_enforced=record["kneel_enforced"] == "1",
-                    ax=float(record["ax"]),
-                    ay=float(record["ay"]),
-                    az=float(record["az"]),
-                    motor_pos_m=_optional_float(record["motor_pos_m"]),
-                    motor_iq_a=_optional_float(record["motor_iq_a"]),
-                ))
-            except (KeyError, TypeError, ValueError):
-                skipped += 1
-    return rows, skipped
+    for record in csv.DictReader(io.StringIO(text, newline="")):
+        try:
+            t_mono = float(record["t_mono"])
+            if t0 is None:
+                t0 = t_mono
+            rows.append(Row(
+                t=t_mono - t0,
+                t_unix=float(record["t_unix"]),
+                mode=record["mode"],
+                kneel_fail=record["kneel_check"] == "fail",
+                kneel_wait=record["kneel_check"] == "wait",
+                kneel_enforced=record["kneel_enforced"] == "1",
+                ax=float(record["ax"]),
+                ay=float(record["ay"]),
+                az=float(record["az"]),
+                dev_x=_optional_float(record.get("dev_x")),
+                dev_y=_optional_float(record.get("dev_y")),
+                dev_z=_optional_float(record.get("dev_z")),
+                tilt_x=_optional_float(record.get("tilt_x_deg")),
+                tilt_y=_optional_float(record.get("tilt_y_deg")),
+                shove_fail=record.get("shove_check") == "fail",
+                shove_x=_optional_float(record.get("shove_x_mps2")),
+                shove_y=_optional_float(record.get("shove_y_mps2")),
+                motor_pos_m=_optional_float(record["motor_pos_m"]),
+                motor_iq_a=_optional_float(record["motor_iq_a"]),
+            ))
+        except (KeyError, TypeError, ValueError):
+            skipped += 1
+    return rows, skipped, nul_bytes
 
 
 def split_segments(rows: list[Row]) -> list[list[Row]]:
@@ -115,14 +152,15 @@ def split_segments(rows: list[Row]) -> list[list[Row]]:
     return segments
 
 
-def kneel_fail_spans(segment: list[Row]) -> list[tuple[float, float]]:
-    """(start, end) times of each stretch of failing kneel checks in a segment. A single failing row spans one tick."""
+def fail_spans(segment: list[Row], field: str = "kneel_fail") -> list[tuple[float, float]]:
+    """(start, end) times of each stretch of rows with field (kneel_fail or shove_fail) set in a segment. A single
+    failing row spans one tick."""
     spans: list[tuple[float, float]] = []
     start: float | None = None
     for previous, row in zip([None, *segment], segment):
-        if row.kneel_fail and start is None:
+        if getattr(row, field) and start is None:
             start = row.t
-        elif not row.kneel_fail and start is not None:
+        elif not getattr(row, field) and start is not None:
             spans.append((start, max(previous.t, start + LOOP_TICK_SEC) if previous else start + LOOP_TICK_SEC))
             start = None
     if start is not None:
@@ -130,12 +168,35 @@ def kneel_fail_spans(segment: list[Row]) -> list[tuple[float, float]]:
     return spans
 
 
+def shove_spans(segments: list[list[Row]]) -> list[tuple[float, float]]:
+    """(start, end) times of each shove: failing stretches less than SHOVE_MERGE_SEC apart are one shove, as in
+    sensing.py's log, since a push and its stop read opposite ways with a pass or two between."""
+    shoves: list[tuple[float, float]] = []
+    for segment in segments:
+        for start, end in fail_spans(segment, "shove_fail"):
+            if shoves and start - shoves[-1][1] < SHOVE_MERGE_SEC:
+                shoves[-1] = (shoves[-1][0], end)
+            else:
+                shoves.append((start, end))
+    return shoves
+
+
+def has_shove(rows: list[Row]) -> bool:
+    """Whether the log has the shove check (logs from before it don't)."""
+    return any(row.shove_x is not None for row in rows)
+
+
 def _stats(values: list[float]) -> str:
     spread = statistics.stdev(values) if len(values) > 1 else 0.0
     return f"{statistics.fmean(values):8.3f} ± {spread:6.3f}  [{min(values):8.3f}, {max(values):8.3f}]"
 
 
-def summarize(path: Path, rows: list[Row], skipped: int) -> str:
+def has_device_axes(rows: list[Row]) -> bool:
+    """Whether the log has readings in device axes (logs from before the tilt check don't)."""
+    return all(row.dev_x is not None for row in rows)
+
+
+def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> str:
     """Plain-text summary of the log."""
     segments = split_segments(rows)
     intervals = [b.t - a.t for segment in segments for a, b in zip(segment, segment[1:])]
@@ -144,14 +205,16 @@ def summarize(path: Path, rows: list[Row], skipped: int) -> str:
         (a.ax, a.ay, a.az) == (b.ax, b.ay, b.az) for segment in segments for a, b in zip(segment, segment[1:])
     )
     fail_rows = sum(row.kneel_fail for row in rows)
-    fail_spans = [span for segment in segments for span in kneel_fail_spans(segment)]
+    kneel_spans = [span for segment in segments for span in fail_spans(segment)]
     enforced = {row.kneel_enforced for row in rows}
 
     lines = [
         f"{path.name}",
         f"  started      {datetime.fromtimestamp(rows[0].t_unix):%Y-%m-%d %H:%M:%S}",
         f"  rows         {len(rows)}"
-        + (f"  ({skipped} malformed row{'' if skipped == 1 else 's'} skipped)" if skipped else ""),
+        + (f"  ({skipped} malformed row{'' if skipped == 1 else 's'} skipped)" if skipped else "")
+        + (f"  ({nul_bytes} NUL bytes removed: the end of the file was lost, likely in a power cut)"
+           if nul_bytes else ""),
         f"  span         {rows[-1].t - rows[0].t:.1f} s, {sum(s[-1].t - s[0].t for s in segments):.1f} s of it logging",
     ]
     if intervals:
@@ -161,31 +224,68 @@ def summarize(path: Path, rows: list[Row], skipped: int) -> str:
                      + (f", longest {1000 * max(gaps):.0f} ms" if gaps else ""))
         lines.append(f"  repeats      {repeats} rows ({100 * repeats / len(intervals):.1f}%) identical to the row "
                      f"before (usually the IMU hadn't reported a new sample yet)")
+    wait_rows = sum(row.kneel_wait for row in rows)
     lines.append(f"  kneel check  {'enforced' if enforced == {True} else 'log only' if enforced == {False} else 'mixed'}"
-                 f", {fail_rows} failing rows in {len(fail_spans)} stretch{'' if len(fail_spans) == 1 else 'es'}"
-                 + (f", first at {fail_spans[0][0]:.2f} s" if fail_spans else ""))
+                 f", {fail_rows} failing rows in {len(kneel_spans)} stretch{'' if len(kneel_spans) == 1 else 'es'}"
+                 + (f", first at {kneel_spans[0][0]:.2f} s" if kneel_spans else "")
+                 + (f". {wait_rows} rows taking the tilt baseline" if wait_rows else ""))
+    if has_shove(rows):
+        shoves = shove_spans(segments)
+        lines.append(f"  shove check  log only, {len(shoves)} shove{'' if len(shoves) == 1 else 's'} past the limits"
+                     + (f" ({sum(row.shove_fail for row in rows)} rows), first at {shoves[0][0]:.2f} s" if shoves else ""))
 
     lines.append("")
     lines.append("  segments")
     for segment in segments:
         fails = sum(row.kneel_fail for row in segment)
+        shoving = sum(row.shove_fail for row in segment)
         lines.append(f"    {segment[0].t:8.2f} - {segment[-1].t:8.2f} s  {segment[0].mode:<14} {len(segment):5d} rows"
-                     + (f", {fails} failing kneel check" if fails else ""))
+                     + (f", {fails} failing kneel check" if fails else "")
+                     + (f", {shoving} past the shove limits" if shoving else ""))
 
+    modes: list[str] = list(dict.fromkeys(row.mode for row in rows))
+    if any(row.tilt_x is not None for row in rows):
+        lines.append("")
+        lines.append("  tilt by mode, degrees since the baseline: mean ± std  [min, max]  most |tilt|")
+        lines.append("  (the kneel check trips when the most |tilt| passes the mode's limit)")
+        for mode in modes:
+            tilted = [row for row in rows if row.mode == mode and row.tilt_x is not None and row.tilt_y is not None]
+            if not tilted:
+                continue
+            lines.append(f"    {mode} ({len(tilted)} rows)")
+            for name, values in (("tilt_x", [row.tilt_x for row in tilted]), ("tilt_y", [row.tilt_y for row in tilted])):
+                lines.append(f"      {name}  {_stats(values)}  {max(abs(value) for value in values):6.2f}")
+
+    if has_shove(rows):
+        lines.append("")
+        lines.append("  shove by mode, m/s^2: mean ± std  [min, max]  most |shove|")
+        lines.append("  (the shove check trips when the most |shove| passes the mode's limit)")
+        for mode in modes:
+            shoved = [row for row in rows if row.mode == mode and row.shove_x is not None and row.shove_y is not None]
+            if not shoved:
+                continue
+            lines.append(f"    {mode} ({len(shoved)} rows)")
+            for name, values in (("shove_x", [row.shove_x for row in shoved]),
+                                 ("shove_y", [row.shove_y for row in shoved])):
+                lines.append(f"      {name} {_stats(values)}  {max(abs(value) for value in values):6.2f}")
+
+    device: bool = has_device_axes(rows)
+    names: tuple[str, ...] = ("dev_x", "dev_y", "dev_z") if device else ("ax", "ay", "az")
     lines.append("")
-    lines.append("  accel by mode, m/s^2: mean ± std  [min, max]")
-    for mode in dict.fromkeys(row.mode for row in rows):
+    lines.append(f"  accel by mode, m/s^2, in {'device' if device else 'IMU'} axes: mean ± std  [min, max]")
+    for mode in modes:
         mode_rows = [row for row in rows if row.mode == mode]
         lines.append(f"    {mode} ({len(mode_rows)} rows)")
-        for name in ("ax", "ay", "az"):
-            lines.append(f"      {name}   {_stats([getattr(row, name) for row in mode_rows])}")
-        lines.append(f"      |a|  {_stats([row.accel_magnitude for row in mode_rows])}")
+        for name in names:
+            lines.append(f"      {name:<5}  {_stats([getattr(row, name) for row in mode_rows])}")
+        lines.append(f"      |a|    {_stats([row.accel_magnitude for row in mode_rows])}")
     return "\n".join(lines)
 
 
-def plot(path: Path, rows: list[Row], save: Path | None) -> Path | None:
+def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | None = None,
+         shove_limit: float | None = None) -> Path | None:
     """Plot the log, opening a window, or saving a PNG if save is given or there's no display. Returns the PNG's
-    path if one was saved."""
+    path if one was saved. tilt_limit and shove_limit, if given, are marked at plus and minus on their panels."""
     headless = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     if save is None and headless:
         save = path.with_suffix(".png")
@@ -200,19 +300,38 @@ def plot(path: Path, rows: list[Row], save: Path | None) -> Path | None:
     segments = split_segments(rows)
     span = max(rows[-1].t - rows[0].t, LOOP_TICK_SEC)
     has_motor = any(row.motor_pos_m is not None for row in rows)
-    panels: list[tuple[str, str, str]] = [
-        ("ax", "Accel x (m/s²)", AXIS_COLORS["ax"]),
-        ("ay", "Accel y (m/s²)", AXIS_COLORS["ay"]),
-        ("az", "Accel z (m/s²)", AXIS_COLORS["az"]),
-    ]
+    # Each panel: (y-axis label, [(Row field, legend label, color), ...])
+    panels: list[tuple[str, list[tuple[str, str, str]]]] = []
+    if has_device_axes(rows):
+        panels += [
+            ("Accel along device_x\n(toward end A, m/s²)", [("dev_x", "", AXIS_COLORS["dev_x"])]),
+            ("Accel along device_y\n(m/s²)", [("dev_y", "", AXIS_COLORS["dev_y"])]),
+            ("Accel along device_z\n(up, m/s²)", [("dev_z", "", AXIS_COLORS["dev_z"])]),
+        ]
+    else:
+        panels += [
+            ("Accel x (m/s²)", [("ax", "", AXIS_COLORS["ax"])]),
+            ("Accel y (m/s²)", [("ay", "", AXIS_COLORS["ay"])]),
+            ("Accel z (m/s²)", [("az", "", AXIS_COLORS["az"])]),
+        ]
+    if any(row.tilt_x is not None for row in rows):
+        panels.append(("Tilt since baseline\n(deg)", [("tilt_x", "along device_x (+ toward end A)", AXIS_COLORS["tilt_x"]),
+                                                     ("tilt_y", "along device_y", AXIS_COLORS["tilt_y"])]))
+    if has_shove(rows):
+        panels.append(("Shove\n(m/s²)", [("shove_x", "along device_x (+ toward end A)", AXIS_COLORS["shove_x"]),
+                                          ("shove_y", "along device_y", AXIS_COLORS["shove_y"])]))
     if has_motor:
-        panels.append(("motor_pos_m", "Plunger position\n(m down from start)", MOTOR_COLOR))
+        panels.append(("Plunger position\n(m down from start)", [("motor_pos_m", "", MOTOR_COLOR)]))
 
-    # A thin lane on top for the kneel check, so its failures never cover data, then one panel per measure
-    fig, axes = plt.subplots(len(panels) + 1, 1, sharex=True, figsize=(12, 2.2 * len(panels) + 1.5),
-                             height_ratios=[0.3] + [1] * len(panels), constrained_layout=True)
+    # Thin lanes on top for the kneel and shove checks, so their failures never cover data, then one panel per measure
+    lanes: list[tuple[str, str, str]] = [("Kneel check\nfailing", "kneel_fail", KNEEL_FAIL_COLOR)]
+    if has_shove(rows):
+        lanes.append(("Shove\ndetected", "shove_fail", SHOVE_COLOR))
+    fig, axes = plt.subplots(len(lanes) + len(panels), 1, sharex=True,
+                             figsize=(12, 2.0 * len(panels) + 0.6 * len(lanes) + 0.9),
+                             height_ratios=[0.3] * len(lanes) + [1] * len(panels), constrained_layout=True)
     fig.patch.set_facecolor("#ffffff")
-    lane, data_axes = axes[0], axes[1:]
+    lane_axes, data_axes = axes[:len(lanes)], axes[len(lanes):]
 
     for axis in axes:
         # Logged segments on a light wash, mode changes as hairlines
@@ -227,17 +346,26 @@ def plot(path: Path, rows: list[Row], save: Path | None) -> Path | None:
             axis.spines[side].set_color(AXIS_LINE_COLOR)
         axis.set_facecolor("#ffffff")
 
-    for segment in segments:
-        for start, end in kneel_fail_spans(segment):
-            lane.axvspan(start, end, ymin=0.15, ymax=0.85, color=KNEEL_FAIL_COLOR, lw=0, zorder=2)
-    lane.set_yticks([])
-    lane.set_ylabel("Kneel check\nfailing", color=TEXT_SECONDARY, fontsize=9, rotation=0, ha="right", va="center")
-
-    for axis, (field, label, color) in zip(data_axes, panels):
+    for lane, (lane_label, field, color) in zip(lane_axes, lanes):
         for segment in segments:
-            times = [row.t for row in segment if getattr(row, field) is not None]
-            values = [getattr(row, field) for row in segment if getattr(row, field) is not None]
-            axis.plot(times, values, color=color, lw=1.5, solid_joinstyle="round", zorder=2)
+            for start, end in fail_spans(segment, field):
+                lane.axvspan(start, end, ymin=0.15, ymax=0.85, color=color, lw=0, zorder=2)
+        lane.set_yticks([])
+        lane.set_ylabel(lane_label, color=TEXT_SECONDARY, fontsize=9, rotation=0, ha="right", va="center")
+
+    for axis, (label, series) in zip(data_axes, panels):
+        for field, series_label, color in series:
+            for index, segment in enumerate(segments):
+                times = [row.t for row in segment if getattr(row, field) is not None]
+                values = [getattr(row, field) for row in segment if getattr(row, field) is not None]
+                axis.plot(times, values, color=color, lw=1.5, solid_joinstyle="round", zorder=2,
+                          label=series_label if index == 0 and series_label else None)
+        limit, unit = {"tilt_x": (tilt_limit, "°"), "shove_x": (shove_limit, " m/s²")}.get(series[0][0], (None, ""))
+        if limit is not None:
+            axis.axhline(limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1, label=f"limit ±{limit:g}{unit}")
+            axis.axhline(-limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1)
+        if len(series) > 1:
+            axis.legend(loc="upper left", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY, ncols=3)
         axis.set_ylabel(label, color=TEXT_SECONDARY, fontsize=9)
         axis.grid(axis="y", color=GRID_COLOR, lw=0.8)
         axis.set_axisbelow(True)
@@ -245,20 +373,22 @@ def plot(path: Path, rows: list[Row], save: Path | None) -> Path | None:
     # Mode names over the segments wide enough to hold one
     for segment in segments:
         if (segment[-1].t - segment[0].t) / span >= LABEL_MIN_FRACTION:
-            lane.text((segment[0].t + segment[-1].t) / 2, 1.08, segment[0].mode, transform=lane.get_xaxis_transform(),
-                      ha="center", va="bottom", fontsize=8, color=TEXT_SECONDARY)
+            lane_axes[0].text((segment[0].t + segment[-1].t) / 2, 1.08, segment[0].mode,
+                              transform=lane_axes[0].get_xaxis_transform(), ha="center", va="bottom", fontsize=8,
+                              color=TEXT_SECONDARY)
 
     axes[-1].set_xlabel("Time since first IMU read (s)", color=TEXT_SECONDARY, fontsize=9)
     axes[-1].set_xlim(rows[0].t, rows[-1].t)
 
     enforced = all(row.kneel_enforced for row in rows)
-    fig.legend(
-        handles=[
-            Patch(color=LOGGED_WASH, label="Logging (mode names above)"),
-            Patch(color=KNEEL_FAIL_COLOR, label=f"Kneel check failing ({'enforced' if enforced else 'log only'})"),
-        ],
-        loc="outside upper right", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY, ncols=2,
-    )
+    handles = [
+        Patch(color=LOGGED_WASH, label="Logging (mode names above)"),
+        Patch(color=KNEEL_FAIL_COLOR, label=f"Kneel check failing ({'enforced' if enforced else 'log only'})"),
+    ]
+    if has_shove(rows):
+        handles.append(Patch(color=SHOVE_COLOR, label="Shove past the limits (log only)"))
+    fig.legend(handles=handles, loc="outside upper right", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY,
+               ncols=len(handles))
     fig.suptitle(path.name, x=0.01, ha="left", fontsize=11, color=TEXT_PRIMARY)
 
     if save is not None:
@@ -274,24 +404,26 @@ def main() -> int:
     parser.add_argument("csv", nargs="?", type=Path, help="IMU log to read (default: the newest Logs/imu_*.csv)")
     parser.add_argument("--start", type=float, help="only from this many seconds after the first read")
     parser.add_argument("--end", type=float, help="only up to this many seconds after the first read")
+    parser.add_argument("--tilt-limit", type=float, help="mark this many degrees, plus and minus, on the tilt panel")
+    parser.add_argument("--shove-limit", type=float, help="mark this many m/s^2, plus and minus, on the shove panel")
     parser.add_argument("--save", type=Path, help="save the plot to this PNG instead of opening a window")
     parser.add_argument("--summary", action="store_true", help="print the summary only, no plot")
     args = parser.parse_args()
 
     path: Path = args.csv or newest_log()
-    rows, skipped = load(path)
+    rows, skipped, nul_bytes = load(path)
     rows = [row for row in rows
             if (args.start is None or row.t >= args.start) and (args.end is None or row.t <= args.end)]
     if not rows:
         print(f"{path.name}: no IMU reads" + (" in that time range" if args.start or args.end else ""))
         return 1
 
-    print(summarize(path, rows, skipped))
+    print(summarize(path, rows, skipped, nul_bytes))
     if args.summary:
         return 0
 
     try:
-        saved = plot(path, rows, args.save)
+        saved = plot(path, rows, args.save, args.tilt_limit, args.shove_limit)
     except ImportError:
         print("\nPlotting needs matplotlib: pip install -r requirements-dev.txt", file=sys.stderr)
         return 1

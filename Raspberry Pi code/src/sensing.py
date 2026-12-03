@@ -108,8 +108,8 @@ class SensorLimits:
 # Checked on the bench with scripts/movement_check.py (2026-12-03), which doesn't run compressions. TODO: Check them
 # against compressions on a manikin, the tilt_x_deg/tilt_z_deg and shove_x_mps2/shove_z_mps2 columns of the IMU log
 # (scripts/plot_imu_log.py summarizes them per mode)
-zeroing_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=1.5, shove_z_mps2=1.5)
-compression_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=1.5, shove_z_mps2=1.5)
+zeroing_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=2, shove_z_mps2=2)
+compression_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=2, shove_z_mps2=2)
 
 # While False, the kneel check still runs and goes to the IMU log, but a failure doesn't stop compressions. Off while
 # collecting data to set real limits (the current ones are placeholders), so only run on the bench or a manikin

@@ -93,7 +93,7 @@ Running over SSH works: if no display is set, the screen and audio are sent to t
 
 ## IMU logs
 
-Each run of `src/main.py` writes every IMU read during zeroing, compressions and pause to `Logs/imu_<timestamp>.csv`, with the same timestamp as that run's `heartBridge_<timestamp>.log`. A row is one read, one per main loop tick (about 50 a second): the time, the mode, the kneel check's verdict, the accelerometer reading in the IMU's axes (`ax`, `ay`, `az`) and in the frame's axes (`dev_x`, `dev_y`, `dev_z`, see [IMU mount calibration](#imu-mount-calibration)), the tilt since the frame was placed (`tilt_x_deg`, `tilt_z_deg`), the shove check's verdict and reading (`shove_check`, `shove_x_mps2`, `shove_z_mps2`, see [Shove check](#shove-check-log-only)), and the plunger position and motor current at that moment. Demo runs don't write one.
+Each run of `src/main.py` writes every IMU read during zeroing, compressions and pause to `Logs/imu_<timestamp>.csv`, with the same timestamp as that run's `heartBridge_<timestamp>.log`. A row is one read, one per main loop tick (about 50 a second): the time, the mode, the kneel check's verdict, the accelerometer reading in the IMU's axes (`ax`, `ay`, `az`) and in the frame's axes (`dev_x`, `dev_y`, `dev_z`, see [IMU mount calibration](#imu-mount-calibration)), the tilt since the frame was placed (`tilt_x_deg`, `tilt_z_deg`), the shove check's verdict and reading (`shove_check`, `shove_enforced`, `shove_x_mps2`, `shove_z_mps2`, see [Shove check](#shove-check)), and the plunger position and motor current at that moment. Demo runs don't write one.
 
 To look at a run:
 
@@ -129,7 +129,7 @@ The kneel check watches how far the frame tips once it's on the patient:
 2. On every read after that, the reading averaged over the last `TILT_AVERAGE_SEC` is compared with the baseline: the tilt along `device_x` (toward either end) and along `device_z` (toward either side). `TILT_AVERAGE_SEC` is exactly two compressions at 110 a minute, so the compressions' shaking cancels out of the average; keep it a whole number of compressions if the rate changes. A wait between reads (COMPRESSION_PREP, a pause) counts as at most `TILT_MAX_STEP_SEC`, so the average carries on from the last reads instead of starting over from a few shaken ones.
 3. Either tilt past its limit, in either direction, is a kneel failure. The limits are in degrees, per mode: `zeroing_limits` and `compression_limits` in `src/sensing.py` (pause uses the compression limits).
 
-The limits are placeholders (5°) until they're set from manikin data, the `tilt_x_deg` and `tilt_z_deg` columns of the IMU log, with the frame both ways round.
+The limits (5°) are checked on the bench with `scripts/movement_check.py`, which doesn't run compressions. They still need checking against compressions on a manikin, from the `tilt_x_deg` and `tilt_z_deg` columns of the IMU log, with the frame both ways round.
 
 ### Kneel check: log only for now
 
@@ -137,15 +137,17 @@ The limits are placeholders (5°) until they're set from manikin data, the `tilt
 
 **While it's off, only run on the bench or a manikin, with someone on the Pause button.** Set it to `True` once real limits are set.
 
-### Shove check (log only)
+### Shove check
 
 The shove check looks for the frame being pushed along the floor. On every read, once the tilt baseline is taken:
 
 1. The reading averaged over the last `SHOVE_AVERAGE_SEC` (0.1 s), minus the tilt average over `TILT_AVERAGE_SEC` (gravity plus any slow lean), along `device_x` and `device_z`, is the shove in m/s². A push reads one sign while the frame speeds up, then the other as it stops. Positive is toward end A / to the right of end A.
-2. Either shove past its limit, in either direction, counts. The limits are `shove_x_mps2` and `shove_z_mps2` in `zeroing_limits` and `compression_limits`, placeholders (1.5 m/s²) until they're set from manikin data.
-3. Each shove is one warning in the run's log when it starts and one line when it's over (after `SHOVE_MERGE_SEC` of passing reads, so a push and its stop are one shove), with how long it lasted and its peak.
+2. Either shove past its limit, in either direction, counts. The limits are `shove_x_mps2` and `shove_z_mps2` in `zeroing_limits` and `compression_limits`, 1.5 m/s², checked on the bench like the tilt limits and still to check against compressions on a manikin.
+3. Each shove is one line in the run's log when it starts and one when it's over (after `SHOVE_MERGE_SEC` of passing reads, so a push and its stop are one shove), with how long it lasted and its peak.
 
-It's log only: there's no error code or state for a shove yet, so nothing stops compressions. What it can't see: a slow slide (it barely accelerates). And an accelerometer can't tell a quick change of lean from a shove, nor a hard shove from a lean until the stop cancels it, so either check can briefly react to the other's movement. `python scripts/movement_check.py` shows both checks live.
+With `SHOVE_CHECK_ENABLED` in `src/sensing.py` set to `True`, a shove returns `ERROR_IMU_SHOVE`, which `src/main.py` handles like a kneel failure: the KNEEL_FAILURE state pauses compressions, plays the kneel failure prompt and waits for Next, then goes back to ALIGNMENT and on through zeroing, which takes a new tilt baseline. If a kneel failure and a shove show up on the same read, the kneel failure is the one reported. `SHOVE_CHECK_ENABLED` is `False` for now, like `KNEEL_CHECK_ENABLED`: shoves are only logged (the `shove_enforced` column says which), and each run logs a warning at startup. **While it's off, only run on the bench or a manikin, with someone on the Pause button.**
+
+What it can't see: a slow slide (it barely accelerates). And an accelerometer can't tell a quick change of lean from a shove, nor a hard shove from a lean until the stop cancels it, so either check can briefly react to the other's movement. `python scripts/movement_check.py` shows both checks live.
 
 ## Bench and bring-up scripts
 

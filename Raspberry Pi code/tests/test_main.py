@@ -102,7 +102,7 @@ def _cascade_fakes(modules, next_pressed=True, pause_pressed=True,
 # -------------------- static routing tables --------------------
 
 def test_error_state_map_routes_expected_errors_to_states(monkeypatch):
-    """Every recoverable error routes to ABORT except the kneel failure, which routes
+    """Every recoverable error routes to ABORT except the kneel failure and a shove, which route
     to KNEEL_FAILURE so the operator can re-confirm alignment before resuming."""
     install_fake_main_modules(monkeypatch)
     import main
@@ -114,6 +114,7 @@ def test_error_state_map_routes_expected_errors_to_states(monkeypatch):
     assert main.ERROR_STATE_MAP[ErrorCode.ERROR_MOTOR_FAILURE] == CPRState.ABORT
     assert main.ERROR_STATE_MAP[ErrorCode.ERROR_PYGAME_FAILURE] == CPRState.ABORT
     assert main.ERROR_STATE_MAP[ErrorCode.ERROR_IMU_KNEEL_FAILURE] == CPRState.KNEEL_FAILURE
+    assert main.ERROR_STATE_MAP[ErrorCode.ERROR_IMU_SHOVE] == CPRState.KNEEL_FAILURE
 
 
 def test_fatal_errors_contains_expected_terminal_codes(monkeypatch):
@@ -909,6 +910,38 @@ def test_main_flow_imu_kneel_during_pause_routes_to_kneel_failure(monkeypatch):
     alignment_entries = set_image_audio.calls.count(
         (main.HMI.Image.ALIGNMENT, main.HMI.AudioPrompt.ALIGNMENT)
     )
+    assert alignment_entries >= 2
+
+
+@pytest.mark.parametrize("during", ["zeroing", "compression"])
+def test_main_flow_shove_routes_to_kneel_failure(monkeypatch, during):
+    """A shove (ERROR_IMU_SHOVE, passed through by actuation like a kneel failure) gets the kneel failure's recovery."""
+    modules = install_fake_main_modules(monkeypatch)
+    if during == "zeroing":
+        set_image_audio = _cascade_fakes(modules, zeroing_result=ErrorCode.ERROR_IMU_SHOVE)
+    else:
+        setattr(modules["actuation"], "compressions", lambda: ErrorCode.ERROR_IMU_SHOVE)
+        set_image_audio = _cascade_fakes(modules)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+
+    assert (main.HMI.Image.KNEEL_FAILURE, main.HMI.AudioPrompt.KNEEL_FAILURE) in set_image_audio.calls
+    assert (main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT) not in set_image_audio.calls
+
+
+def test_main_flow_shove_during_pause_routes_to_kneel_failure_without_looping(monkeypatch):
+    """Like test_main_flow_imu_kneel_during_pause_routes_to_kneel_failure: KNEEL_FAILURE's setup also calls
+    pause_compressions(), and a shove still showing there mustn't re-route into KNEEL_FAILURE forever."""
+    modules = install_fake_main_modules(monkeypatch)
+    setattr(modules["actuation"], "pause_compressions", lambda: ErrorCode.ERROR_IMU_SHOVE)
+    set_image_audio = _cascade_fakes(modules)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=15)
+
+    assert (main.HMI.Image.KNEEL_FAILURE, main.HMI.AudioPrompt.KNEEL_FAILURE) in set_image_audio.calls
+    alignment_entries = set_image_audio.calls.count((main.HMI.Image.ALIGNMENT, main.HMI.AudioPrompt.ALIGNMENT))
     assert alignment_entries >= 2
 
 

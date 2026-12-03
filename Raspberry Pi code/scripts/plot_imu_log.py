@@ -73,6 +73,7 @@ class Row:
     tilt_x: float | None  # degrees since the baseline. None while it was taken, and in older logs
     tilt_z: float | None
     shove_fail: bool  # the shove check's verdict, False in logs from before it
+    shove_enforced: bool  # whether a shove stopped compressions (SHOVE_CHECK_ENABLED), False in logs from before it
     shove_x: float | None  # m/s^2. None while the tilt baseline was taken, and in older logs
     shove_z: float | None
     motor_pos_m: float | None
@@ -147,6 +148,7 @@ def load(path: Path) -> tuple[list[Row], int, int, bool]:
                 tilt_x=_optional_float(record.get("tilt_x_deg")),
                 tilt_z=_optional_float(record.get("tilt_z_deg")),
                 shove_fail=record.get("shove_check") == "fail",
+                shove_enforced=record.get("shove_enforced") == "1",
                 shove_x=_optional_float(record.get("shove_x_mps2")),
                 shove_z=_optional_float(record.get("shove_z_mps2")),
                 motor_pos_m=_optional_float(record["motor_pos_m"]),
@@ -247,7 +249,9 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
                  + (f". {wait_rows} rows taking the tilt baseline" if wait_rows else ""))
     if has_shove(rows):
         shoves = shove_spans(segments)
-        lines.append(f"  shove check  log only, {len(shoves)} shove{'' if len(shoves) == 1 else 's'} past the limits"
+        shove_enforced = {row.shove_enforced for row in rows}
+        mode_text = "enforced" if shove_enforced == {True} else "log only" if shove_enforced == {False} else "mixed"
+        lines.append(f"  shove check  {mode_text}, {len(shoves)} shove{'' if len(shoves) == 1 else 's'} past the limits"
                      + (f" ({sum(row.shove_fail for row in rows)} rows), first at {shoves[0][0]:.2f} s" if shoves else ""))
 
     lines.append("")
@@ -404,7 +408,9 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
         Patch(color=KNEEL_FAIL_COLOR, label=f"Kneel check failing ({'enforced' if enforced else 'log only'})"),
     ]
     if has_shove(rows):
-        handles.append(Patch(color=SHOVE_COLOR, label="Shove past the limits (log only)"))
+        shove_enforced = all(row.shove_enforced for row in rows)
+        handles.append(Patch(color=SHOVE_COLOR,
+                             label=f"Shove past the limits ({'enforced' if shove_enforced else 'log only'})"))
     fig.legend(handles=handles, loc="outside upper right", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY,
                ncols=len(handles))
     fig.suptitle(path.name, x=0.01, ha="left", fontsize=11, color=TEXT_PRIMARY)

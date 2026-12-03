@@ -15,7 +15,7 @@ averaging and the compression limits.
 Device axes: x along the body toward end A, y up, z across the body to the right when facing end A. Tilt is in degrees
 since the baseline, positive when the top leans toward end A (x) / to the right (z). Shove is in m/s^2, positive while
 the frame speeds up toward end A (x) / to the right (z): a push reads one sign, then the other as it stops.
-The verdicts are shown whatever KNEEL_CHECK_ENABLED is set to (the shove check is log only in main.py for now). Every
+The verdicts are shown whatever KNEEL_CHECK_ENABLED and SHOVE_CHECK_ENABLED are set to; nothing is stopped here. Every
 read also goes to Logs/imu_movement_check_<timestamp>.csv, which scripts/plot_imu_log.py plots (its motor columns are
 blank or 0, there's no motor here).
 

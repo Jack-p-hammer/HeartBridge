@@ -108,7 +108,11 @@ Format: `case -> result`.
   trips. through read_sensors() (patched sensing.time.monotonic): a push and
   its stop are one "shove detected" and one "shove over" log line, rows past
   the limit are "fail" in shove_check, and reads still return NORMAL_OPERATION
-  (log only).
+  (log only). SHOVE_CHECK_ENABLED on (patched _shove_mps2) -> ERROR_IMU_SHOVE in
+  zeroing, compressions and pause, shove_enforced 1 in the log; off ->
+  NORMAL_OPERATION, shove_enforced 0. a kneel failure on the same read ->
+  ERROR_IMU_KNEEL_FAILURE. chest contact while zeroing -> ZEROING_FINISHED.
+  enforced, a shove is one ERROR log line. init warns while it's off.
   reset_tilt_baseline() -> the next read is the new baseline.
 - zero_position(): zeroing finished -> rotary position captured, absolute
   zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
@@ -186,6 +190,9 @@ Format: `case -> result`.
   failure -> NORMAL_OPERATION / ERROR_SENSOR_FAILURE / ERROR_MOTOR_FAILURE.
   IMU kneel failure (tipped past the limit, KNEEL_CHECK_ENABLED on) -> passed through unchanged, not
   ERROR_SENSOR_FAILURE.
+  ERROR_IMU_SHOVE from read_sensors() -> passed through unchanged by
+  compressions(), the deprecated streamed one and pause_compressions(), and by
+  zeroing() in each stage, which stops that stage's motion.
   pigpio failure in the stepper update -> ERROR_MOTOR_FAILURE.
 - abort_compressions(): no sensing init needed -> NORMAL_OPERATION.
 - stepper.set_target(): out of travel, NaN, non-positive velocity, or wrong
@@ -193,8 +200,8 @@ Format: `case -> result`.
 - retract_carriage(): pigpio failure -> ERROR_MOTOR_FAILURE, never raises.
 
 ### Main-state tests
-- ERROR_STATE_MAP: each recoverable error -> ABORT, except IMU kneel ->
-  KNEEL_FAILURE. FATAL_ERRORS = {EXIT_UNKNOWN, ERROR_PYGAME_INIT_FAILURE,
+- ERROR_STATE_MAP: each recoverable error -> ABORT, except IMU kneel and
+  shove -> KNEEL_FAILURE. FATAL_ERRORS = {EXIT_UNKNOWN, ERROR_PYGAME_INIT_FAILURE,
   ERROR_PI_DAEMON_FAILURE, ERROR_UNKNOWN_IMAGE}, disjoint from
   ERROR_STATE_MAP.
 - Fatal fast exit: HMI init failure / unknown image / pigpio daemon failure
@@ -211,14 +218,14 @@ Format: `case -> result`.
 - Error routing: battery failure in STARTUP; zeroing or sensor failure in
   ZEROING; sensor failure in COMPRESSION/PAUSE -> ABORT. clear_screen()
   failure in WAIT -> ABORT. IMU kneel in ZEROING/COMPRESSION/PAUSE ->
-  KNEEL_FAILURE.
+  KNEEL_FAILURE. a shove in ZEROING/COMPRESSION -> KNEEL_FAILURE, not ABORT.
 - PAUSE: pause_compressions() once in setup, abort_compressions() never
   (plunger holds at the zeroed position, not the top of the ball screw).
 - COMPRESSION: every entry, including a resume from PAUSE, calls
   init_compressions() (waveform restarts at the top of the stroke).
 - WAIT: clear_screen() on every entry, at power-up and after a reset.
-- KNEEL_FAILURE setup: repeated IMU kneel from pause_compressions() ->
-  screen still shown, no loop. any other error -> ABORT.
+- KNEEL_FAILURE setup: repeated IMU kneel or shove from pause_compressions()
+  -> screen still shown, no loop, Next -> ALIGNMENT. any other error -> ABORT.
 - KNEEL_FAILURE loop: no Next press -> stays put, no ALIGNMENT transition,
   pause_compressions() not called again (only user acknowledgement is
   needed, no ongoing sensor/actuation monitoring).

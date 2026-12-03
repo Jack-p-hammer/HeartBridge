@@ -813,6 +813,7 @@ def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, m
     import time
     import types
     import sensing
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", False)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     now = [0.0]
     monkeypatch.setattr(sensing, "time", types.SimpleNamespace(monotonic=lambda: now[0], time=time.time,
@@ -831,7 +832,8 @@ def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, m
     reads(LEVEL_ACCEL, sensing.SHOVE_MERGE_SEC + 0.1)
     sensing.close_imu_log()
 
-    messages = [record.getMessage() for record in caplog.records if "IMU shove" in record.getMessage()]
+    messages = [record.getMessage() for record in caplog.records
+                if record.getMessage().startswith(("IMU shove detected", "IMU shove over"))]
     assert len(messages) == 2
     assert messages[0].startswith("IMU shove detected (log only")
     assert messages[1].startswith("IMU shove over")
@@ -844,6 +846,80 @@ def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, m
     failing = [row for row in values if row["shove_check"] == "fail"]
     assert failing and all(abs(float(row["shove_x_mps2"])) > sensing.compression_limits.shove_x_mps2
                            for row in failing)
+    assert all(row["shove_enforced"] == "0" for row in values)
+
+
+SHOVE = (-5.0, 0.0)  # a hard shove away from end A, for a patched _shove_mps2()
+
+
+@pytest.mark.parametrize("enforced, expected", [(True, ErrorCode.ERROR_IMU_SHOVE), (False, ErrorCode.NORMAL_OPERATION)])
+@pytest.mark.parametrize("control_mode", [ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT])
+def test_read_sensors_reports_a_shove_only_with_the_shove_check_on(hardware, tmp_path, monkeypatch, instant_tilt,
+                                                                    enforced, expected, control_mode):
+    """With SHOVE_CHECK_ENABLED, a shove is returned for main.py to handle like a kneel failure. Off, it's only logged."""
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", enforced)
+    init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
+    sensing.read_sensors(control_mode)  # level baseline
+    monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
+
+    assert sensing.read_sensors(control_mode) == expected
+    sensing.close_imu_log()
+
+    header, _baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
+    values = dict(zip(header, row))
+    assert values["shove_check"] == "fail"
+    assert values["shove_enforced"] == ("1" if enforced else "0")
+
+
+def test_a_kneel_failure_is_reported_over_a_shove_on_the_same_read(hardware, monkeypatch, instant_tilt):
+    """Both end up in the KNEEL_FAILURE state, and the kneel failure is the one the error code names."""
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
+    hardware.imu.acceleration = tilted_accel(10.0)
+
+    assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+
+
+def test_chest_contact_outranks_a_shove_while_zeroing(hardware, monkeypatch, instant_tilt):
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.ZEROING)  # level baseline
+    monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
+    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
+
+    assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
+
+
+def test_enforced_shove_check_logs_each_shove_as_an_error(hardware, monkeypatch, caplog, instant_tilt):
+    import logging
+    sensing = instant_tilt
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", True)
+    init_sensing(sensing, _fake_controller(), hardware)
+    sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
+    monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
+    caplog.clear()
+
+    for _ in range(3):
+        sensing.read_sensors(ControlMode.COMPRESSIONS)
+
+    shoves = [record for record in caplog.records if record.getMessage().startswith("IMU shove detected")]
+    assert len(shoves) == 1  # one shove, however many reads it lasts
+    assert shoves[0].levelno == logging.ERROR and "log only" not in shoves[0].getMessage()
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+def test_init_sensors_warns_while_the_shove_check_is_off(hardware, monkeypatch, caplog, enforced):
+    import sensing
+    monkeypatch.setattr(sensing, "SHOVE_CHECK_ENABLED", enforced)
+
+    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
+    assert ("IMU shove check is OFF" in caplog.text) == (not enforced)
 
 
 # -------------------- IMU log and the log-only kneel check --------------------

@@ -1306,6 +1306,36 @@ def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, instan
     assert actuation.compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
 
+def test_compressions_and_pause_pass_a_shove_through(hardware, monkeypatch):
+    """ERROR_IMU_SHOVE passes through as-is like a kneel failure, for main.py to send to KNEEL_FAILURE, instead of
+    becoming ERROR_SENSOR_FAILURE (ABORT)."""
+    import actuation
+    import sensing
+    actuation.init_motor()
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+
+    assert actuation.compressions() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.compressions_streamed_deprecated() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.pause_compressions() == ErrorCode.ERROR_IMU_SHOVE
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
+def test_zeroing_passes_a_shove_through_and_stops_each_stage(hardware, monkeypatch, instant_tilt, stage_name):
+    import stepper
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    stage = actuation.ZeroingStage[stage_name]
+    actuation._start_zeroing_stage(stage)
+    halts: list[bool] = []
+    real_halt = stepper.halt
+    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+
+    assert actuation.zeroing() == ErrorCode.ERROR_IMU_SHOVE
+    assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
+    assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
+
+
 def test_compressions_fails_on_motor_error(hardware):
     import time
     import actuation

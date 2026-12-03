@@ -44,6 +44,7 @@ ERROR_STATE_MAP = {
     ErrorCode.ERROR_INIT_FAILURE:           CPRState.ABORT,
     ErrorCode.ERROR_SENSOR_FAILURE:         CPRState.ABORT,
     ErrorCode.ERROR_IMU_KNEEL_FAILURE:      CPRState.KNEEL_FAILURE,
+    ErrorCode.ERROR_IMU_SHOVE:              CPRState.KNEEL_FAILURE,  # moved off position, so the same pause and realign
     ErrorCode.ERROR_ZEROING_FAILURE:        CPRState.ABORT,
     ErrorCode.ERROR_LOW_BATTERY:            CPRState.ABORT,
     ErrorCode.ERROR_MOTOR_FAILURE:          CPRState.ABORT,
@@ -353,15 +354,17 @@ def main():
             case(CPRState.KNEEL_FAILURE):
                 # Setup
                 if state != prev_state:
-                    logging.warning("Kneel failure tripped")
+                    logging.warning("Kneel failure tripped (the kneel check or a shove, see the error above)")
                     # Bank the interrupted run into the CPR timer, like a pause, if compressions were running
                     if compression_start is not None:
                         cpr_elapsed_sec += time.monotonic() - compression_start
                         compression_start = None
                         logging.info(f"CPR stopped by kneel failure at {cpr_elapsed_sec:.1f} s total")
 
+                    # The kneel failure or shove that got here can still be showing, so neither re-routes here
                     error = actuation.pause_compressions()
-                    if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE): continue
+                    if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE,
+                                     ErrorCode.ERROR_IMU_SHOVE): continue
 
                     error = HMI.set_image_audio(HMI.Image.KNEEL_FAILURE, HMI.AudioPrompt.KNEEL_FAILURE)
                     if error != ErrorCode.NORMAL_OPERATION: continue

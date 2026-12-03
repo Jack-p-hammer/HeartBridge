@@ -12,16 +12,17 @@ averaging and the compression limits.
        shove check has passed for sensing.SHOVE_MERGE_SEC, so a push and its stop count as one), with its peak.
     4. Ctrl+C stops it and prints the largest tilt and shove seen.
 
-Tilt is in degrees since the baseline, positive when the top leans toward end A / toward device_y. Shove is in m/s^2,
-positive while the frame speeds up toward end A / toward device_y: a push reads one sign, then the other as it stops.
+Device axes: x along the body toward end A, y up, z across the body to the right when facing end A. Tilt is in degrees
+since the baseline, positive when the top leans toward end A (x) / to the right (z). Shove is in m/s^2, positive while
+the frame speeds up toward end A (x) / to the right (z): a push reads one sign, then the other as it stops.
 The verdicts are shown whatever KNEEL_CHECK_ENABLED is set to (the shove check is log only in main.py for now). Every
 read also goes to Logs/imu_movement_check_<timestamp>.csv, which scripts/plot_imu_log.py plots (its motor columns are
 blank or 0, there's no motor here).
 
 Usage (from the Raspberry Pi code folder, on the Pi, with src/main.py not running):
     python scripts/movement_check.py
-    python scripts/movement_check.py --tilt-x 4 --tilt-y 6        # other tilt limits, degrees
-    python scripts/movement_check.py --shove-x 2 --shove-y 2.5    # other shove limits, m/s^2
+    python scripts/movement_check.py --tilt-x 4 --tilt-z 6        # other tilt limits, degrees
+    python scripts/movement_check.py --shove-x 2 --shove-z 2.5    # other shove limits, m/s^2
     python scripts/movement_check.py --no-log                     # don't write the CSV
 """
 
@@ -84,9 +85,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the kneel (tilt) and shove checks on their own and print what "
                                                  "they see.")
     parser.add_argument("--tilt-x", type=float, help="tilt limit along device_x, degrees (default: sensing.py's)")
-    parser.add_argument("--tilt-y", type=float, help="tilt limit along device_y, degrees (default: sensing.py's)")
+    parser.add_argument("--tilt-z", type=float, help="tilt limit along device_z, degrees (default: sensing.py's)")
     parser.add_argument("--shove-x", type=float, help="shove limit along device_x, m/s^2 (default: sensing.py's)")
-    parser.add_argument("--shove-y", type=float, help="shove limit along device_y, m/s^2 (default: sensing.py's)")
+    parser.add_argument("--shove-z", type=float, help="shove limit along device_z, m/s^2 (default: sensing.py's)")
     parser.add_argument("--no-log", action="store_true", help="don't write the CSV log")
     args = parser.parse_args()
 
@@ -95,19 +96,19 @@ def main() -> None:
     defaults: sensing.SensorLimits = sensing.compression_limits
     limits = sensing.SensorLimits(
         tilt_x_deg=args.tilt_x if args.tilt_x is not None else defaults.tilt_x_deg,
-        tilt_y_deg=args.tilt_y if args.tilt_y is not None else defaults.tilt_y_deg,
+        tilt_z_deg=args.tilt_z if args.tilt_z is not None else defaults.tilt_z_deg,
         shove_x_mps2=args.shove_x if args.shove_x is not None else defaults.shove_x_mps2,
-        shove_y_mps2=args.shove_y if args.shove_y is not None else defaults.shove_y_mps2,
+        shove_z_mps2=args.shove_z if args.shove_z is not None else defaults.shove_z_mps2,
     )
 
     log_path: Path | None = setup(not args.no_log)
     if log_path is not None:
         print(f"Logging every read to {log_path}")
-    print(f"Kneel check: tilt limits +-{limits.tilt_x_deg:g} deg along device_x, +-{limits.tilt_y_deg:g} deg along "
-          f"device_y. Baseline: the first {sensing.TILT_BASELINE_SEC:g} s, tilt averaged over the last "
+    print(f"Kneel check: tilt limits +-{limits.tilt_x_deg:g} deg along device_x, +-{limits.tilt_z_deg:g} deg along "
+          f"device_z. Baseline: the first {sensing.TILT_BASELINE_SEC:g} s, tilt averaged over the last "
           f"{sensing.TILT_AVERAGE_SEC:.2f} s")
-    print(f"Shove check: limits +-{limits.shove_x_mps2:g} m/s^2 along device_x, +-{limits.shove_y_mps2:g} m/s^2 along "
-          f"device_y. The last {sensing.SHOVE_AVERAGE_SEC:g} s of reads minus the tilt average")
+    print(f"Shove check: limits +-{limits.shove_x_mps2:g} m/s^2 along device_x, +-{limits.shove_z_mps2:g} m/s^2 along "
+          f"device_z. The last {sensing.SHOVE_AVERAGE_SEC:g} s of reads minus the tilt average")
     input("\nPlace the frame, then press Enter to simulate compressions starting (Ctrl+C stops)...")
 
     sensing.reset_tilt_baseline()
@@ -125,8 +126,8 @@ def main() -> None:
     shove_last_seen: float = 0.0
     shove_peak: list[float] = [0.0, 0.0]  # the current shove's largest reading, signed
 
-    print(f"\n{'time':>7}  {'IMU x/y/z m/s^2':^20}  {'device x/y/z m/s^2':^20}  {'tilt x/y deg':^15}  kneel  "
-          f"{'shove x/y m/s^2':^15}  shove")
+    print(f"\n{'time':>7}  {'IMU x/y/z m/s^2':^20}  {'device x/y/z m/s^2':^20}  {'tilt x/z deg':^15}  kneel  "
+          f"{'shove x/z m/s^2':^15}  shove")
     try:
         while True:
             tick_start: float = time.monotonic()
@@ -178,7 +179,7 @@ def main() -> None:
             elif shove_active and tick_start - shove_last_seen >= sensing.SHOVE_MERGE_SEC:
                 shove_active = False
                 notes.append(f"shove over: past the limits for {shove_last_seen - shove_start:.2f} s, peak "
-                             f"{shove_peak[0]:+.2f} along device_x, {shove_peak[1]:+.2f} along device_y")
+                             f"{shove_peak[0]:+.2f} along device_x, {shove_peak[1]:+.2f} along device_z")
 
             if tick_start >= next_print or notes:
                 device = sensing._to_device_axes(accel)
@@ -197,9 +198,9 @@ def main() -> None:
 
     elapsed: float = time.monotonic() - start
     print(f"\nStopped after {elapsed:.1f} s, {reads} reads ({reads / elapsed if elapsed > 0 else 0:.0f} a second).")
-    print(f"  Tilt:  largest {max_tilt[0]:.2f} deg along device_x, {max_tilt[1]:.2f} deg along device_y. "
+    print(f"  Tilt:  largest {max_tilt[0]:.2f} deg along device_x, {max_tilt[1]:.2f} deg along device_z. "
           f"{kneel_failed_reads} reads failed the kneel check")
-    print(f"  Shove: largest {max_shove[0]:.2f} m/s^2 along device_x, {max_shove[1]:.2f} m/s^2 along device_y. "
+    print(f"  Shove: largest {max_shove[0]:.2f} m/s^2 along device_x, {max_shove[1]:.2f} m/s^2 along device_z. "
           f"{shoves} shove{'' if shoves == 1 else 's'} past the limits")
     if log_path is not None:
         print(f"Log: {log_path} (plot it with python scripts/plot_imu_log.py {log_path.relative_to(LOG_DIR.parent)})")

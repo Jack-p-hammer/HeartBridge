@@ -93,7 +93,7 @@ Running over SSH works: if no display is set, the screen and audio are sent to t
 
 ## IMU logs
 
-Each run of `src/main.py` writes every IMU read during zeroing, compressions and pause to `Logs/imu_<timestamp>.csv`, with the same timestamp as that run's `heartBridge_<timestamp>.log`. A row is one read, one per main loop tick (about 50 a second): the time, the mode, the kneel check's verdict, the accelerometer reading in the IMU's axes (`ax`, `ay`, `az`) and in the frame's axes (`dev_x`, `dev_y`, `dev_z`, see [IMU mount calibration](#imu-mount-calibration)), the tilt since the frame was placed (`tilt_x_deg`, `tilt_y_deg`), the shove check's verdict and reading (`shove_check`, `shove_x_mps2`, `shove_y_mps2`, see [Shove check](#shove-check-log-only)), and the plunger position and motor current at that moment. Demo runs don't write one.
+Each run of `src/main.py` writes every IMU read during zeroing, compressions and pause to `Logs/imu_<timestamp>.csv`, with the same timestamp as that run's `heartBridge_<timestamp>.log`. A row is one read, one per main loop tick (about 50 a second): the time, the mode, the kneel check's verdict, the accelerometer reading in the IMU's axes (`ax`, `ay`, `az`) and in the frame's axes (`dev_x`, `dev_y`, `dev_z`, see [IMU mount calibration](#imu-mount-calibration)), the tilt since the frame was placed (`tilt_x_deg`, `tilt_z_deg`), the shove check's verdict and reading (`shove_check`, `shove_x_mps2`, `shove_z_mps2`, see [Shove check](#shove-check-log-only)), and the plunger position and motor current at that moment. Demo runs don't write one.
 
 To look at a run:
 
@@ -112,22 +112,24 @@ It prints a summary (rate, gaps, kneel check failures and shoves, and the tilt, 
 The code works in the frame's own axes, not the IMU's, so it doesn't matter how the IMU is mounted:
 
 - `device_x`: along the body, toward the end of the frame marked "A"
-- `device_y`: across the body, to the left when standing at the plunger facing end A
-- `device_z`: up
+- `device_y`: up
+- `device_z`: across the body, to the right when standing at the plunger facing end A
 
-`imu_mount.json` holds these axes as measured by `python scripts/imu_mount_calibrate.py`, which walks through standing the frame flat and tipping it each way. `src/main.py` doesn't start without a valid `imu_mount.json`. Run the calibration again whenever the IMU or its board is remounted, and commit the new file.
+They're right-handed. With the IMU as it's mounted now, they're close to the IMU's own −X, −Y and +Z.
 
-The frame works either way round on a patient, so end A can face the head or the feet. Everything along `device_x` and `device_y` treats both directions alike.
+`imu_mount.json` holds these axes as measured by `python scripts/imu_mount_calibrate.py`, which walks through standing the frame flat and tipping it each way. `src/main.py` doesn't start without a valid `imu_mount.json`. Run the calibration again whenever the IMU or its board is remounted, and commit the new file. Files from before the axes were renamed (when `device_y` was across and `device_z` up) have no `axes_version` and are refused, since their axes would load with the wrong meanings.
+
+The frame works either way round on a patient, so end A can face the head or the feet. Everything along `device_x` and `device_z` treats both directions alike.
 
 ### Kneel check: tilt since the frame was placed
 
 The kneel check watches how far the frame tips once it's on the patient:
 
 1. When zeroing starts (frame placed, rescuers on the knee pads), the first `TILT_BASELINE_SEC` of reads are averaged into a baseline. The `kneel_check` column reads `wait` until then.
-2. On every read after that, the reading averaged over the last `TILT_AVERAGE_SEC` is compared with the baseline: the tilt along `device_x` (toward either end) and along `device_y` (toward either side). `TILT_AVERAGE_SEC` is exactly two compressions at 110 a minute, so the compressions' shaking cancels out of the average; keep it a whole number of compressions if the rate changes. A wait between reads (COMPRESSION_PREP, a pause) counts as at most `TILT_MAX_STEP_SEC`, so the average carries on from the last reads instead of starting over from a few shaken ones.
+2. On every read after that, the reading averaged over the last `TILT_AVERAGE_SEC` is compared with the baseline: the tilt along `device_x` (toward either end) and along `device_z` (toward either side). `TILT_AVERAGE_SEC` is exactly two compressions at 110 a minute, so the compressions' shaking cancels out of the average; keep it a whole number of compressions if the rate changes. A wait between reads (COMPRESSION_PREP, a pause) counts as at most `TILT_MAX_STEP_SEC`, so the average carries on from the last reads instead of starting over from a few shaken ones.
 3. Either tilt past its limit, in either direction, is a kneel failure. The limits are in degrees, per mode: `zeroing_limits` and `compression_limits` in `src/sensing.py` (pause uses the compression limits).
 
-The limits are placeholders (5°) until they're set from manikin data, the `tilt_x_deg` and `tilt_y_deg` columns of the IMU log, with the frame both ways round.
+The limits are placeholders (5°) until they're set from manikin data, the `tilt_x_deg` and `tilt_z_deg` columns of the IMU log, with the frame both ways round.
 
 ### Kneel check: log only for now
 
@@ -139,8 +141,8 @@ The limits are placeholders (5°) until they're set from manikin data, the `tilt
 
 The shove check looks for the frame being pushed along the floor. On every read, once the tilt baseline is taken:
 
-1. The reading averaged over the last `SHOVE_AVERAGE_SEC` (0.1 s), minus the tilt average over `TILT_AVERAGE_SEC` (gravity plus any slow lean), along `device_x` and `device_y`, is the shove in m/s². A push reads one sign while the frame speeds up, then the other as it stops. Positive is toward end A / toward `device_y`.
-2. Either shove past its limit, in either direction, counts. The limits are `shove_x_mps2` and `shove_y_mps2` in `zeroing_limits` and `compression_limits`, placeholders (1.5 m/s²) until they're set from manikin data.
+1. The reading averaged over the last `SHOVE_AVERAGE_SEC` (0.1 s), minus the tilt average over `TILT_AVERAGE_SEC` (gravity plus any slow lean), along `device_x` and `device_z`, is the shove in m/s². A push reads one sign while the frame speeds up, then the other as it stops. Positive is toward end A / to the right of end A.
+2. Either shove past its limit, in either direction, counts. The limits are `shove_x_mps2` and `shove_z_mps2` in `zeroing_limits` and `compression_limits`, placeholders (1.5 m/s²) until they're set from manikin data.
 3. Each shove is one warning in the run's log when it starts and one line when it's over (after `SHOVE_MERGE_SEC` of passing reads, so a push and its stop are one shove), with how long it lasted and its peak.
 
 It's log only: there's no error code or state for a shove yet, so nothing stops compressions. What it can't see: a slow slide (it barely accelerates). And an accelerometer can't tell a quick change of lean from a shove, nor a hard shove from a lean until the stop cancels it, so either check can briefly react to the other's movement. `python scripts/movement_check.py` shows both checks live.
@@ -158,6 +160,6 @@ Run these the same way, e.g. `python3 scripts/slow_jog.py`.
   - `I2C_scanner.py`: list devices on the I2C bus
   - `imu_calibrate.py`: one-time BNO085 accelerometer calibration, saved to the IMU's flash. Holds the board on each of its 6 faces, and prints the gravity reading before and after
   - `imu_mount_calibrate.py`: measures how the IMU sits in the frame and saves it to `imu_mount.json`, see [IMU mount calibration](#imu-mount-calibration)
-  - `movement_check.py`: runs the kneel (tilt) and shove checks on their own, without the state machine or motor. Press Enter to simulate compressions starting, then it prints the IMU reading, the tilt and the shove, and both checks' verdicts until Ctrl+C. `--tilt-x`/`--tilt-y` and `--shove-x`/`--shove-y` try other limits. Logs to `Logs/imu_movement_check_<timestamp>.csv`
+  - `movement_check.py`: runs the kneel (tilt) and shove checks on their own, without the state machine or motor. Press Enter to simulate compressions starting, then it prints the IMU reading, the tilt and the shove, and both checks' verdicts until Ctrl+C. `--tilt-x`/`--tilt-z` and `--shove-x`/`--shove-z` try other limits. Logs to `Logs/imu_movement_check_<timestamp>.csv`
   - `plot_imu_log.py`: summarize and plot an IMU log, see [IMU logs](#imu-logs)
 - `PCB validation/`: board validation checks for the buttons, force sensor and lasers

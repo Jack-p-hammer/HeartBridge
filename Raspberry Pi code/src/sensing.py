@@ -13,9 +13,9 @@ The kneel check is a tilt check. Readings are turned into the frame's own axes w
 (imu_mount.json), and the frame's tilt since it was placed on the patient is compared with limits per control mode, see
 _update_tilt() and check_sensor_error().
 
-The shove check looks for the frame being pushed along the floor: a quick acceleration along device_x or device_y, with
-gravity and any slow lean taken out, compared with limits per control mode. Log only for now, see _shove_mps2() and
-shove_detected().
+The shove check looks for the frame being pushed along the floor: a quick acceleration along device_x (along the body)
+or device_z (across it), with gravity and any slow lean taken out, compared with limits per control mode. Log only for
+now, see _shove_mps2() and shove_detected().
 
 BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_zero_position VARIABLES
 """
@@ -101,14 +101,14 @@ _spike_count: int = 0  # consecutive samples above the threshold
 @dataclasses.dataclass()
 class SensorLimits:
     tilt_x_deg: float  # most |tilt| along device_x, toward either end of the frame
-    tilt_y_deg: float  # most |tilt| along device_y, toward either side
+    tilt_z_deg: float  # most |tilt| along device_z, toward either side
     shove_x_mps2: float = math.inf  # most |shove| along device_x (along the body). inf turns the shove check off
-    shove_y_mps2: float = math.inf  # most |shove| along device_y (across the body)
+    shove_z_mps2: float = math.inf  # most |shove| along device_z (across the body)
 
-# TODO: Placeholders. Set them from manikin data, the tilt_x_deg/tilt_y_deg and shove_x_mps2/shove_y_mps2 columns of
+# TODO: Placeholders. Set them from manikin data, the tilt_x_deg/tilt_z_deg and shove_x_mps2/shove_z_mps2 columns of
 # the IMU log (scripts/plot_imu_log.py summarizes them per mode, and scripts/movement_check.py shows them live)
-zeroing_limits = SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0, shove_x_mps2=1.5, shove_y_mps2=1.5)
-compression_limits = SensorLimits(tilt_x_deg=5.0, tilt_y_deg=5.0, shove_x_mps2=1.5, shove_y_mps2=1.5)
+zeroing_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=1.5, shove_z_mps2=1.5)
+compression_limits = SensorLimits(tilt_x_deg=5.0, tilt_z_deg=5.0, shove_x_mps2=1.5, shove_z_mps2=1.5)
 
 # While False, the kneel check still runs and goes to the IMU log, but a failure doesn't stop compressions. Off while
 # collecting data to set real limits (the current ones are placeholders), so only run on the bench or a manikin
@@ -125,9 +125,13 @@ GRAVITY_MPS2: float = 9.81
 IMU_ZERO_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 the at-rest magnitude may be off by
 IMU_ZERO_SAMPLES: int = 10  # reads averaged, one per IMU_REPORT_INTERVAL_US, to smooth out sensor noise
 
-# Device axes from the IMU mount calibration (scripts/imu_mount_calibrate.py), unit vectors in IMU axes: device_x toward
-# end A of the frame, device_y left when facing end A, device_z up. Readings are turned into device axes with them
+# Device axes from the IMU mount calibration (scripts/imu_mount_calibrate.py), unit vectors in IMU axes, right-handed:
+# device_x along the body toward end A of the frame, device_y up, device_z across the body to the right when facing
+# end A. Readings are turned into device axes with them
 IMU_MOUNT_FILE: Path = Path(__file__).resolve().parent.parent / "imu_mount.json"
+# The file's "axes_version". Files without it are from before the axes were renamed (device_y across and left, device_z
+# up), which would load as valid axes with the wrong meanings, so they're refused
+IMU_MOUNT_AXES_VERSION: int = 2
 IMU_MOUNT_TOLERANCE: float = 0.02  # most the axes may be off unit length, or off perpendicular (as a dot product)
 
 # Tilt: the gravity direction averaged over the last TILT_AVERAGE_SEC of reads, compared with the baseline averaged over
@@ -141,7 +145,7 @@ TILT_AVERAGE_SEC: float = 2 * 60.0 / 110.0
 TILT_MAX_STEP_SEC: float = 0.25
 
 # Shove: the reading averaged over the last SHOVE_AVERAGE_SEC, minus the tilt average over TILT_AVERAGE_SEC (gravity plus
-# any slow lean), along device_x and device_y. What's left is how hard the frame is accelerating along the floor. A shove
+# any slow lean), along device_x and device_z. What's left is how hard the frame is accelerating along the floor. A shove
 # reads one sign while the frame speeds up and the other as it stops. A slow slide barely accelerates, so this misses
 # it; and a quick change of lean looks like a shove for a moment, since an accelerometer can't tell the two apart.
 # Log only for now: nothing stops compressions on a shove, there's no error code or state for one yet
@@ -160,11 +164,11 @@ IMU_LOG_COLUMNS: list[str] = [
     "kneel_enforced",  # 1 if a failure stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
     "shove_check",     # "pass" or "fail" (a shove past the mode's limit), or "wait" while the tilt baseline is taken
     "ax", "ay", "az",  # accelerometer, m/s^2, in IMU axes
-    "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_MOUNT_FILE), m/s^2
+    "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_MOUNT_FILE), m/s^2. dev_y is up
     "tilt_x_deg",      # tilt since the baseline along device_x, positive toward end A. Blank while the baseline is taken
-    "tilt_y_deg",      # tilt since the baseline along device_y, positive toward device_y. Blank while the baseline is taken
+    "tilt_z_deg",      # tilt since the baseline along device_z, positive toward the right of end A. Blank likewise
     "shove_x_mps2",    # shove along device_x, m/s^2, positive while accelerating toward end A. Blank like tilt_x_deg
-    "shove_y_mps2",    # shove along device_y, m/s^2, positive while accelerating toward device_y. Blank like tilt_y_deg
+    "shove_z_mps2",    # shove along device_z, m/s^2, positive while accelerating to the right of end A. Blank likewise
     "motor_pos_m",     # plunger travel down from the startup position (rotary absolute zero), meters
     "motor_iq_a",      # motor q-axis current, amps. Blank if the motor controller can't give one
 ]
@@ -185,7 +189,7 @@ _tilt_window: collections.deque[tuple[float, tuple[float, float, float]]] = coll
 _tilt_baseline_start: float | None = None  # tilt clock time of the first baseline read, None before one
 _tilt_baseline_sum: list[float] = [0.0, 0.0, 0.0]
 _tilt_baseline_count: int = 0
-_tilt_baseline_deg: tuple[float, float] | None = None  # baseline angles (x, y), None while the baseline is taken
+_tilt_baseline_deg: tuple[float, float] | None = None  # baseline angles (x, z), None while the baseline is taken
 _tilt_clock: float = 0.0  # seconds, the clock the tilt averages run on, see TILT_MAX_STEP_SEC
 _tilt_last_read: float | None = None  # time.monotonic() of the last read added
 
@@ -193,7 +197,7 @@ _tilt_last_read: float | None = None  # time.monotonic() of the last read added
 _shove_active: bool = False  # a shove is under way: it passed the limits less than SHOVE_MERGE_SEC ago
 _shove_start: float = 0.0  # time.monotonic() of the current shove's first read past the limits
 _shove_last_seen: float = 0.0  # time.monotonic() of its latest read past the limits
-_shove_peak: list[float] = [0.0, 0.0]  # the current shove's largest reading along (device_x, device_y), signed
+_shove_peak: list[float] = [0.0, 0.0]  # the current shove's largest reading along (device_x, device_z), signed
 
 
 def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Path | None = None) -> ErrorCode:
@@ -483,7 +487,7 @@ def check_sensor_error(sensor_limits: SensorLimits, tilt: tuple[float, float] | 
 
     Args:
         sensor_limits (SensorLimits): Tilt limits for the current operation
-        tilt (tuple[float, float] | None): Tilt since the baseline in degrees (along device_x, along device_y), from
+        tilt (tuple[float, float] | None): Tilt since the baseline in degrees (along device_x, along device_z), from
             _update_tilt(). None while the baseline is taken, which passes
 
     Returns:
@@ -492,7 +496,7 @@ def check_sensor_error(sensor_limits: SensorLimits, tilt: tuple[float, float] | 
     if tilt is None:
         return ErrorCode.NORMAL_OPERATION
     # Written so NaN fails too. Logged by _report_kneel_check(), which knows whether the check is only logging
-    if not (abs(tilt[0]) <= sensor_limits.tilt_x_deg and abs(tilt[1]) <= sensor_limits.tilt_y_deg):
+    if not (abs(tilt[0]) <= sensor_limits.tilt_x_deg and abs(tilt[1]) <= sensor_limits.tilt_z_deg):
         return ErrorCode.ERROR_IMU_KNEEL_FAILURE
     return ErrorCode.NORMAL_OPERATION
 
@@ -502,7 +506,7 @@ def shove_detected(sensor_limits: SensorLimits, shove: tuple[float, float] | Non
 
     Args:
         sensor_limits (SensorLimits): Shove limits for the current operation
-        shove (tuple[float, float] | None): Shove in m/s^2 (along device_x, along device_y), from _shove_mps2(). None
+        shove (tuple[float, float] | None): Shove in m/s^2 (along device_x, along device_z), from _shove_mps2(). None
             while the tilt baseline is taken, which passes
 
     Returns:
@@ -511,7 +515,7 @@ def shove_detected(sensor_limits: SensorLimits, shove: tuple[float, float] | Non
     if shove is None:
         return False
     # Written so NaN counts as a shove too
-    return not (abs(shove[0]) <= sensor_limits.shove_x_mps2 and abs(shove[1]) <= sensor_limits.shove_y_mps2)
+    return not (abs(shove[0]) <= sensor_limits.shove_x_mps2 and abs(shove[1]) <= sensor_limits.shove_z_mps2)
 
 
 def init_contact_detection() -> None:
@@ -687,7 +691,7 @@ def _report_kneel_check(failed: bool, tilt: tuple[float, float] | None, sensor_l
     global _kneel_check_failing
     reading: str = ("no tilt yet, the baseline is being taken" if tilt is None else
                     f"tilt {tilt[0]:+.1f} deg along device_x (limit {sensor_limits.tilt_x_deg:g}), "
-                    f"{tilt[1]:+.1f} deg along device_y (limit {sensor_limits.tilt_y_deg:g})")
+                    f"{tilt[1]:+.1f} deg along device_z (limit {sensor_limits.tilt_z_deg:g})")
     if failed and KNEEL_CHECK_ENABLED:
         logging.error(f"IMU kneel check failed: {reading}")
     elif failed and not _kneel_check_failing:
@@ -712,8 +716,8 @@ def _report_shove_check(detected: bool, shove: tuple[float, float] | None, senso
             _shove_start = now
             _shove_peak[:] = [0.0, 0.0]
             logging.warning(f"IMU shove detected (log only, compressions continue): {shove[0]:+.2f} m/s^2 along device_x "
-                            f"(limit {sensor_limits.shove_x_mps2:g}), {shove[1]:+.2f} along device_y "
-                            f"(limit {sensor_limits.shove_y_mps2:g})")
+                            f"(limit {sensor_limits.shove_x_mps2:g}), {shove[1]:+.2f} along device_z "
+                            f"(limit {sensor_limits.shove_z_mps2:g})")
             _request_imu_log_fsync()
         _shove_last_seen = now
         for axis in range(2):
@@ -722,7 +726,7 @@ def _report_shove_check(detected: bool, shove: tuple[float, float] | None, senso
     elif _shove_active and now - _shove_last_seen >= SHOVE_MERGE_SEC:
         _shove_active = False
         logging.info(f"IMU shove over: past the limits for {_shove_last_seen - _shove_start:.2f} s, peak "
-                     f"{_shove_peak[0]:+.2f} m/s^2 along device_x, {_shove_peak[1]:+.2f} along device_y")
+                     f"{_shove_peak[0]:+.2f} m/s^2 along device_x, {_shove_peak[1]:+.2f} along device_z")
 
 
 # --- Tilt ------------------------------------------------------------------------------------------------------------
@@ -752,6 +756,10 @@ def _load_imu_mount() -> ErrorCode:
         logging.error(f"Couldn't load the IMU mount calibration from {IMU_MOUNT_FILE}: {e!r}. "
                       "Run scripts/imu_mount_calibrate.py")
         return ErrorCode.ERROR_INIT_FAILURE
+    if data.get("axes_version") != IMU_MOUNT_AXES_VERSION:
+        logging.error(f"The IMU mount calibration in {IMU_MOUNT_FILE} uses the old axis names (device_y across, device_z "
+                      "up). Run scripts/imu_mount_calibrate.py again")
+        return ErrorCode.ERROR_INIT_FAILURE
 
     device_x, device_y, device_z = axes
     # Written so NaN fails too
@@ -775,9 +783,10 @@ def _to_device_axes(accel: tuple[float, float, float]) -> tuple[float, float, fl
 
 
 def _tilt_angles_deg(reading: tuple[float, ...]) -> tuple[float, float]:
-    """Which way the frame leans, from an at-rest reading in device axes: (toward end A, toward device_y), in degrees.
-    Leaning the top one way shifts the measured up the other way, hence the minus signs."""
-    return math.degrees(math.atan2(-reading[0], reading[2])), math.degrees(math.atan2(-reading[1], reading[2]))
+    """Which way the frame leans, from an at-rest reading in device axes: (toward end A, toward device_z, the right when
+    facing end A), in degrees. device_y is up. Leaning the top one way shifts the measured up the other way, hence the
+    minus signs."""
+    return math.degrees(math.atan2(-reading[0], reading[1])), math.degrees(math.atan2(-reading[2], reading[1]))
 
 
 def _update_tilt(accel: tuple[float, float, float], now: float) -> tuple[float, float] | None:
@@ -788,8 +797,8 @@ def _update_tilt(accel: tuple[float, float, float], now: float) -> tuple[float, 
         now (float): time.monotonic() of the read
 
     Returns:
-        tuple[float, float] | None: Tilt since the baseline in degrees, (along device_x, along device_y), positive when
-        the top leans toward end A, toward device_y. Averaged over the last TILT_AVERAGE_SEC of reads, on the tilt
+        tuple[float, float] | None: Tilt since the baseline in degrees, (along device_x, along device_z), positive when
+        the top leans toward end A, toward device_z. Averaged over the last TILT_AVERAGE_SEC of reads, on the tilt
         clock (see TILT_MAX_STEP_SEC). None until the first TILT_BASELINE_SEC of reads after reset_tilt_baseline()
         have been averaged into the baseline
     """
@@ -819,7 +828,7 @@ def _update_tilt(accel: tuple[float, float, float], now: float) -> tuple[float, 
             return None
         _tilt_baseline_deg = _tilt_angles_deg(tuple(total / _tilt_baseline_count for total in _tilt_baseline_sum))
         logging.info(f"Tilt baseline taken from {_tilt_baseline_count} reads: the frame leans "
-                     f"{_tilt_baseline_deg[0]:+.1f} deg toward end A, {_tilt_baseline_deg[1]:+.1f} deg toward device_y")
+                     f"{_tilt_baseline_deg[0]:+.1f} deg toward end A, {_tilt_baseline_deg[1]:+.1f} deg toward device_z")
 
     average: tuple[float, ...] = tuple(sum(item[1][axis] for item in _tilt_window) / len(_tilt_window)
                                        for axis in range(3))
@@ -834,8 +843,8 @@ def _shove_mps2() -> tuple[float, float] | None:
     _update_tilt() for the latest read.
 
     Returns:
-        tuple[float, float] | None: Shove in m/s^2, (along device_x, along device_y), positive while accelerating toward
-        end A, toward device_y: the average reading over the last SHOVE_AVERAGE_SEC minus the average over the last
+        tuple[float, float] | None: Shove in m/s^2, (along device_x, along device_z), positive while accelerating toward
+        end A, toward device_z: the average reading over the last SHOVE_AVERAGE_SEC minus the average over the last
         TILT_AVERAGE_SEC (gravity plus any slow lean), on the tilt clock. None while the tilt baseline is taken
     """
     if _tilt_baseline_deg is None or not _tilt_window:
@@ -844,12 +853,12 @@ def _shove_mps2() -> tuple[float, float] | None:
     long_sum: list[float] = [0.0, 0.0]
     short_sum: list[float] = [0.0, 0.0]
     short_count: int = 0
-    for clock, reading in _tilt_window:
+    for clock, reading in _tilt_window:  # device_x and device_z, the two along the floor
         long_sum[0] += reading[0]
-        long_sum[1] += reading[1]
+        long_sum[1] += reading[2]
         if clock >= latest - SHOVE_AVERAGE_SEC:
             short_sum[0] += reading[0]
-            short_sum[1] += reading[1]
+            short_sum[1] += reading[2]
             short_count += 1
     count: int = len(_tilt_window)
     return (short_sum[0] / short_count - long_sum[0] / count, short_sum[1] / short_count - long_sum[1] / count)

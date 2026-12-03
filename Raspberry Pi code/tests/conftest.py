@@ -238,7 +238,7 @@ class FakeBNO08X_I2C:
         self.report_intervals: dict = {}  # feature -> report_interval it was enabled with, if one was given
         # Set True to act like older library versions (e.g. 1.2.0), whose enable_feature() has no report_interval
         self.reject_report_interval: bool = False
-        self._acceleration = (0.0, 0.0, 9.81)
+        self._acceleration = (0.0, 9.81, 0.0)  # level, for the test mount (device_y up)
         self.raise_on_read: Optional[Exception] = None
 
     def enable_feature(self, feature, **kwargs):
@@ -703,17 +703,18 @@ def hardware():
 # -------------------- Tilt helpers --------------------
 
 TEST_IMU_MOUNT_FILE = Path(__file__).resolve().parent / "imu_mount_identity.json"
-LEVEL_ACCEL = (0.0, 0.0, 9.81)  # fake IMU reading with the frame level, for the test mount
+LEVEL_ACCEL = (0.0, 9.81, 0.0)  # fake IMU reading with the frame level, for the test mount (device_y up)
 
 
-def tilted_accel(tilt_x_deg: float, tilt_y_deg: float = 0.0) -> tuple[float, float, float]:
+def tilted_accel(tilt_x_deg: float, tilt_z_deg: float = 0.0) -> tuple[float, float, float]:
     """Fake IMU reading at rest, for the test mount, with the top of the frame leaning tilt_x_deg toward end A
-    (device_x) and tilt_y_deg toward device_y. Leaning shifts the measured up the other way."""
+    (device_x) and tilt_z_deg toward device_z (the right when facing end A). Leaning shifts the measured up the other
+    way."""
     import math
     x: float = -math.tan(math.radians(tilt_x_deg))
-    y: float = -math.tan(math.radians(tilt_y_deg))
-    scale: float = 9.81 / math.sqrt(x * x + y * y + 1.0)
-    return (x * scale, y * scale, scale)
+    z: float = -math.tan(math.radians(tilt_z_deg))
+    scale: float = 9.81 / math.sqrt(x * x + z * z + 1.0)
+    return (x * scale, scale, z * scale)
 
 
 @pytest.fixture

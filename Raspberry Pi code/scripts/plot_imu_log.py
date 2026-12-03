@@ -43,8 +43,8 @@ SHOVE_MERGE_SEC: float = 0.3  # sensing.SHOVE_MERGE_SEC: failing stretches close
 # device_x's color. Kneel failures use the status "critical" color and shoves "warning", each in its own labeled lane
 AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894",
                                "dev_x": "#257de0", "dev_y": "#f47230", "dev_z": "#00b894",
-                               "tilt_x": "#257de0", "tilt_y": "#f47230",
-                               "shove_x": "#257de0", "shove_y": "#f47230"}
+                               "tilt_x": "#257de0", "tilt_z": "#00b894",
+                               "shove_x": "#257de0", "shove_z": "#00b894"}
 LIMIT_COLOR: str = "#898989"  # the --tilt-limit and --shove-limit reference lines
 MOTOR_COLOR: str = "#191919"
 KNEEL_FAIL_COLOR: str = "#dc3c3d"
@@ -71,10 +71,10 @@ class Row:
     dev_y: float | None
     dev_z: float | None
     tilt_x: float | None  # degrees since the baseline. None while it was taken, and in older logs
-    tilt_y: float | None
+    tilt_z: float | None
     shove_fail: bool  # the shove check's verdict, False in logs from before it
     shove_x: float | None  # m/s^2. None while the tilt baseline was taken, and in older logs
-    shove_y: float | None
+    shove_z: float | None
     motor_pos_m: float | None
     motor_iq_a: float | None
 
@@ -96,13 +96,22 @@ def _optional_float(text: str | None) -> float | None:
     return float(text) if text is not None and text.strip() else None
 
 
-def load(path: Path) -> tuple[list[Row], int, int]:
-    """Read the log.
+def _negated(text: str | None) -> str | None:
+    """A CSV number with its sign flipped, keeping blanks (and anything unreadable) as they are."""
+    try:
+        return repr(-float(text)) if text else text
+    except ValueError:
+        return text
+
+
+def load(path: Path) -> tuple[list[Row], int, int, bool]:
+    """Read the log. Logs from before the device axes were renamed (tilt_y_deg and shove_y_mps2 columns, with dev_y
+    across to the left and dev_z up) are turned into the current axes: device_y up, device_z across to the right.
 
     Returns:
-        tuple[list[Row], int, int]: Its rows, how many rows were skipped as malformed (e.g. a last line cut off by a
-        power cut), and how many NUL bytes were removed. A power cut can leave NULs where the end of the file never
-        reached the SD card
+        tuple[list[Row], int, int, bool]: Its rows, how many rows were skipped as malformed (e.g. a last line cut off by
+        a power cut), how many NUL bytes were removed (a power cut can leave NULs where the end of the file never
+        reached the SD card), and whether it had the old axis names
     """
     raw: bytes = path.read_bytes()
     nul_bytes: int = raw.count(b"\x00")
@@ -110,7 +119,14 @@ def load(path: Path) -> tuple[list[Row], int, int]:
     rows: list[Row] = []
     skipped = 0
     t0: float | None = None
-    for record in csv.DictReader(io.StringIO(text, newline="")):
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    old_axes: bool = "tilt_y_deg" in (reader.fieldnames or [])
+    for record in reader:
+        if old_axes:
+            # Old dev_y pointed left and dev_z up; now dev_y is up and dev_z points right
+            record["dev_y"], record["dev_z"] = record.get("dev_z"), _negated(record.get("dev_y"))
+            record["tilt_z_deg"] = _negated(record.get("tilt_y_deg"))
+            record["shove_z_mps2"] = _negated(record.get("shove_y_mps2"))
         try:
             t_mono = float(record["t_mono"])
             if t0 is None:
@@ -129,16 +145,16 @@ def load(path: Path) -> tuple[list[Row], int, int]:
                 dev_y=_optional_float(record.get("dev_y")),
                 dev_z=_optional_float(record.get("dev_z")),
                 tilt_x=_optional_float(record.get("tilt_x_deg")),
-                tilt_y=_optional_float(record.get("tilt_y_deg")),
+                tilt_z=_optional_float(record.get("tilt_z_deg")),
                 shove_fail=record.get("shove_check") == "fail",
                 shove_x=_optional_float(record.get("shove_x_mps2")),
-                shove_y=_optional_float(record.get("shove_y_mps2")),
+                shove_z=_optional_float(record.get("shove_z_mps2")),
                 motor_pos_m=_optional_float(record["motor_pos_m"]),
                 motor_iq_a=_optional_float(record["motor_iq_a"]),
             ))
         except (KeyError, TypeError, ValueError):
             skipped += 1
-    return rows, skipped, nul_bytes
+    return rows, skipped, nul_bytes, old_axes
 
 
 def split_segments(rows: list[Row]) -> list[list[Row]]:
@@ -249,11 +265,11 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
         lines.append("  tilt by mode, degrees since the baseline: mean ± std  [min, max]  most |tilt|")
         lines.append("  (the kneel check trips when the most |tilt| passes the mode's limit)")
         for mode in modes:
-            tilted = [row for row in rows if row.mode == mode and row.tilt_x is not None and row.tilt_y is not None]
+            tilted = [row for row in rows if row.mode == mode and row.tilt_x is not None and row.tilt_z is not None]
             if not tilted:
                 continue
             lines.append(f"    {mode} ({len(tilted)} rows)")
-            for name, values in (("tilt_x", [row.tilt_x for row in tilted]), ("tilt_y", [row.tilt_y for row in tilted])):
+            for name, values in (("tilt_x", [row.tilt_x for row in tilted]), ("tilt_z", [row.tilt_z for row in tilted])):
                 lines.append(f"      {name}  {_stats(values)}  {max(abs(value) for value in values):6.2f}")
 
     if has_shove(rows):
@@ -261,12 +277,12 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
         lines.append("  shove by mode, m/s^2: mean ± std  [min, max]  most |shove|")
         lines.append("  (the shove check trips when the most |shove| passes the mode's limit)")
         for mode in modes:
-            shoved = [row for row in rows if row.mode == mode and row.shove_x is not None and row.shove_y is not None]
+            shoved = [row for row in rows if row.mode == mode and row.shove_x is not None and row.shove_z is not None]
             if not shoved:
                 continue
             lines.append(f"    {mode} ({len(shoved)} rows)")
             for name, values in (("shove_x", [row.shove_x for row in shoved]),
-                                 ("shove_y", [row.shove_y for row in shoved])):
+                                 ("shove_z", [row.shove_z for row in shoved])):
                 lines.append(f"      {name} {_stats(values)}  {max(abs(value) for value in values):6.2f}")
 
     device: bool = has_device_axes(rows)
@@ -305,8 +321,8 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
     if has_device_axes(rows):
         panels += [
             ("Accel along device_x\n(toward end A, m/s²)", [("dev_x", "", AXIS_COLORS["dev_x"])]),
-            ("Accel along device_y\n(m/s²)", [("dev_y", "", AXIS_COLORS["dev_y"])]),
-            ("Accel along device_z\n(up, m/s²)", [("dev_z", "", AXIS_COLORS["dev_z"])]),
+            ("Accel along device_y\n(up, m/s²)", [("dev_y", "", AXIS_COLORS["dev_y"])]),
+            ("Accel along device_z\n(right of end A, m/s²)", [("dev_z", "", AXIS_COLORS["dev_z"])]),
         ]
     else:
         panels += [
@@ -316,10 +332,12 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
         ]
     if any(row.tilt_x is not None for row in rows):
         panels.append(("Tilt since baseline\n(deg)", [("tilt_x", "along device_x (+ toward end A)", AXIS_COLORS["tilt_x"]),
-                                                     ("tilt_y", "along device_y", AXIS_COLORS["tilt_y"])]))
+                                                     ("tilt_z", "along device_z (+ right of end A)",
+                                                      AXIS_COLORS["tilt_z"])]))
     if has_shove(rows):
         panels.append(("Shove\n(m/s²)", [("shove_x", "along device_x (+ toward end A)", AXIS_COLORS["shove_x"]),
-                                          ("shove_y", "along device_y", AXIS_COLORS["shove_y"])]))
+                                          ("shove_z", "along device_z (+ right of end A)",
+                                           AXIS_COLORS["shove_z"])]))
     if has_motor:
         panels.append(("Plunger position\n(m down from start)", [("motor_pos_m", "", MOTOR_COLOR)]))
 
@@ -411,7 +429,7 @@ def main() -> int:
     args = parser.parse_args()
 
     path: Path = args.csv or newest_log()
-    rows, skipped, nul_bytes = load(path)
+    rows, skipped, nul_bytes, old_axes = load(path)
     rows = [row for row in rows
             if (args.start is None or row.t >= args.start) and (args.end is None or row.t <= args.end)]
     if not rows:
@@ -419,6 +437,9 @@ def main() -> int:
         return 1
 
     print(summarize(path, rows, skipped, nul_bytes))
+    if old_axes:
+        print("\n(This log has the old axis names. Shown in the current ones: dev_y up, dev_z and the z tilt and shove "
+              "to the right of end A)")
     if args.summary:
         return 0
 

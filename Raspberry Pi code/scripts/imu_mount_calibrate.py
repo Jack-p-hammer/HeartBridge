@@ -5,13 +5,13 @@ It changes nothing on the IMU itself (scripts/imu_calibrate.py is the sensor's o
 
 The device axes are fixed to the frame, not the patient, since the frame works either way round on a patient:
     device_x  along the body, toward the end of the frame marked "A"
-    device_y  across the body, to the left when standing at the plunger facing end A
-    device_z  straight up out of the frame
+    device_y  straight up out of the frame
+    device_z  across the body, to the right when standing at the plunger facing end A
 They're right-handed (device_x x device_y = device_z). Which end of the patient end A faces changes from run to run, so
-checks along device_x or device_y should treat both directions alike.
+checks along device_x or device_z should treat both directions alike.
 
-Gravity alone only gives device_z, so the frame is measured in two poses:
-    1. Flat: the reading's direction is device_z.
+Gravity alone only gives device_y, so the frame is measured in two poses:
+    1. Flat: the reading's direction is device_y.
     2. Tipped toward end A: a block under the two pads at the other end leans the top of the frame toward end A. The
        reading's horizontal part then points the opposite way, away from end A, which gives device_x.
 Then a check pose, with the block under end A's two pads instead, has to come out tipped the opposite way.
@@ -41,6 +41,9 @@ import adafruit_bno08x
 from adafruit_bno08x.i2c import BNO08X_I2C
 
 MOUNT_FILE: Path = Path(__file__).resolve().parent.parent / "imu_mount.json"
+# Which axis names the file uses: 2 is device_y up and device_z right. Must match sensing.IMU_MOUNT_AXES_VERSION, which
+# refuses files from before (device_y across and left, device_z up)
+AXES_VERSION: int = 2
 GRAVITY_MPS2: float = 9.81  # same as src/sensing.py
 STILL_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 a still reading may be off by, same as sensing.IMU_ZERO_TOLERANCE
 STILL_SPREAD_MPS2: float = 0.1  # most the magnitude may vary (standard deviation) while measuring a still pose
@@ -107,13 +110,13 @@ def compute_mount(flat_reading: Vector, end_a_tip_reading: Vector) -> tuple[Vect
         tuple[Vector, Vector, Vector, float]: device_x, device_y, device_z (unit vectors), and the tilt between the
         two poses in degrees
     """
-    device_z: Vector = unit(flat_reading)
+    device_y: Vector = unit(flat_reading)
     tipped: Vector = unit(end_a_tip_reading)
     # Leaning the top toward end A shifts the measured up away from end A, so toward end A is the opposite way
-    device_x: Vector = unit(scale(horizontal(device_z, tipped), -1.0))
-    # z x x = y keeps the axes right-handed. Already a unit vector, since device_z and device_x are perpendicular units
-    device_y: Vector = cross(device_z, device_x)
-    return device_x, device_y, device_z, angle_deg(device_z, tipped)
+    device_x: Vector = unit(scale(horizontal(device_y, tipped), -1.0))
+    # x x y = z keeps the axes right-handed. Already a unit vector, since device_x and device_y are perpendicular units
+    device_z: Vector = cross(device_x, device_y)
+    return device_x, device_y, device_z, angle_deg(device_y, tipped)
 
 
 def describe_axis(direction: Vector) -> str:
@@ -221,10 +224,11 @@ def save(device_x: Vector, device_y: Vector, device_z: Vector, details: dict) ->
         "device_x": [round(value, 5) for value in device_x],
         "device_y": [round(value, 5) for value in device_y],
         "device_z": [round(value, 5) for value in device_z],
+        "axes_version": AXES_VERSION,
         **details,
         "created": datetime.now().isoformat(timespec="seconds"),
         "note": "Unit vectors in IMU axes, written by scripts/imu_mount_calibrate.py. device_x: toward end A, device_y: "
-                "left when facing end A, device_z: up. For an IMU reading a, the reading in device axes is "
+                "up, device_z: right when facing end A. For an IMU reading a, the reading in device axes is "
                 "(device_x . a, device_y . a, device_z . a)",
     }
     MOUNT_FILE.write_text(json.dumps(data, indent=2) + "\n")
@@ -240,7 +244,7 @@ def main() -> None:
 
     input("\nPose 1: stand the frame flat on a level floor, then press Enter...")
     flat: Vector = measure_still("Flat")
-    print(f"  device_z (up) is the IMU's {describe_axis(unit(flat))}")
+    print(f"  device_y (up) is the IMU's {describe_axis(unit(flat))}")
 
     while True:
         input("\nPose 2: put a block under the two pads at the end OPPOSITE end A, so the top of the frame leans "
@@ -259,17 +263,17 @@ def main() -> None:
     input("\nCheck: move the block under end A's two pads instead, so the top leans away from end A, then press "
           "Enter...")
     check: Vector = measure_still("Tipped away from end A")
-    check_tilt: float = angle_deg(device_z, check)
+    check_tilt: float = angle_deg(device_y, check)
     # The two tipped poses should have shifted gravity in opposite horizontal directions
-    check_opposite: float = angle_deg(horizontal(device_z, unit(tipped)), horizontal(device_z, unit(check)))
+    check_opposite: float = angle_deg(horizontal(device_y, unit(tipped)), horizontal(device_y, unit(check)))
     passed: bool = check_tilt >= MIN_TILT_DEG and check_opposite >= CHECK_OPPOSITE_MIN_DEG
     print(f"  Tilt {check_tilt:.1f} deg, {check_opposite:.1f} deg from pose 2's direction "
           f"(180 is exactly opposite, needs at least {CHECK_OPPOSITE_MIN_DEG:.0f}): {'passed' if passed else 'FAILED'}")
 
     print("\nDevice axes, in IMU axes:")
     for name, axis, meaning in (("device_x", device_x, "toward end A"),
-                                ("device_y", device_y, "left, facing end A"),
-                                ("device_z", device_z, "up")):
+                                ("device_y", device_y, "up"),
+                                ("device_z", device_z, "right, facing end A")):
         print(f"  {name}  ({axis[0]:+.4f}, {axis[1]:+.4f}, {axis[2]:+.4f})  {meaning:<18}  IMU {describe_axis(axis)}")
 
     if not passed:

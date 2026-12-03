@@ -65,9 +65,10 @@ Format: `case -> result`.
   accelerometer enabled at IMU_REPORT_INTERVAL_US. an older bno08x library
   without report_interval -> falls back to its default, still NORMAL_OPERATION.
   IMU mount calibration missing, unreadable, or not unit length, perpendicular
-  and right-handed axes (or NaN) -> ERROR_INIT_FAILURE. imu_mount.json in the
-  repo, if any -> loads. tests use tests/imu_mount_identity.json (device axes =
-  IMU axes), set by conftest.py.
+  and right-handed axes (or NaN) -> ERROR_INIT_FAILURE. a file with the old axis
+  names (no axes_version, device_y across) -> ERROR_INIT_FAILURE. imu_mount.json
+  in the repo, if any -> loads. tests use tests/imu_mount_identity.json (device
+  axes = IMU axes, so device_y is up), set by conftest.py.
 - read_IMU(): IMU accel -> same value.
 - read_sensors(): within limits, in every mode -> NORMAL_OPERATION. chest
   contact (sensing._chest_contact_detected(), patched) while zeroing ->
@@ -90,7 +91,7 @@ Format: `case -> result`.
 - tilt (instant_tilt fixture: no averaging, the first read is the baseline):
   readings turned into device axes with the mount calibration, including the
   real 8 degree off one. positive along device_x leaning toward end A, along
-  device_y leaning toward device_y. each limit trips both ways along both axes,
+  device_z leaning to the right of end A. each limit trips both ways along both axes,
   under it passes. zeroing limits while zeroing, compression limits in
   compressions and pause. a frame placed already tipped (sloped chest) -> that's
   the baseline, only further tipping counts. no tilt ("wait" in the log) until

@@ -10,12 +10,17 @@ from pathlib import Path
 # Internal imports
 import sensing
 import actuation
+import stepper
 import HMI
 from Enums.error_codes import ErrorCode
 from Enums.states import CPRState
 
 # TODO: Optimize loop speed
 LOOP_TICK_SEC = 0.05  # 50ms per tick, 20 Hz
+
+# Frames cycled during the unfold step, and how long each one stays up
+UNFOLD_FRAMES = [HMI.Image.UNFOLD_1, HMI.Image.UNFOLD_2, HMI.Image.UNFOLD_3, HMI.Image.UNFOLD_4]
+UNFOLD_FRAME_SEC = 0.5  # 2 frames per second
 
 # Initialize log directory and file
 # 2x parent to get to project root
@@ -69,6 +74,16 @@ def main():
     prev_state = None
     error = ErrorCode.NORMAL_OPERATION
 
+    # Total time spent in COMPRESSION across all runs. Pausing (or a kneel failure) freezes it and
+    # resuming carries on from the same total, so it reads total CPR time.
+    cpr_elapsed_sec: float = 0.0
+    compression_start: float | None = None  # time.monotonic() when the current run of compressions started, None while not compressing
+    shown_sec: int | None = None  # Whole seconds currently drawn on the timer, None to force a redraw
+
+    # Unfold animation position, reset when UNFOLD_CUT_CLOTHES is entered
+    frame_idx: int = 0
+    last_frame_time: float = 0.0  # time.monotonic() when the current frame was shown
+
     while error not in FATAL_ERRORS:
         # Record the start time of each loop iteration to maintain a consistent tick rate
         loop_start = time.monotonic()
@@ -103,6 +118,8 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = actuation.init_motor()
                     if error != ErrorCode.NORMAL_OPERATION: continue
+                    error = actuation.init_steppers(HMI.get_pi())
+                    if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.init_HMI(HMI.get_pi())
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = sensing.init_sensors(actuation.get_motor_controller(), HMI.get_pi())
@@ -116,20 +133,27 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
-                error, next_pressed = HMI.next_button_pressed()
-                if error != ErrorCode.NORMAL_OPERATION: continue
-                if next_pressed:
+                if HMI.audio_finished():
                     state = CPRState.UNFOLD_CUT_CLOTHES
 
             case(CPRState.UNFOLD_CUT_CLOTHES):
                 # Setup
                 if state != prev_state:
-                    error = HMI.set_image_audio(HMI.Image.UNFOLD, HMI.AudioPrompt.UNFOLD)
+                    frame_idx = 0
+                    last_frame_time = time.monotonic()
+                    error = HMI.set_image_audio(UNFOLD_FRAMES[frame_idx], HMI.AudioPrompt.UNFOLD)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.enable_next_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
 
                 # Loop
+                # Advance the animation. set_image only, so the audio prompt isn't restarted
+                if time.monotonic() - last_frame_time >= UNFOLD_FRAME_SEC:
+                    frame_idx = (frame_idx + 1) % len(UNFOLD_FRAMES)
+                    last_frame_time = time.monotonic()
+                    error = HMI.set_image(UNFOLD_FRAMES[frame_idx])
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+
                 error, next_pressed = HMI.next_button_pressed()
                 if error != ErrorCode.NORMAL_OPERATION: continue
                 if next_pressed:
@@ -151,12 +175,12 @@ def main():
                 if next_pressed:
                     error = HMI.disable_lasers()
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    state = CPRState.ZEROING_PREP
+                    state = CPRState.KNEELING
 
-            case(CPRState.ZEROING_PREP):
+            case(CPRState.KNEELING):
                 # Setup
                 if state != prev_state:
-                    error = HMI.set_image_audio(HMI.Image.ZEROING_PREP, HMI.AudioPrompt.ZEROING_PREP)
+                    error = HMI.set_image_audio(HMI.Image.KNEELING, HMI.AudioPrompt.KNEELING)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.enable_next_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
@@ -186,11 +210,13 @@ def main():
                 if error == ErrorCode.ZEROING_FINISHED:
                     error = sensing.zero_position()
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    state = CPRState.COMPRESSION_PREP
+                    state = CPRState.COMPRESSION
 
             case(CPRState.COMPRESSION_PREP):
+                # !!!!!!!!!! DEPRICATED !!!!!!!!!!!!!!!!
                 # Setup
                 if state != prev_state:
+                    logging.warning("COMPRESSION_PREP state is deprecated and should not be used. why are we here?")
                     error = HMI.disable_next_button()
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.disable_pause_button()
@@ -213,14 +239,33 @@ def main():
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     error = HMI.set_image_audio(HMI.Image.COMPRESSION, HMI.AudioPrompt.COMPRESSION)
                     if error != ErrorCode.NORMAL_OPERATION: continue
+                    # Start of this run of compressions; the timer is drawn on the first loop tick
+                    compression_start = time.monotonic()
+                    shown_sec = None
 
                 # Loop
                 error = actuation.compressions()
                 if error != ErrorCode.NORMAL_OPERATION: continue
 
+                # Setup always sets this before the loop runs; this only narrows the type for the timer math below
+                if compression_start is None:
+                    compression_start = time.monotonic()
+
+                # Only redraw when the displayed second changes, not every tick
+                run_sec = time.monotonic() - compression_start
+                total_sec = int(cpr_elapsed_sec + run_sec)
+                if total_sec != shown_sec:
+                    error = HMI.draw_timer(total_sec)
+                    if error != ErrorCode.NORMAL_OPERATION: continue
+                    shown_sec = total_sec
+
                 error, pause_pressed = HMI.pause_button_pressed()
                 if error != ErrorCode.NORMAL_OPERATION: continue
                 if pause_pressed:
+                    # Bank this run into the total so the timer resumes from here
+                    cpr_elapsed_sec += time.monotonic() - compression_start
+                    compression_start = None
+                    logging.info(f"CPR paused at {cpr_elapsed_sec:.1f} s total")
                     state = CPRState.PAUSE
 
             case(CPRState.PAUSE):
@@ -246,12 +291,18 @@ def main():
                 error, next_pressed = HMI.next_button_pressed()
                 if error != ErrorCode.NORMAL_OPERATION: continue
                 if next_pressed:
-                    state = CPRState.COMPRESSION_PREP
+                    state = CPRState.COMPRESSION
 
             case(CPRState.KNEEL_FAILURE):
                 # Setup
                 if state != prev_state:
                     logging.warning(f"Kneel failure tripped: {error}")
+                    # Bank the interrupted run into the CPR timer, same as a pause. Skipped if compressions weren't running
+                    if compression_start is not None:
+                        cpr_elapsed_sec += time.monotonic() - compression_start
+                        compression_start = None
+                        logging.info(f"CPR stopped by kneel failure at {cpr_elapsed_sec:.1f} s total")
+
                     error = actuation.pause_compressions()
                     if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE): continue
 
@@ -282,6 +333,13 @@ def main():
                     error = HMI.set_image_audio(HMI.Image.ABORT, HMI.AudioPrompt.ABORT)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     logging.error(f"Abort state tripped: {error}")
+
+                # Loop
+                # The steppers only move while being updated, so keep retracting the carriage every tick
+                # No continue on failure: the error is still routed back to ABORT next tick, but prev_state is
+                # recorded first so ABORT's setup doesn't re-run, and the tick still sleeps
+                error, _ = actuation.retract_carriage()
+                
                 # Halt — only a power cycle exits this state
 
             case(_):

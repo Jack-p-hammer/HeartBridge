@@ -87,6 +87,10 @@ This installs anything new and upgrades anything whose version changed. It does 
 
 Running over SSH works: if no display is set, the screen and audio are sent to the Pi's own desktop. Each run writes a log to `Logs/heartBridge_<timestamp>.log`.
 
+### Demo mode
+
+`python demo/main.py` runs a copy of the state machine in `src/main.py`, with `demo/sensing.py` and `demo/actuation.py` in place of the `src/` versions. The force sensor, ToF sensor and IMU aren't used. STARTUP lowers the carriage `STARTUP_LOWER_M` (1 inch) from fully retracted, and zeroing drives it to the hardcoded `DEMO_ZERO_POSITION_M` (both set in `demo/actuation.py`). The motor and steppers still move. Press Esc or Q to stop the motor and exit. Demo runs log to `Logs/heartBridge_demo_<timestamp>.log`.
+
 ## Bench and bring-up scripts
 
 Run these the same way, e.g. `python3 scripts/slow_jog.py`.

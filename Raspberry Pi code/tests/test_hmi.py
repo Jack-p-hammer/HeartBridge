@@ -11,11 +11,11 @@ its original description assumed: "audio_finished handles missing files
 gracefully" (expecting a dedicated ERROR_UNKNOWN_AUDIO code). No such code
 exists, and audio_finished() returns a plain bool -- it never touches
 pygame or loads a file, so it structurally can't fail this way. The intent
-is instead covered by set_audio()'s empty-path branch (HMI.py lines
-194-198): a state with no audio configured yet (the PAUSE/ABORT/
-KNEEL_FAILURE prompts are still "TODO" placeholders) stops playback and
-reports NORMAL_OPERATION rather than erroring, which is what
-test_set_audio_with_no_prompt_stops_channel checks. A genuinely missing
+is instead covered by set_audio()'s empty-path branch: a state with no
+audio configured stops playback and reports NORMAL_OPERATION rather than
+erroring, which is what test_set_audio_with_no_prompt_stops_channel checks.
+Every real AudioPrompt currently has a file, so that test uses a stand-in
+prompt with an empty path (_NO_AUDIO_PROMPT). A genuinely missing
 *file* (a real path that doesn't resolve) instead hits set_audio()'s
 pygame.mixer.Sound() call and is covered by
 test_set_audio_plays_prompt_and_reports_failures, returning the existing
@@ -32,6 +32,9 @@ a valid value (0, 0.25, 0.5, 1.0) is scaled through to hardware_PWM() and
 reports NORMAL_OPERATION, an out-of-range one (-0.1, 1.5) is rejected by
 real pigpio via a negative return code and reports ERROR_PI_DAEMON_FAILURE.
 """
+import types
+from typing import cast
+
 import pytest
 
 from Enums.error_codes import ErrorCode
@@ -166,25 +169,49 @@ def test_button_enable_disable_is_idempotent(hardware):
 
 # -------------------- button readers --------------------
 
-def test_button_readers_respond_to_fake_gpio_input(hardware):
-    """Button readers should reflect whatever the fake GPIO pins report."""
+def _fake_button_clock(monkeypatch, HMI) -> dict:
+    """Patch HMI's time.monotonic() with a settable fake clock, starting past the
+    press timeout so the first press is always accepted. Advance `["t"]` by
+    HMI.BUTTON_TIMEOUT_SEC to get out of the post-press lockout."""
+    fake_now = {"t": 100.0}
+    monkeypatch.setattr(HMI.time, "monotonic", lambda: fake_now["t"])
+    return fake_now
+
+
+def test_button_readers_respond_to_fake_gpio_input(hardware, monkeypatch):
+    """Buttons are active low: a LOW pin is pressed, a HIGH pin is released."""
     import HMI
     HMI.init_HMI(hardware.pi)
-
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
-    error, pressed = HMI.next_button_pressed()
-    assert error == ErrorCode.NORMAL_OPERATION
-    assert pressed is False
+    fake_now = _fake_button_clock(monkeypatch, HMI)
 
     hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
-    error, pressed = HMI.next_button_pressed()
-    assert error == ErrorCode.NORMAL_OPERATION
-    assert pressed is True
-
     hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
-    error, pressed = HMI.pause_button_pressed()
-    assert error == ErrorCode.NORMAL_OPERATION
-    assert pressed is True
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC  # past the lockout from the Next press
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+
+def test_button_press_ignored_inside_timeout(hardware, monkeypatch):
+    """A held or repeated press is ignored until BUTTON_TIMEOUT_SEC after the last accepted one."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    fake_now = _fake_button_clock(monkeypatch, HMI)
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
+
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
+
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2  # exactly one timeout after the accepted press
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
 
 
 @pytest.mark.parametrize("reader_fn_name", ["next_button_pressed", "pause_button_pressed"])
@@ -200,18 +227,20 @@ def test_button_reader_failure_reports_pi_daemon_error(hardware, reader_fn_name)
     assert pressed is False
 
 
-def test_both_buttons_pressed_simultaneously(hardware):
-    """Next and Pause are read independently, so both can report pressed at once."""
+def test_both_buttons_pressed_simultaneously(hardware, monkeypatch):
+    """The press timeout is shared by both buttons: with both held, the first one
+    read wins and the other is locked out until the timeout expires."""
     import HMI
     HMI.init_HMI(hardware.pi)
-    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 1
-    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
+    fake_now = _fake_button_clock(monkeypatch, HMI)
+    hardware.pi.reads[HMI.NEXT_BTN_PIN] = 0
+    hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
 
-    next_error, next_pressed = HMI.next_button_pressed()
-    pause_error, pause_pressed = HMI.pause_button_pressed()
+    assert HMI.next_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
 
-    assert (next_error, next_pressed) == (ErrorCode.NORMAL_OPERATION, True)
-    assert (pause_error, pause_pressed) == (ErrorCode.NORMAL_OPERATION, True)
+    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC
+    assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
 
 
 # -------------------- laser control --------------------
@@ -322,10 +351,140 @@ def test_set_image_success_and_failure(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_image(HMI.Image.UNFOLD) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_image(HMI.Image.UNFOLD_1) == ErrorCode.NORMAL_OPERATION
 
     hardware.pygame.image_load_error = RuntimeError("missing asset")
-    assert HMI.set_image(HMI.Image.UNFOLD) == ErrorCode.ERROR_UNKNOWN_IMAGE
+    assert HMI.set_image(HMI.Image.UNFOLD_1) == ErrorCode.ERROR_UNKNOWN_IMAGE
+
+
+def test_init_hmi_hides_mouse_cursor(hardware):
+    """The cursor is hidden once, at init, so it's hidden in every state: set invisible, and swapped for a fully
+    transparent 8x8 cursor (every mask byte 0) where hiding is ignored."""
+    import HMI
+    assert hardware.pygame.mouse_visible
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert not hardware.pygame.mouse_visible
+    assert hardware.pygame.mouse_cursor == ((8, 8), (0, 0), (0,) * 8, (0,) * 8)
+
+
+def test_wayland_driver_preferred_on_wayland_desktop(hardware, monkeypatch):
+    """On a Wayland desktop pygame is started on its native Wayland driver, not X11 (where the cursor stayed)."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.display_init_drivers == ["wayland"]
+    assert os.environ["SDL_VIDEODRIVER"] == "wayland"
+
+
+def test_wayland_driver_falls_back_to_x11_when_unavailable(hardware, monkeypatch, caplog):
+    """If pygame can't start on Wayland, the driver choice is cleared so pygame.init() uses its default (X11)."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
+    hardware.pygame.display_init_error = RuntimeError("wayland not available")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert "SDL_VIDEODRIVER" not in os.environ
+    assert "falling back to X11" in caplog.text
+
+
+def test_forced_video_driver_is_left_alone(hardware, monkeypatch):
+    """A driver already chosen in SDL_VIDEODRIVER is kept."""
+    import os
+    import sys
+    import HMI
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "x11")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.display_init_drivers == []
+    assert os.environ["SDL_VIDEODRIVER"] == "x11"
+
+
+def test_init_hmi_carries_on_when_cursor_cannot_be_hidden(hardware, caplog):
+    """Hiding the cursor is cosmetic, so failing to is logged, not an init failure."""
+    import HMI
+    hardware.pygame.mouse_error = RuntimeError("no cursor support")
+
+    assert HMI.init_HMI(hardware.pi) == ErrorCode.NORMAL_OPERATION
+    assert "Failed to hide the mouse cursor" in caplog.text
+
+
+def test_clear_screen_fills_black(hardware):
+    """clear_screen() fills the display with black, after an image was shown."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.UNFOLD_1)
+
+    assert HMI.clear_screen() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.screen.fill_color == (0, 0, 0)
+
+
+def test_draw_voltage_shows_then_erases(hardware):
+    """draw_voltage() renders the voltage on the black screen, erases the old text before a redraw, and erases it
+    without drawing anything new when given None."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+    screen = hardware.pygame.screen
+    screen.fill_rects.clear()
+
+    assert HMI.draw_voltage(24.46) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.rendered[-1] == "Battery: 24.5 V"
+    assert screen.fill_rects == []  # nothing drawn before, so nothing to erase
+    updates = hardware.pygame.display_updates
+
+    assert HMI.draw_voltage(24.3) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.rendered[-1] == "Battery: 24.3 V"
+    assert len(screen.fill_rects) == 1 and screen.fill_rects[0] is not None  # old text erased, not the whole screen
+    assert screen.fill_color == (0, 0, 0)
+
+    rendered = len(hardware.pygame.rendered)
+    assert HMI.draw_voltage(None) == ErrorCode.NORMAL_OPERATION
+    assert len(hardware.pygame.rendered) == rendered  # nothing new drawn
+    assert len(screen.fill_rects) == 2
+    assert hardware.pygame.display_updates == updates + 2
+
+    # Already erased: nothing more to erase or update
+    assert HMI.draw_voltage(None) == ErrorCode.NORMAL_OPERATION
+    assert len(screen.fill_rects) == 2
+    assert hardware.pygame.display_updates == updates + 2
+
+
+def test_clear_screen_forgets_drawn_voltage(hardware):
+    """After clear_screen() the voltage is already gone, so draw_voltage() doesn't erase where it used to be."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.clear_screen()
+    HMI.draw_voltage(24.0)
+    HMI.clear_screen()
+    hardware.pygame.screen.fill_rects.clear()
+
+    assert HMI.draw_voltage(24.1) == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.screen.fill_rects == []
+
+
+def test_stop_audio_stops_prompt_and_reports_finished(hardware):
+    """stop_audio() stops the playing prompt, and audio_finished() then reports True."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    assert hardware.pygame.channel.sound is not None
+    assert not HMI.audio_finished()
+
+    assert HMI.stop_audio() == ErrorCode.NORMAL_OPERATION
+    assert hardware.pygame.channel.sound is None
+    assert HMI.audio_finished()
 
 
 def test_set_audio_plays_prompt_and_reports_failures(hardware):
@@ -333,12 +492,12 @@ def test_set_audio_plays_prompt_and_reports_failures(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
     assert hardware.pygame.channel.sound is not None
     assert hardware.pygame.channel.loops == -1
 
     hardware.pygame.audio_load_error = RuntimeError("missing asset")
-    assert HMI.set_audio(HMI.AudioPrompt.ALIGNMENT) == ErrorCode.ERROR_PYGAME_FAILURE
+    assert HMI.set_audio(HMI.AudioPrompt.ALIGNMENT, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.ERROR_PYGAME_FAILURE
 
 
 def test_set_audio_restarts_playback_on_repeated_same_prompt(hardware):
@@ -348,8 +507,8 @@ def test_set_audio_restarts_playback_on_repeated_same_prompt(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.NORMAL_OPERATION
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
 
     assert len(hardware.pygame.channel.play_calls) == 2
 
@@ -361,11 +520,11 @@ def test_set_audio_caches_sound_and_does_not_reload_on_repeat(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
     assert len(hardware.pygame.sound_loads) == 1
 
     hardware.pygame.audio_load_error = RuntimeError("missing asset")
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
     assert len(hardware.pygame.sound_loads) == 1  # still just the one load
 
 
@@ -376,7 +535,72 @@ def test_set_audio_reports_failure_when_playback_fails(hardware):
     HMI.init_HMI(hardware.pi)
     hardware.pygame.channel.raise_on_play = RuntimeError("mixer channel busy")
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD) == ErrorCode.ERROR_PYGAME_FAILURE
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.ERROR_PYGAME_FAILURE
+
+
+def test_set_audio_repeat_delay_loops_prompt_with_silence_appended(hardware):
+    """A repeat delay loops a copy of the prompt with that many seconds of silence on the end, while the
+    cached prompt stays unchanged and audio_finished() still times the prompt alone."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    hardware.pygame.sound_length_sec = 2.0
+
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, 3.0) == ErrorCode.NORMAL_OPERATION
+
+    prompt = HMI._audio_cache[HMI.AudioPrompt.UNFOLD]
+    looped, loops = hardware.pygame.channel.play_calls[-1]
+    assert loops == -1
+    assert looped is not prompt
+    assert looped.get_length() == pytest.approx(5.0)
+    assert looped.get_raw().startswith(prompt.get_raw())
+    assert set(looped.get_raw()[len(prompt.get_raw()):]) == {0}  # signed 16 bit silence is all zero bytes
+    assert prompt.get_length() == pytest.approx(2.0)
+    assert HMI._audio_length == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("repeat_delay", [0.0, -1.0, float("nan")])
+def test_set_audio_without_positive_repeat_delay_loops_cached_prompt(hardware, repeat_delay):
+    """No delay (zero, negative or NaN) loops the cached prompt itself, back to back."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, repeat_delay) == ErrorCode.NORMAL_OPERATION
+
+    assert hardware.pygame.channel.play_calls[-1] == (HMI._audio_cache[HMI.AudioPrompt.UNFOLD], -1)
+
+
+@pytest.mark.parametrize("size, silent_sample", [(-16, b"\x00\x00"), (16, b"\x00\x80"), (8, b"\x80"), (-8, b"\x00")])
+def test_set_audio_repeat_delay_silence_matches_mixer_format(hardware, size, silent_sample):
+    """The appended silence uses the mixer's own silent sample: zero for signed formats, the midpoint for unsigned."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    frequency, _, channels = hardware.pygame.mixer_settings
+    hardware.pygame.mixer_settings = (frequency, size, channels)
+
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, 0.5) == ErrorCode.NORMAL_OPERATION
+
+    prompt_raw = HMI._audio_cache[HMI.AudioPrompt.UNFOLD].get_raw()
+    silence = hardware.pygame.channel.play_calls[-1][0].get_raw()[len(prompt_raw):]
+    assert silence == silent_sample * (channels * round(0.5 * frequency))
+
+
+def test_set_audio_repeat_delay_failure_reports_pygame_failure(hardware):
+    """Failing to build the delayed copy (here, the mixer has been shut down) reports ERROR_PYGAME_FAILURE
+    without playing anything."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, 0.0)  # cache the prompt while the mixer is up
+    plays_before = len(hardware.pygame.channel.play_calls)
+    hardware.pygame.mixer_settings = None
+
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, 1.0) == ErrorCode.ERROR_PYGAME_FAILURE
+    assert len(hardware.pygame.channel.play_calls) == plays_before
+
+
+# Every real AudioPrompt currently has a file, so the no-audio (empty path)
+# branch of set_audio() is exercised with this stand-in. set_audio() only
+# reads `.value` (and `.name` for logging) off the prompt.
+_NO_AUDIO_PROMPT = types.SimpleNamespace(name="NO_AUDIO", value="")
 
 
 def test_set_audio_with_no_prompt_stops_channel(hardware):
@@ -384,10 +608,10 @@ def test_set_audio_with_no_prompt_stops_channel(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
     assert hardware.pygame.channel.sound is not None
 
-    assert HMI.set_audio(HMI.AudioPrompt.PAUSE) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
     assert hardware.pygame.channel.sound is None
 
 
@@ -397,7 +621,7 @@ def test_set_image_audio_short_circuits_on_image_failure(hardware):
     HMI.init_HMI(hardware.pi)
     hardware.pygame.image_load_error = RuntimeError("missing asset")
 
-    error = HMI.set_image_audio(HMI.Image.UNFOLD, HMI.AudioPrompt.UNFOLD)
+    error = HMI.set_image_audio(HMI.Image.UNFOLD_1, HMI.AudioPrompt.UNFOLD)
 
     assert error == ErrorCode.ERROR_UNKNOWN_IMAGE
     assert hardware.pygame.channel.sound is None
@@ -410,7 +634,7 @@ def test_set_image_audio_propagates_audio_failure_when_image_succeeds(hardware):
     HMI.init_HMI(hardware.pi)
     hardware.pygame.audio_load_error = RuntimeError("missing asset")
 
-    error = HMI.set_image_audio(HMI.Image.UNFOLD, HMI.AudioPrompt.UNFOLD)
+    error = HMI.set_image_audio(HMI.Image.UNFOLD_1, HMI.AudioPrompt.UNFOLD)
 
     assert error == ErrorCode.ERROR_PYGAME_FAILURE
 
@@ -418,7 +642,8 @@ def test_set_image_audio_propagates_audio_failure_when_image_succeeds(hardware):
 # -------------------- audio_finished --------------------
 
 def test_audio_finished_reports_elapsed_time_against_prompt_length(hardware, monkeypatch):
-    """audio_finished() should flip true once one full loop of the prompt has elapsed.
+    """audio_finished() should flip true once the prompt's speech has played once: its length less the silence at the
+    end of the file (AUDIO_TRAILING_SILENCE_SEC).
 
     HMI.py times this with time.monotonic() (not pygame.time.get_ticks()), so
     the fake clock here patches HMI's own time.monotonic directly.
@@ -430,14 +655,27 @@ def test_audio_finished_reports_elapsed_time_against_prompt_length(hardware, mon
     monkeypatch.setattr(HMI.time, "monotonic", lambda: fake_now["t"])
 
     hardware.pygame.sound_length_sec = 2.0
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    speech_end = 2.0 - HMI.AUDIO_TRAILING_SILENCE_SEC
 
     assert HMI.audio_finished() is False
 
-    fake_now["t"] = 1.5  # < 2.0s prompt length
+    fake_now["t"] = speech_end - 0.01  # speech still playing
     assert HMI.audio_finished() is False
 
-    fake_now["t"] = 2.0  # exactly one full loop elapsed
+    fake_now["t"] = speech_end  # speech done, only the file's trailing silence left
+    assert HMI.audio_finished() is True
+
+
+def test_audio_finished_straight_away_for_prompt_shorter_than_trailing_silence(hardware, monkeypatch):
+    """A prompt no longer than the trailing silence allowance counts as finished as soon as it starts."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    monkeypatch.setattr(HMI.time, "monotonic", lambda: 0.0)
+
+    hardware.pygame.sound_length_sec = HMI.AUDIO_TRAILING_SILENCE_SEC / 2
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+
     assert HMI.audio_finished() is True
 
 
@@ -446,7 +684,7 @@ def test_audio_finished_true_when_no_prompt_is_set(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    HMI.set_audio(HMI.AudioPrompt.PAUSE)  # empty-path prompt
+    HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY)
 
     assert HMI.audio_finished() is True
 
@@ -464,3 +702,31 @@ def test_audio_finished_before_any_prompt_has_ever_played(hardware):
     HMI.init_HMI(hardware.pi)
 
     assert HMI.audio_finished() is True
+
+
+# -------------------- draw_timer --------------------
+
+def test_draw_timer_formats_elapsed_time_and_updates_only_its_area(hardware):
+    """The CPR timer shows MM:SS, switching to H:MM:SS past an hour, and only pushes its own
+    corner of the screen to the display instead of flipping the whole image."""
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.COMPRESSION)
+
+    for elapsed in (0, 7.9, 754, 3900):
+        assert HMI.draw_timer(elapsed) == ErrorCode.NORMAL_OPERATION
+
+    assert hardware.pygame.rendered == ["00:00", "00:07", "12:34", "1:05:00"]
+    assert hardware.pygame.display_updates == 4
+
+
+def test_draw_timer_failure_reports_pygame_error(hardware, monkeypatch):
+    import HMI
+    HMI.init_HMI(hardware.pi)
+    HMI.set_image(HMI.Image.COMPRESSION)
+
+    def broken_update(rect):
+        raise RuntimeError("display gone")
+    monkeypatch.setattr(HMI.pygame.display, "update", broken_update)
+
+    assert HMI.draw_timer(1) == ErrorCode.ERROR_PYGAME_FAILURE

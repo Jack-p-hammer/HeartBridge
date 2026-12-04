@@ -44,8 +44,8 @@ MOUNT_FILE: Path = Path(__file__).resolve().parent.parent / "imu_mount.json"
 # Which axis names the file uses: 2 is device_y up and device_z right. Must match sensing.IMU_MOUNT_AXES_VERSION, which
 # refuses files from before (device_y across and left, device_z up)
 AXES_VERSION: int = 2
-GRAVITY_MPS2: float = 9.81  # same as src/sensing.py
-STILL_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 a still reading may be off by, same as sensing.IMU_ZERO_TOLERANCE
+GRAVITY_MPS2: float = 9.81
+STILL_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2 a still reading may be off by
 STILL_SPREAD_MPS2: float = 0.1  # most the magnitude may vary (standard deviation) while measuring a still pose
 MEASURE_SEC: float = 3.0  # seconds averaged for each pose
 SAMPLE_PERIOD_SEC: float = 0.05  # seconds between accelerometer reads

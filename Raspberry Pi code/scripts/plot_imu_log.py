@@ -5,13 +5,14 @@ Every IMU read during zeroing, compressions and pause is one row (see sensing.IM
 (rate, gaps, repeated samples, kneel check failures and shoves, and tilt, shove and accelerometer statistics per mode,
 for choosing the kneel and shove checks' limits) and plots against time: the accelerometer along each device axis, the
 tilt since the frame was placed, the shove, and the plunger position. Logs from before the tilt check (no dev_* or
-tilt_* columns) plot the IMU's own axes instead, and logs from before the shove check have no shove.
+tilt_* columns) plot the IMU's own axes instead, and logs from before the shove check have no shove. Logs from when tilt
+was logged along device_x and device_z (tilt_x_deg, tilt_z_deg) show the two combined into one angle.
 
 Usage, from the "Raspberry Pi code" folder:
     python scripts/plot_imu_log.py                         # newest Logs/imu_*.csv
     python scripts/plot_imu_log.py Logs/imu_<timestamp>.csv
     python scripts/plot_imu_log.py --start 30 --end 45     # only 30-45 s after the first read
-    python scripts/plot_imu_log.py --tilt-limit 5          # mark +-5 deg on the tilt panel
+    python scripts/plot_imu_log.py --tilt-limit 5          # mark 5 deg on the tilt panel
     python scripts/plot_imu_log.py --shove-limit 1.5       # mark +-1.5 m/s^2 on the shove panel
     python scripts/plot_imu_log.py --save run.png          # write a PNG instead of opening a window
     python scripts/plot_imu_log.py --summary               # summary only, no plot
@@ -39,14 +40,15 @@ LABEL_MIN_FRACTION: float = 0.04  # mode names are only drawn over segments at l
 SHOVE_MERGE_SEC: float = 0.3  # sensing.SHOVE_MERGE_SEC: failing stretches closer than this are one shove (push and stop)
 
 # Reference data-viz palette, light mode. x, y and z are categorical slots 1-3, which validate as a set; each panel
-# also names its axis, so identity never rests on color alone. Color follows the axis: the tilt along device_x has
-# device_x's color. Kneel failures use the status "critical" color and shoves "warning", each in its own labeled lane
+# also names its axis, so identity never rests on color alone. Color follows the axis: the shove along device_x has
+# device_x's color. The tilt is in no one direction, so like the plunger position it's drawn in ink. Kneel failures use
+# the status "critical" color and shoves "warning", each in its own labeled lane
 AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894",
                                "dev_x": "#257de0", "dev_y": "#f47230", "dev_z": "#00b894",
-                               "tilt_x": "#257de0", "tilt_z": "#00b894",
                                "shove_x": "#257de0", "shove_z": "#00b894"}
 LIMIT_COLOR: str = "#898989"  # the --tilt-limit and --shove-limit reference lines
 MOTOR_COLOR: str = "#191919"
+TILT_COLOR: str = "#191919"
 KNEEL_FAIL_COLOR: str = "#dc3c3d"
 SHOVE_COLOR: str = "#fbb315"
 TEXT_PRIMARY: str = "#191919"
@@ -70,10 +72,8 @@ class Row:
     dev_x: float | None  # the reading in device axes. None in logs from before the tilt check
     dev_y: float | None
     dev_z: float | None
-    tilt_x: float | None  # degrees since the baseline. None while it was taken, and in older logs
-    tilt_z: float | None
+    tilt: float | None  # degrees since the baseline, in any direction. None while it was taken, and in older logs
     shove_fail: bool  # the shove check's verdict, False in logs from before it
-    shove_enforced: bool  # whether a shove stopped compressions (SHOVE_CHECK_ENABLED), False in logs from before it
     shove_x: float | None  # m/s^2. None while the tilt baseline was taken, and in older logs
     shove_z: float | None
     motor_pos_m: float | None
@@ -103,6 +103,15 @@ def _negated(text: str | None) -> str | None:
         return repr(-float(text)) if text else text
     except ValueError:
         return text
+
+
+def _tilt_from(record: dict) -> float | None:
+    """The tilt_deg column. Logs from when tilt was logged along device_x and device_z have hypot(tilt_x_deg,
+    tilt_z_deg) instead, close to the angle in any direction (exact for a lean along one axis from a level start)."""
+    if "tilt_deg" in record:
+        return _optional_float(record["tilt_deg"])
+    tilt_x, tilt_z = _optional_float(record.get("tilt_x_deg")), _optional_float(record.get("tilt_z_deg"))
+    return None if tilt_x is None or tilt_z is None else math.hypot(tilt_x, tilt_z)
 
 
 def load(path: Path) -> tuple[list[Row], int, int, bool]:
@@ -145,10 +154,8 @@ def load(path: Path) -> tuple[list[Row], int, int, bool]:
                 dev_x=_optional_float(record.get("dev_x")),
                 dev_y=_optional_float(record.get("dev_y")),
                 dev_z=_optional_float(record.get("dev_z")),
-                tilt_x=_optional_float(record.get("tilt_x_deg")),
-                tilt_z=_optional_float(record.get("tilt_z_deg")),
+                tilt=_tilt_from(record),
                 shove_fail=record.get("shove_check") == "fail",
-                shove_enforced=record.get("shove_enforced") == "1",
                 shove_x=_optional_float(record.get("shove_x_mps2")),
                 shove_z=_optional_float(record.get("shove_z_mps2")),
                 motor_pos_m=_optional_float(record["motor_pos_m"]),
@@ -249,7 +256,8 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
                  + (f". {wait_rows} rows taking the tilt baseline" if wait_rows else ""))
     if has_shove(rows):
         shoves = shove_spans(segments)
-        shove_enforced = {row.shove_enforced for row in rows}
+        # KNEEL_CHECK_ENABLED decides for both checks (kneel_enforced)
+        shove_enforced = {row.kneel_enforced for row in rows}
         mode_text = "enforced" if shove_enforced == {True} else "log only" if shove_enforced == {False} else "mixed"
         lines.append(f"  shove check  {mode_text}, {len(shoves)} shove{'' if len(shoves) == 1 else 's'} past the limits"
                      + (f" ({sum(row.shove_fail for row in rows)} rows), first at {shoves[0][0]:.2f} s" if shoves else ""))
@@ -264,17 +272,15 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
                      + (f", {shoving} past the shove limits" if shoving else ""))
 
     modes: list[str] = list(dict.fromkeys(row.mode for row in rows))
-    if any(row.tilt_x is not None for row in rows):
+    if any(row.tilt is not None for row in rows):
         lines.append("")
-        lines.append("  tilt by mode, degrees since the baseline: mean ± std  [min, max]  most |tilt|")
-        lines.append("  (the kneel check trips when the most |tilt| passes the mode's limit)")
+        lines.append("  tilt by mode, degrees since the baseline in any direction: mean ± std  [min, max]")
+        lines.append("  (the kneel check trips when the tilt passes the mode's limit)")
         for mode in modes:
-            tilted = [row for row in rows if row.mode == mode and row.tilt_x is not None and row.tilt_z is not None]
-            if not tilted:
-                continue
-            lines.append(f"    {mode} ({len(tilted)} rows)")
-            for name, values in (("tilt_x", [row.tilt_x for row in tilted]), ("tilt_z", [row.tilt_z for row in tilted])):
-                lines.append(f"      {name}  {_stats(values)}  {max(abs(value) for value in values):6.2f}")
+            tilts: list[float] = [row.tilt for row in rows if row.mode == mode and row.tilt is not None]
+            if tilts:
+                lines.append(f"    {mode} ({len(tilts)} rows)")
+                lines.append(f"      tilt    {_stats(tilts)}")
 
     if has_shove(rows):
         lines.append("")
@@ -334,10 +340,8 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
             ("Accel y (m/s²)", [("ay", "", AXIS_COLORS["ay"])]),
             ("Accel z (m/s²)", [("az", "", AXIS_COLORS["az"])]),
         ]
-    if any(row.tilt_x is not None for row in rows):
-        panels.append(("Tilt since baseline\n(deg)", [("tilt_x", "along device_x (+ toward end A)", AXIS_COLORS["tilt_x"]),
-                                                     ("tilt_z", "along device_z (+ right of end A)",
-                                                      AXIS_COLORS["tilt_z"])]))
+    if any(row.tilt is not None for row in rows):
+        panels.append(("Tilt since baseline\n(deg, any direction)", [("tilt", "", TILT_COLOR)]))
     if has_shove(rows):
         panels.append(("Shove\n(m/s²)", [("shove_x", "along device_x (+ toward end A)", AXIS_COLORS["shove_x"]),
                                           ("shove_z", "along device_z (+ right of end A)",
@@ -382,11 +386,15 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
                 values = [getattr(row, field) for row in segment if getattr(row, field) is not None]
                 axis.plot(times, values, color=color, lw=1.5, solid_joinstyle="round", zorder=2,
                           label=series_label if index == 0 and series_label else None)
-        limit, unit = {"tilt_x": (tilt_limit, "°"), "shove_x": (shove_limit, " m/s²")}.get(series[0][0], (None, ""))
+        # The tilt is an angle, never negative, so only its limit is marked. The shove has a sign, so plus and minus are
+        limit, sign, unit = {"tilt": (tilt_limit, "", "°"), "shove_x": (shove_limit, "±", " m/s²")}.get(
+            series[0][0], (None, "", ""))
         if limit is not None:
-            axis.axhline(limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1, label=f"limit ±{limit:g}{unit}")
-            axis.axhline(-limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1)
-        if len(series) > 1:
+            axis.axhline(limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1,
+                         label=f"limit {sign}{limit:g}{unit}")
+            if sign:
+                axis.axhline(-limit, color=LIMIT_COLOR, lw=0.8, ls=(0, (4, 3)), zorder=1)
+        if len(series) > 1 or limit is not None:
             axis.legend(loc="upper left", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY, ncols=3)
         axis.set_ylabel(label, color=TEXT_SECONDARY, fontsize=9)
         axis.grid(axis="y", color=GRID_COLOR, lw=0.8)
@@ -408,7 +416,7 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
         Patch(color=KNEEL_FAIL_COLOR, label=f"Kneel check failing ({'enforced' if enforced else 'log only'})"),
     ]
     if has_shove(rows):
-        shove_enforced = all(row.shove_enforced for row in rows)
+        shove_enforced = all(row.kneel_enforced for row in rows)
         handles.append(Patch(color=SHOVE_COLOR,
                              label=f"Shove past the limits ({'enforced' if shove_enforced else 'log only'})"))
     fig.legend(handles=handles, loc="outside upper right", frameon=False, fontsize=8, labelcolor=TEXT_SECONDARY,
@@ -428,7 +436,7 @@ def main() -> int:
     parser.add_argument("csv", nargs="?", type=Path, help="IMU log to read (default: the newest Logs/imu_*.csv)")
     parser.add_argument("--start", type=float, help="only from this many seconds after the first read")
     parser.add_argument("--end", type=float, help="only up to this many seconds after the first read")
-    parser.add_argument("--tilt-limit", type=float, help="mark this many degrees, plus and minus, on the tilt panel")
+    parser.add_argument("--tilt-limit", type=float, help="mark this many degrees on the tilt panel")
     parser.add_argument("--shove-limit", type=float, help="mark this many m/s^2, plus and minus, on the shove panel")
     parser.add_argument("--save", type=Path, help="save the plot to this PNG instead of opening a window")
     parser.add_argument("--summary", action="store_true", help="print the summary only, no plot")
@@ -444,8 +452,8 @@ def main() -> int:
 
     print(summarize(path, rows, skipped, nul_bytes))
     if old_axes:
-        print("\n(This log has the old axis names. Shown in the current ones: dev_y up, dev_z and the z tilt and shove "
-              "to the right of end A)")
+        print("\n(This log has the old axis names. Shown in the current ones: dev_y up, dev_z and the z shove to the "
+              "right of end A)")
     if args.summary:
         return 0
 

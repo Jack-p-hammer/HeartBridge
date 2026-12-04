@@ -34,7 +34,7 @@ import busio
 import adafruit_bno08x
 from adafruit_bno08x.i2c import BNO08X_I2C
 
-GRAVITY_MPS2: float = 9.81  # what the accelerometer magnitude should read at rest, same as src/sensing.py's limits
+GRAVITY_MPS2: float = 9.81  # what the accelerometer magnitude should read at rest
 HOLD_SEC: float = 5.0  # seconds to hold the board still on each face
 MEASURE_SEC: float = 2.0  # seconds averaged for the before and after gravity readings
 SAMPLE_PERIOD_SEC: float = 0.05  # seconds between accelerometer reads, same as main.py's loop tick

@@ -231,6 +231,13 @@ class FakeBNO08X_I2C:
     `acceleration` is a property (not a plain attribute) so `raise_on_read`
     can simulate the sensor disconnecting mid-operation, after a previously
     successful init; reads and writes to `.acceleration` still work as before.
+
+    `game_quaternion` (the chip's game rotation vector) follows
+    `acceleration` unless it's set: an orientation with the accelerometer's
+    direction as up, as it would be for a frame at rest. Set it apart from
+    `acceleration` to simulate a shove (the orientation stays put while the
+    accelerometer sees the push) or heading drift; set it back to None to
+    follow again.
     """
 
     def __init__(self):
@@ -239,6 +246,7 @@ class FakeBNO08X_I2C:
         # Set True to act like older library versions (e.g. 1.2.0), whose enable_feature() has no report_interval
         self.reject_report_interval: bool = False
         self._acceleration = (0.0, 9.81, 0.0)  # level, for the test mount (device_y up)
+        self._game_quaternion: Optional[tuple] = None  # None: follows the acceleration
         self.raise_on_read: Optional[Exception] = None
 
     def enable_feature(self, feature, **kwargs):
@@ -257,6 +265,18 @@ class FakeBNO08X_I2C:
     @acceleration.setter
     def acceleration(self, value):
         self._acceleration = value
+
+    @property
+    def game_quaternion(self):
+        if self.raise_on_read is not None:
+            raise self.raise_on_read
+        if self._game_quaternion is None:
+            return quaternion_for_up(self._acceleration)
+        return self._game_quaternion
+
+    @game_quaternion.setter
+    def game_quaternion(self, value):
+        self._game_quaternion = value
 
 
 class FakeMoteusResult:
@@ -503,7 +523,8 @@ def _make_bno08x_modules(harness: HardwareHarness) -> tuple[types.ModuleType, ty
         return harness.imu
 
     bno_i2c_mod = _fake_module("adafruit_bno08x.i2c", BNO08X_I2C=BNO08X_I2C)
-    bno_mod = _fake_module("adafruit_bno08x", BNO_REPORT_ACCELEROMETER="accel", i2c=bno_i2c_mod)
+    bno_mod = _fake_module("adafruit_bno08x", BNO_REPORT_ACCELEROMETER="accel",
+                           BNO_REPORT_GAME_ROTATION_VECTOR="game_rotation", i2c=bno_i2c_mod)
     return bno_mod, bno_i2c_mod
 
 
@@ -675,10 +696,7 @@ def hardware():
     which main.py gets from HMI.init_Pi()/HMI.get_pi(); pass `hardware.pi` here.
     """
     harness = install_fake_hardware_modules()
-    # The fake IMU reads the same value every time, so averaging many samples (each a report interval's sleep) in
-    # init_sensors()'s IMU zeroing only slows the tests down
     import sensing
-    sensing.IMU_ZERO_SAMPLES = 1
     # Device axes equal the IMU axes, so tests don't depend on the real calibration in imu_mount.json
     sensing.IMU_MOUNT_FILE = TEST_IMU_MOUNT_FILE
     yield harness
@@ -707,29 +725,69 @@ LEVEL_ACCEL = (0.0, 9.81, 0.0)  # fake IMU reading with the frame level, for the
 
 
 def tilted_accel(tilt_x_deg: float, tilt_z_deg: float = 0.0) -> tuple[float, float, float]:
-    """Fake IMU reading at rest, for the test mount, with the top of the frame leaning tilt_x_deg toward end A
-    (device_x) and tilt_z_deg toward device_z (the right when facing end A). Leaning shifts the measured up the other
-    way."""
+    """Fake IMU reading at rest, for the test mount, with the frame turned from level by one rotation: tilt_x_deg about
+    device_z (the top toward end A) and tilt_z_deg about device_x (the top to the right of end A). The tilt sensing
+    reports is that rotation's angle, hypot(tilt_x_deg, tilt_z_deg). Leaning shifts the measured up the other way."""
     import math
-    x: float = -math.tan(math.radians(tilt_x_deg))
-    z: float = -math.tan(math.radians(tilt_z_deg))
-    scale: float = 9.81 / math.sqrt(x * x + z * z + 1.0)
-    return (x * scale, scale, z * scale)
+    tilt_x: float = math.radians(tilt_x_deg)
+    tilt_z: float = math.radians(tilt_z_deg)
+    angle: float = math.hypot(tilt_x, tilt_z)
+    if angle == 0.0:
+        return (0.0, 9.81, 0.0)
+    # Up (0, 1, 0) turned about the axis (-tilt_z, 0, tilt_x) by angle (Rodrigues, axis perpendicular to up)
+    along: float = math.sin(angle) / angle
+    return (-tilt_x * along * 9.81, math.cos(angle) * 9.81, -tilt_z * along * 9.81)
+
+
+def quaternion_for_up(up, heading_deg: float = 0.0) -> tuple[float, float, float, float]:
+    """A game rotation vector (i, j, k, real) for an IMU whose up points along up (IMU axes, any length): the shortest
+    turn of the IMU's axes that puts up on the world's z, then heading_deg about z (the game rotation vector's heading
+    is arbitrary and drifts)."""
+    import math
+    length = math.sqrt(sum(value * value for value in up))
+    ux, uy, uz = (value / length for value in up)
+    # Half-way quaternion from up to z: real 1 + up.z, vector up x z, normalized
+    real, i, j, k = 1.0 + uz, uy, -ux, 0.0
+    norm = math.sqrt(real * real + i * i + j * j + k * k)
+    if norm < 1e-9:  # up is straight down: half a turn about x
+        real, i, j, k = 0.0, 1.0, 0.0, 0.0
+    else:
+        real, i, j, k = real / norm, i / norm, j / norm, k / norm
+    # Then turn about the world's z: q_heading * q
+    half = math.radians(heading_deg) / 2.0
+    hr, hk = math.cos(half), math.sin(half)
+    return (hr * i - hk * j, hr * j + hk * i, hr * k + hk * real, hr * real - hk * k)
+
+
+def tilted_quaternion(tilt_x_deg: float, tilt_z_deg: float = 0.0, heading_deg: float = 0.0):
+    """Game rotation vector for the test mount with the frame leaning like tilted_accel(), turned heading_deg."""
+    return quaternion_for_up(tilted_accel(tilt_x_deg, tilt_z_deg), heading_deg)
+
+
+LEVEL_QUATERNION = quaternion_for_up(LEVEL_ACCEL)
 
 
 @pytest.fixture
 def instant_tilt(hardware, monkeypatch):
-    """Tilt without averaging: the baseline is the first read after init_sensors() or reset_tilt_baseline(), and the
-    tilt is each read on its own. So a level read then a tipped one trips the kneel check."""
+    """The tilt baseline is the first read after init_sensors() or reset_tilt_baseline(), so a level read then a tipped
+    one trips the kneel check. The shove's gravity average is one read too, so there's never a shove (tests that need
+    one patch sensing._shove_mps2)."""
     import sensing
     monkeypatch.setattr(sensing, "TILT_BASELINE_SEC", 0.0)
-    monkeypatch.setattr(sensing, "TILT_AVERAGE_SEC", 0.0)
+    monkeypatch.setattr(sensing, "SHOVE_GRAVITY_SEC", 0.0)
     return sensing
+
+
+def imu_read(sensing, accel, quaternion, t: float):
+    """One IMU read into the tilt and the shove, the way read_sensors() adds it, at time t. Returns the tilt."""
+    tilt_deg = sensing._update_tilt(quaternion, t)
+    sensing._update_shove(accel, t)
+    return tilt_deg
 
 
 def level_baseline(sensing) -> None:
     """Take a level tilt baseline straight away (with instant_tilt), without a read_sensors() call."""
-    sensing._update_tilt(LEVEL_ACCEL, time.monotonic())
+    imu_read(sensing, LEVEL_ACCEL, LEVEL_QUATERNION, time.monotonic())
 
 
 def init_sensing(sensing, motor_controller, harness: HardwareHarness, imu_log_path: Optional[Path] = None):

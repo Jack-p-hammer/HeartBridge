@@ -60,6 +60,10 @@ MAX_PLUNGER_FORCE_N: float = 500.0
 MOTOR_TORQUE_NM_PER_N: float = BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
 TORQUE_LIMIT_NM: float = MAX_PLUNGER_FORCE_N * MOTOR_TORQUE_NM_PER_N
 
+# Compression rate, AHA is 100 to 120 per minute. Here, below both actuation.py (the waveform) and sensing.py (the
+# shove's averaging), since neither can import the other's
+COMPRESSIONS_PER_MIN: float = 110.0
+
 # ZEROING_DESCENT's speed and force cap live in actuation.py and are passed in with each command (actuation imports
 # this module, so this one can't import them back)
 
@@ -312,12 +316,12 @@ class MoteusThread:
         self._stop_sequence_requested = True
 
     def set_target(self, control_mode: ControlMode, zero_position: float, abs_zero_position: float,
-                   compressionSetpoint: float = 0,
-                   compressionVelocity: float = 0.0,
-                   compressionVelocityLimit: float = math.nan,
-                   compressionAccelLimit: float = math.nan,
-                   zeroingDescentVelocity: float = math.nan,
-                   zeroingDescentMaxForce: float = math.nan) -> ErrorCode:
+                   compression_setpoint_m: float = 0,
+                   compression_velocity_mps: float = 0.0,
+                   compression_speed_limit_mps: float = math.nan,
+                   compression_accel_limit_mps2: float = math.nan,
+                   descent_velocity_mps: float = math.nan,
+                   descent_max_force_n: float = math.nan) -> ErrorCode:
         """Set the target the command loop sends from its next cycle. Setpoints are meters of ball screw travel, converted
         to motor rotations here. A rejected target leaves the previous one in place.
 
@@ -325,17 +329,17 @@ class MoteusThread:
                 control_mode (ControlMode): What the plunger should be doing
                 zero_position (float): Zeroed (chest contact) motor position, in rotations
                 abs_zero_position (float): Startup (top of ball screw travel) motor position, in rotations
-                compressionSetpoint (float): Compression depth below zero_position, in meters. COMPRESSIONS: the extreme
-                    of the current stroke. COMPRESSIONS_STREAMED_DEPRECATED: the current position along the stroke
-                compressionVelocity (float): Plunger velocity at compressionSetpoint, in meters per second, positive down.
-                    Only used for COMPRESSIONS_STREAMED_DEPRECATED
-                compressionVelocityLimit (float): Speed cap on the way to the stroke's extreme, in meters per second.
+                compression_setpoint_m (float): Compression depth below zero_position, in meters. COMPRESSIONS: the
+                    extreme of the current stroke. COMPRESSIONS_STREAMED_DEPRECATED: the current position along the stroke
+                compression_velocity_mps (float): Plunger velocity at compression_setpoint_m, in meters per second,
+                    positive down. Only used for COMPRESSIONS_STREAMED_DEPRECATED
+                compression_speed_limit_mps (float): Speed cap on the way to the stroke's extreme, in meters per second.
                     Required (positive) for COMPRESSIONS
-                compressionAccelLimit (float): Acceleration cap on the way to the stroke's extreme, in meters per second
-                    squared. Required (positive) for COMPRESSIONS
-                zeroingDescentVelocity (float): Plunger speed down the ball screw, in meters per second
+                compression_accel_limit_mps2 (float): Acceleration cap on the way to the stroke's extreme, in meters per
+                    second squared. Required (positive) for COMPRESSIONS
+                descent_velocity_mps (float): Plunger speed down the ball screw, in meters per second
                     (actuation.ZEROING_DESCENT_VELOCITY_MPS). Required (positive) for ZEROING_DESCENT
-                zeroingDescentMaxForce (float): Force cap on the plunger while descending, in newtons
+                descent_max_force_n (float): Force cap on the plunger while descending, in newtons
                     (actuation.ZEROING_DESCENT_MAX_FORCE_N). Required for ZEROING_DESCENT: positive, and at most
                     MAX_PLUNGER_FORCE_N
 
@@ -360,42 +364,42 @@ class MoteusThread:
             case ControlMode.ZEROING_DESCENT:
                 # Pure velocity control (position NaN), down only, force capped. No position target, so the travel check
                 # below doesn't apply: actuation.zeroing() stops the descent at its travel limit. Written so NaN fails
-                if not zeroingDescentVelocity > 0.0:
-                    logging.error(f"Zeroing descent needs a positive speed, got {zeroingDescentVelocity} m/s")
+                if not descent_velocity_mps > 0.0:
+                    logging.error(f"Zeroing descent needs a positive speed, got {descent_velocity_mps} m/s")
                     return ErrorCode.ERROR_MOTOR_FAILURE
-                if not 0.0 < zeroingDescentMaxForce <= MAX_PLUNGER_FORCE_N:
+                if not 0.0 < descent_max_force_n <= MAX_PLUNGER_FORCE_N:
                     logging.error(f"Zeroing descent needs a force cap above 0 and at most {MAX_PLUNGER_FORCE_N} N, "
-                                  f"got {zeroingDescentMaxForce} N")
+                                  f"got {descent_max_force_n} N")
                     return ErrorCode.ERROR_MOTOR_FAILURE
                 position: float = math.nan
-                velocity: float = zeroingDescentVelocity * BLDC_ROTATIONS_PER_M # rotations per second, signed by the gear train
+                velocity: float = descent_velocity_mps * BLDC_ROTATIONS_PER_M # rotations per second, signed by the gear train
                 kp_scale: float = 1.0
                 kd_scale: float = 1.0
                 feedforward_torque: float = 0.0
                 velocity_limit: float = math.nan
-                maximum_torque: float = zeroingDescentMaxForce * MOTOR_TORQUE_NM_PER_N
+                maximum_torque: float = descent_max_force_n * MOTOR_TORQUE_NM_PER_N
             case ControlMode.COMPRESSIONS:
                 # Target the stroke's extreme with velocity 0 there; the moteus speeds up, cruises and slows down within
                 # the speed and accel caps, so the stroke is smooth between main loop ticks and survives a lost frame.
                 # Without both caps it would jump to each extreme as fast as it can, so they're required. Written so
                 # NaN fails
-                if not (compressionVelocityLimit > 0.0 and compressionAccelLimit > 0.0):
+                if not (compression_speed_limit_mps > 0.0 and compression_accel_limit_mps2 > 0.0):
                     logging.error(f"Compressions need positive velocity and accel limits, got "
-                                  f"{compressionVelocityLimit} m/s and {compressionAccelLimit} m/s^2")
+                                  f"{compression_speed_limit_mps} m/s and {compression_accel_limit_mps2} m/s^2")
                     return ErrorCode.ERROR_MOTOR_FAILURE
-                position: float = zero_position + compressionSetpoint * BLDC_ROTATIONS_PER_M # rotations, relative to zeroed position
+                position: float = zero_position + compression_setpoint_m * BLDC_ROTATIONS_PER_M # rotations, relative to zeroed position
                 velocity: float = 0.0 # stop at the end of the stroke
                 kp_scale: float = 1.0
                 kd_scale: float = 1.0
                 feedforward_torque: float = 0.0
-                velocity_limit: float = compressionVelocityLimit * abs(BLDC_ROTATIONS_PER_M) # rotations per second, a magnitude
-                accel_limit = compressionAccelLimit * abs(BLDC_ROTATIONS_PER_M) # rotations per second squared, a magnitude
+                velocity_limit: float = compression_speed_limit_mps * abs(BLDC_ROTATIONS_PER_M) # rotations per second, a magnitude
+                accel_limit = compression_accel_limit_mps2 * abs(BLDC_ROTATIONS_PER_M) # rotations per second squared, a magnitude
                 maximum_torque: float = TORQUE_LIMIT_NM # Torque command should never exceed MAX_PLUNGER_FORCE_N out of the ball screw
             case ControlMode.COMPRESSIONS_STREAMED_DEPRECATED:
                 # Deprecated: the main loop streams each position along the stroke, with the matching velocity so the
                 # moteus keeps moving between commands. No speed or acceleration caps
-                position: float = zero_position + compressionSetpoint * BLDC_ROTATIONS_PER_M # rotations, relative to zeroed position
-                velocity: float = compressionVelocity * BLDC_ROTATIONS_PER_M # rotations per second, signed like position
+                position: float = zero_position + compression_setpoint_m * BLDC_ROTATIONS_PER_M # rotations, relative to zeroed position
+                velocity: float = compression_velocity_mps * BLDC_ROTATIONS_PER_M # rotations per second, signed like position
                 kp_scale: float = 1.0
                 kd_scale: float = 1.0
                 feedforward_torque: float = 0.0

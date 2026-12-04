@@ -69,11 +69,16 @@ class Keyboard:
         return os.isatty(self._fd)
 
     def __enter__(self) -> "Keyboard":
+        # Compared with != so Pylance skips the Linux-only termios calls when checking on Windows, like main.py
+        if sys.platform != "linux":
+            return self
         self._old_settings = termios.tcgetattr(self._fd)
         tty.setcbreak(self._fd)  # keys arrive one at a time and aren't echoed; Ctrl+C still raises KeyboardInterrupt
         return self
 
     def __exit__(self, *exc) -> None:
+        if sys.platform != "linux":
+            return
         if self._old_settings is not None:
             termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_settings)
 

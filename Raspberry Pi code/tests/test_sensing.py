@@ -228,10 +228,10 @@ def _contact_rig(hardware, monkeypatch, settle_s=0.1, baseline_s=0.1, threshold_
     sample ever falls on a window edge: _samples_for(window) samples fill a window exactly."""
     import sensing
     from moteus_thread import MotorState
-    monkeypatch.setattr(sensing, "ZEROING_SETTLE_SEC", settle_s)
-    monkeypatch.setattr(sensing, "ZEROING_BASELINE_SEC", baseline_s)
-    monkeypatch.setattr(sensing, "ZEROING_CURRENT_THRESHOLD_A", threshold_a)
-    monkeypatch.setattr(sensing, "ZEROING_SPIKE_SAMPLES", spike_samples)
+    monkeypatch.setattr(sensing, "CONTACT_SETTLE_SEC", settle_s)
+    monkeypatch.setattr(sensing, "CONTACT_BASELINE_SEC", baseline_s)
+    monkeypatch.setattr(sensing, "CONTACT_THRESHOLD_A", threshold_a)
+    monkeypatch.setattr(sensing, "CONTACT_SPIKE_SAMPLES", spike_samples)
     controller = _FakeMotorController()
     init_sensing(sensing, cast("MoteusThread", controller), hardware)
     sensing.init_contact_detection()
@@ -272,13 +272,13 @@ def test_chest_contact_not_detected_before_detection_starts(hardware):
 @pytest.mark.parametrize("threshold_a", [0.3, 0.5, 1.0, 2.5])
 @pytest.mark.parametrize("spike_samples", [1, 3, 5])
 def test_chest_contact_needs_spike_samples_in_a_row_over_threshold(hardware, monkeypatch, threshold_a, spike_samples):
-    """Contact is ZEROING_SPIKE_SAMPLES samples in a row more than ZEROING_CURRENT_THRESHOLD_A over the baseline:
+    """Contact is CONTACT_SPIKE_SAMPLES samples in a row more than CONTACT_THRESHOLD_A over the baseline:
     one sample fewer isn't enough, a sample at or under the threshold restarts the count, and current right at the
     threshold doesn't count."""
     sensing, _, add_samples = _contact_rig(hardware, monkeypatch, threshold_a=threshold_a, spike_samples=spike_samples)
     baseline_a = 2.0
-    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))  # ignored, settling
-    add_samples(*[baseline_a] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+    add_samples(*[0.0] * _samples_for(sensing.CONTACT_SETTLE_SEC))  # ignored, settling
+    add_samples(*[baseline_a] * _samples_for(sensing.CONTACT_BASELINE_SEC))
 
     spike_a = baseline_a + threshold_a + 0.05
     add_samples(*[spike_a] * (spike_samples - 1), baseline_a + threshold_a)  # one short, then exactly at the threshold
@@ -314,8 +314,8 @@ def test_chest_contact_uses_every_kept_sample(hardware, monkeypatch):
     """The main loop reads less often than the moteus replies, so every kept sample is checked, not just the newest:
     a spike that's over by the time of the read still counts."""
     sensing, _, add_samples = _contact_rig(hardware, monkeypatch, threshold_a=0.5, spike_samples=3)
-    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
-    add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+    add_samples(*[0.0] * _samples_for(sensing.CONTACT_SETTLE_SEC))
+    add_samples(*[1.0] * _samples_for(sensing.CONTACT_BASELINE_SEC))
     assert sensing._chest_contact_detected() is False
 
     add_samples(5.0, 5.0, 5.0, 1.0, 1.0)  # spike already over by the next read
@@ -338,7 +338,7 @@ def test_chest_contact_never_detected_without_a_baseline(hardware, monkeypatch):
     """No replies during the baseline window means nothing to compare against, so no contact (the motor not
     replying is reported as a motor failure instead)."""
     sensing, _, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
-    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
+    add_samples(*[0.0] * _samples_for(sensing.CONTACT_SETTLE_SEC))
     sensing._chest_contact_detected()
     # The next samples land well after the baseline window
     assert sensing._descent_start_time is not None
@@ -350,17 +350,15 @@ def test_chest_contact_never_detected_without_a_baseline(hardware, monkeypatch):
 
 
 def test_chest_contact_stays_reported_until_detection_restarts(hardware, monkeypatch):
-    """Once seen, contact stays reported while its samples are kept (zero_position() reads the sensors again right
-    after zeroing finishes), until the next zeroing starts detection over."""
+    """Once seen, contact stays reported while its samples are kept, until the next zeroing starts detection over."""
     sensing, controller, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
-    add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
-    add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
+    add_samples(*[0.0] * _samples_for(sensing.CONTACT_SETTLE_SEC))
+    add_samples(*[1.0] * _samples_for(sensing.CONTACT_BASELINE_SEC))
     add_samples(5.0)
     assert sensing._chest_contact_detected() is True
 
     assert sensing._chest_contact_detected() is True  # no new samples since
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
-    assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
 
     controller.states.clear()  # this test's replies are timed ahead of the clock; real ones all predate the next start
     sensing.init_contact_detection()
@@ -382,7 +380,7 @@ def test_read_sensors_ignores_deprecated_tof_and_force_sensors(hardware):
 def test_read_sensors_tilt_within_limit_is_normal_operation(hardware, monkeypatch, instant_tilt):
     """IMU shift detection: tipping less than the limit since the baseline is not a fault."""
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(sensing.compression_limits.tilt_deg - 1.0)
@@ -394,7 +392,7 @@ def test_read_sensors_detects_tilt_over_limit(hardware, monkeypatch, instant_til
     """IMU shift detection: tipping past the limit since the baseline is a kneel failure specifically, not the generic
     ERROR_SENSOR_FAILURE (contrast with test_read_sensors_detects_imu_disconnect_mid_operation below)."""
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(sensing.compression_limits.tilt_deg + 1.0)
@@ -406,7 +404,7 @@ def test_read_sensors_chest_contact_outranks_kneel_failure_like_before(hardware,
     """Same precedence the force sensor had: a zeroing read with chest contact reports ZEROING_FINISHED even
     if the frame has tipped too far. Pinned here so a change to that precedence is a deliberate one."""
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.ZEROING)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0)
@@ -635,7 +633,7 @@ def test_tilt_doesnt_need_the_device_axes(hardware, instant_tilt):
 def test_tilt_limit_applies_in_every_direction(hardware, monkeypatch, instant_tilt, tilt_x, tilt_z, tripped):
     """The frame works either way round, so the limit applies to tipping toward either end, either side, or between."""
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     monkeypatch.setattr(sensing, "compression_limits", sensing.SensorLimits(tilt_deg=5.0))
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
@@ -656,7 +654,7 @@ def test_tilt_exceeded(hardware, tilt_deg, tripped):
 def test_tilt_limits_follow_the_control_mode(hardware, monkeypatch, instant_tilt):
     """Zeroing has its own limits. Pause uses the compression limits."""
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     monkeypatch.setattr(sensing, "zeroing_limits", sensing.SensorLimits(tilt_deg=3.0))
     monkeypatch.setattr(sensing, "compression_limits", sensing.SensorLimits(tilt_deg=8.0))
     init_sensing(sensing, _fake_controller(), hardware)
@@ -671,7 +669,7 @@ def test_tilt_limits_follow_the_control_mode(hardware, monkeypatch, instant_tilt
 def test_tilt_is_measured_from_where_the_frame_was_placed(hardware, monkeypatch, instant_tilt):
     """On a sloped chest the frame starts out tipped. That's the baseline, so only tipping further counts."""
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     hardware.imu.acceleration = tilted_accel(12.0)
     init_sensing(sensing, _fake_controller(), hardware)
 
@@ -714,14 +712,14 @@ def test_the_shove_average_carries_on_across_a_wait_between_reads(hardware):
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
     t = 0.0
-    while t <= sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_SEC:  # level, through the baseline and a full window
+    while t <= sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_WINDOW_SEC:  # level, through the baseline and a full window
         _still(sensing, LEVEL_ACCEL, t)
         t += READ_SEC
     reads_before = len(sensing._shove_window)
 
     _still(sensing, LEVEL_ACCEL, t + 2.0)  # nothing read for 2 s
 
-    assert len(sensing._shove_window) >= reads_before - round(sensing.SHOVE_MAX_STEP_SEC / READ_SEC)
+    assert len(sensing._shove_window) >= reads_before - round(sensing.SHOVE_MAX_GAP_SEC / READ_SEC)
     assert sensing._shove_mps2() == pytest.approx((0.0, 0.0), abs=1e-9)
 
 
@@ -760,7 +758,7 @@ def _feed(sensing, reading, t: float, seconds: float, quaternion=None) -> tuple[
 
 def _settled(sensing) -> float:
     """Level through the tilt baseline and a full shove window. Returns the time after the last read."""
-    t, _ = _feed(sensing, LEVEL_ACCEL, 0.0, sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_SEC + 0.1)
+    t, _ = _feed(sensing, LEVEL_ACCEL, 0.0, sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_WINDOW_SEC + 0.1)
     return t
 
 
@@ -792,7 +790,7 @@ def test_a_shove_reads_the_push_then_the_stop(hardware):
 
     t, push = _feed(sensing, _pushed(push_x=3.0), t, 0.16, quaternion=LEVEL_QUATERNION)
     t, stop = _feed(sensing, _pushed(push_x=-3.0), t, 0.16, quaternion=LEVEL_QUATERNION)
-    _t, after = _feed(sensing, LEVEL_ACCEL, t, sensing.SHOVE_GRAVITY_SEC + 0.1)
+    _t, after = _feed(sensing, LEVEL_ACCEL, t, sensing.SHOVE_GRAVITY_WINDOW_SEC + 0.1)
 
     limit = sensing.compression_limits.shove_x_mps2
     assert max(shove[0] for shove in push) > limit
@@ -828,7 +826,7 @@ def test_a_slow_lean_is_not_a_shove(hardware):
         _still(sensing, tilted_accel(8.0 * (step + 1) / 50), t)
         shoves.append(sensing._shove_mps2())
         t += READ_SEC
-    _t, held = _feed(sensing, tilted_accel(8.0), t, sensing.SHOVE_GRAVITY_SEC)
+    _t, held = _feed(sensing, tilted_accel(8.0), t, sensing.SHOVE_GRAVITY_WINDOW_SEC)
 
     assert max(abs(shove[0]) for shove in shoves + held) < 0.8
     assert not any(sensing.shove_detected(sensing.compression_limits, shove) for shove in shoves + held)
@@ -872,7 +870,7 @@ def test_read_sensors_logs_shove_check_changes_and_keeps_compressing(hardware, t
     import time
     import types
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", False)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     hardware.imu.game_quaternion = LEVEL_QUATERNION  # the orientation stays level through the push
     now = [0.0]
@@ -886,7 +884,7 @@ def test_read_sensors_logs_shove_check_changes_and_keeps_compressing(hardware, t
             assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.NORMAL_OPERATION
             now[0] += READ_SEC
 
-    reads(LEVEL_ACCEL, sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_SEC + 0.1)
+    reads(LEVEL_ACCEL, sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_WINDOW_SEC + 0.1)
     reads(_pushed(push_x=3.0), 0.16)
     reads(_pushed(push_x=-3.0), 0.16)
     reads(LEVEL_ACCEL, 0.3)
@@ -917,9 +915,9 @@ SHOVE = (-5.0, 0.0)  # a hard shove away from end A, for a patched _shove_mps2()
 @pytest.mark.parametrize("control_mode", [ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT])
 def test_read_sensors_reports_a_shove_only_with_the_checks_on(hardware, tmp_path, monkeypatch, instant_tilt,
                                                               enforced, expected, control_mode):
-    """With KNEEL_CHECK_ENABLED, a shove is a kneel failure. Off, it's only logged."""
+    """With KNEEL_FAILURE_ENFORCED, a shove is a kneel failure. Off, it's only logged."""
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", enforced)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", enforced)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     sensing.read_sensors(control_mode)  # level baseline
     monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
@@ -936,7 +934,7 @@ def test_read_sensors_reports_a_shove_only_with_the_checks_on(hardware, tmp_path
 def test_a_tilt_and_a_shove_on_the_same_read_log_both_checks(hardware, monkeypatch, caplog, instant_tilt):
     """Both are one kneel failure, so the log is what names the source: each failed check gets its own line."""
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
@@ -950,7 +948,7 @@ def test_a_tilt_and_a_shove_on_the_same_read_log_both_checks(hardware, monkeypat
 
 def test_chest_contact_outranks_a_shove_while_zeroing(hardware, monkeypatch, instant_tilt):
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.ZEROING)  # level baseline
     monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
@@ -963,7 +961,7 @@ def test_enforced_shove_check_logs_a_failure_once(hardware, monkeypatch, caplog,
     """Like the tilt check, a stretch of failing reads is one log line, an error since it stops compressions."""
     import logging
     sensing = instant_tilt
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
@@ -980,7 +978,7 @@ def test_enforced_shove_check_logs_a_failure_once(hardware, monkeypatch, caplog,
 @pytest.mark.parametrize("enforced", [True, False])
 def test_init_sensors_warns_while_the_checks_are_off(hardware, monkeypatch, caplog, enforced):
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", enforced)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", enforced)
 
     assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
     assert ("IMU kneel failure checks are OFF" in caplog.text) == (not enforced)
@@ -1059,7 +1057,7 @@ def test_imu_log_has_motor_current_from_a_real_motor_controller(hardware, tmp_pa
 def test_log_only_tilt_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch,
                                                                            instant_tilt):
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", False)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0, -3.0)
@@ -1078,7 +1076,7 @@ def test_log_only_tilt_check_records_failure_but_returns_normal_operation(hardwa
 def test_enforced_tilt_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch,
                                                                          instant_tilt):
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0)
@@ -1095,7 +1093,7 @@ def test_enforced_tilt_check_records_failure_and_returns_kneel_failure(hardware,
 def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path, monkeypatch, instant_tilt):
     """A zeroing read with chest contact returns ZEROING_FINISHED, but the log still has the tilt check failing."""
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
     sensing.read_sensors(ControlMode.ZEROING)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0)
@@ -1112,7 +1110,7 @@ def test_log_only_tilt_check_logs_each_change_once(hardware, monkeypatch, caplog
     """While only logging, a stretch of failing reads is one log line, not one per read."""
     import logging
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", False)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     caplog.clear()
@@ -1134,7 +1132,7 @@ def test_enforced_tilt_check_logs_a_failure_once(hardware, monkeypatch, caplog, 
     """Enforced too, a stretch of failing reads is one log line, an error since it stops compressions."""
     import logging
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0)
@@ -1151,7 +1149,7 @@ def test_kneel_failure_after_a_new_placement_is_logged_again(hardware, monkeypat
     """Zeroing again (reset_kneel_failure_checks()) starts over, so the next failure is logged even though the last read
     before it was failing, and the new baseline isn't logged as passing again."""
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     hardware.imu.acceleration = tilted_accel(10.0)
@@ -1364,25 +1362,16 @@ def test_old_bno08x_library_without_report_interval_still_inits(hardware, caplog
 
 # -------------------- zero_position --------------------
 
-def test_zero_position_captures_current_position_once_zeroing_finishes(hardware, monkeypatch):
+def test_zero_position_captures_current_position(hardware):
     import sensing
     controller = _FakeMotorController(position=0.0)
     init_sensing(sensing, cast("MoteusThread", controller), hardware)
     controller.position = 1.0  # the plunger has moved since startup
-    monkeypatch.setattr(sensing, "_chest_contact_detected", lambda: True)
 
     assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
     assert sensing.rotary_zero_position == pytest.approx(1.0)
     assert sensing.get_rotary_zero_position() == pytest.approx(1.0)
     assert sensing.get_rotary_absolute_zero_position() == pytest.approx(0.0)  # the startup position is kept
-
-
-def test_zero_position_fails_when_zeroing_not_finished(hardware):
-    """With no chest contact detected, zeroing hasn't finished yet."""
-    import sensing
-    init_sensing(sensing, _fake_controller(), hardware)
-
-    assert sensing.zero_position() == ErrorCode.ERROR_SENSOR_FAILURE
 
 
 def test_zero_rotary_encoder_reports_read_failure(hardware, caplog):

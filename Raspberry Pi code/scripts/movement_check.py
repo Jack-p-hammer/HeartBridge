@@ -19,7 +19,7 @@ the tilt baseline, the averaging and the compression limits.
 Device axes: x along the body toward end A, y up, z across the body to the right when facing end A. Tilt is in degrees
 since the baseline, in any direction. Shove is in m/s^2, positive while the frame speeds up toward end A (x) / to the
 right (z): a push reads one sign, then the other as it stops.
-The verdicts are shown whatever KNEEL_CHECK_ENABLED is set to; nothing is stopped here. Every
+The verdicts are shown whatever KNEEL_FAILURE_ENFORCED is set to; nothing is stopped here. Every
 read also goes to Logs/imu_movement_check_<timestamp>.csv, which scripts/plot_imu_log.py plots (its motor columns are
 blank or 0, there's no motor here).
 
@@ -136,8 +136,8 @@ def main() -> None:
     print(f"Tilt check: tilt limit {limits.tilt_deg:g} deg in any direction. Baseline: the first "
           f"{sensing.TILT_BASELINE_SEC:g} s, then tilt from each read's quaternion")
     print(f"Shove check: limits +-{limits.shove_x_mps2:g} m/s^2 along device_x, +-{limits.shove_z_mps2:g} m/s^2 along "
-          f"device_z. The last {sensing.SHOVE_AVERAGE_SEC:g} s of accelerometer reads minus their average over "
-          f"{sensing.SHOVE_GRAVITY_SEC:.2f} s")
+          f"device_z. The last {sensing.SHOVE_RECENT_WINDOW_SEC:g} s of accelerometer reads minus their average over "
+          f"{sensing.SHOVE_GRAVITY_WINDOW_SEC:.2f} s")
     input("\nPlace the frame, then press Enter to simulate compressions starting (Ctrl+C stops)...")
 
     sensing.reset_kneel_failure_checks()

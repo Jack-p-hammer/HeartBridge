@@ -257,7 +257,7 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
                  + (f". {wait_rows} rows taking the tilt baseline" if wait_rows else ""))
     if has_shove(rows):
         shoves = shove_spans(segments)
-        # KNEEL_CHECK_ENABLED decides for both checks (kneel_enforced)
+        # KNEEL_FAILURE_ENFORCED decides for both checks (kneel_enforced)
         shove_enforced = {row.kneel_enforced for row in rows}
         mode_text = "enforced" if shove_enforced == {True} else "log only" if shove_enforced == {False} else "mixed"
         lines.append(f"  shove check  {mode_text}, {len(shoves)} shove{'' if len(shoves) == 1 else 's'} past the limits"

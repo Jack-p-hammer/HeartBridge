@@ -32,7 +32,7 @@ Format: `case -> result`.
 - enable/disable_next/pause_button(): writes HIGH/LOW to LED pin. Repeated
   call -> idempotent. pigpio write exception -> ERROR_PI_DAEMON_FAILURE.
 - next/pause_button_pressed(): active low, pin LOW/HIGH -> True/False. press
-  within BUTTON_TIMEOUT_SEC of the last accepted press (either button) ->
+  within BUTTON_LOCKOUT_SEC of the last accepted press (either button) ->
   False, accepted again once the timeout elapses. Both pins LOW -> first read
   True, second locked out. pigpio read exception -> ERROR_PI_DAEMON_FAILURE,
   False.
@@ -79,7 +79,7 @@ Format: `case -> result`.
   contact (sensing._chest_contact_detected(), patched) while zeroing ->
   ZEROING_FINISHED, even tipped past the limit; outside zeroing -> ignored.
   tipped past the limit since the baseline -> ERROR_IMU_KNEEL_FAILURE with
-  KNEEL_CHECK_ENABLED on, NORMAL_OPERATION while it's only logging. invalid mode, or rotary/IMU raises mid-operation
+  KNEEL_FAILURE_ENFORCED on, NORMAL_OPERATION while it's only logging. invalid mode, or rotary/IMU raises mid-operation
   -> ERROR_SENSOR_FAILURE. ToF/ADC failing -> ignored, ADC never read.
 - IMU log (CSVs in pytest's tmp_path, never Logs/): header of
   IMU_LOG_COLUMNS, then one row per read_sensors() call with its mode, tilt
@@ -118,32 +118,31 @@ Format: `case -> result`.
   reads + past the limit, its stop - past it, still again -> 0. an 8 degree lean
   over a second stays under 0.8 m/s^2. a shove (accelerometer pushed,
   quaternion level) doesn't move the tilt. after a 2 s wait with no reads, the
-  shove's gravity average carries on (SHOVE_MAX_STEP_SEC). each limit trips both ways along both
+  shove's gravity average carries on (SHOVE_MAX_GAP_SEC). each limit trips both ways along both
   axes, NaN trips, under it passes, SensorLimits without shove limits never
   trips. through read_sensors() (patched sensing.time.monotonic): a push and
   its stop log each shove check change once ("failing", then "passing again"), rows past
   the limit are "fail" in shove_check, the tilt check never fails, and reads
-  still return NORMAL_OPERATION (KNEEL_CHECK_ENABLED off). KNEEL_CHECK_ENABLED
+  still return NORMAL_OPERATION (KNEEL_FAILURE_ENFORCED off). KNEEL_FAILURE_ENFORCED
   on (patched _shove_mps2) -> ERROR_IMU_KNEEL_FAILURE in zeroing, compressions
   and pause, kneel_enforced 1 in the log; off -> NORMAL_OPERATION,
   kneel_enforced 0. a tilt check failure on the same read -> ERROR_IMU_KNEEL_FAILURE,
   with both checks' failures logged. chest contact while zeroing -> ZEROING_FINISHED.
   enforced, a stretch of shove check failures is one ERROR log line. init warns while the checks are off.
   reset_kneel_failure_checks() -> the next read is the new baseline.
-- zero_position(): zeroing finished -> rotary position captured, absolute
-  zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
+- zero_position(): rotary position captured, absolute zero kept,
+  NORMAL_OPERATION.
 - zero_rotary_encoder(): read raises -> ERROR_SENSOR_FAILURE, never raises.
 - chest contact detection (motor current, fake replies 10 ms apart, detection
   constants varied): before init_contact_detection() or after
   reset_contact_detection() -> never contact. samples while settling ignored,
   even large ones. baseline = average |q current| over its window (either
-  sign). contact = ZEROING_SPIKE_SAMPLES in a row strictly over baseline +
-  ZEROING_CURRENT_THRESHOLD_A; one fewer, or a sample at the threshold,
+  sign). contact = CONTACT_SPIKE_SAMPLES in a row strictly over baseline +
+  CONTACT_THRESHOLD_A; one fewer, or a sample at the threshold,
   restarts the count. every kept sample is checked, so a spike that's over by
   the read still counts. replies from before the descent started don't count.
   no baseline samples -> never contact. contact stays reported while its
-  samples are kept (read_sensors() and zero_position() still see it) until
-  detection restarts.
+  samples are kept, until detection restarts.
 - battery_check(): healthy/low/unreadable voltage -> NORMAL_OPERATION /
   ERROR_LOW_BATTERY / ERROR_MOTOR_FAILURE.
 - check_lead_screw_position(): encoders within tolerance of the command, or
@@ -165,7 +164,7 @@ Format: `case -> result`.
   the carriage -> ERROR_MOTOR_FAILURE, steppers halted. healthy sensors ->
   NORMAL_OPERATION.
   - CARRIAGE: target is LEAD_SCREW_TRAVEL_M less 0.5 in. lowers to whatever
-    EXTENSION_STROKE_LIMIT_M is with the plunger held at its descent start,
+    ZEROING_CARRIAGE_TARGET_M is with the plunger held at its descent start,
     then PLUNGER_READY (reaching it is not a failure).
   - PLUNGER_READY: descent starts only once the plunger is within the
     tolerance (varied) of BALL_SCREW_TOP_CLEARANCE_M, from above or below,
@@ -195,17 +194,17 @@ Format: `case -> result`.
 - stepper.update(): pigpio rejects a waveform, or any one pigpio call (read
   playing wave, delete wave, DIR write, add pulses, create wave, send wave)
   raises -> ERROR_MOTOR_FAILURE.
-- computeCompressionSetpoint(): the extreme of the current stroke, the bottom
+- compute_compression_setpoint(): the extreme of the current stroke, the bottom
   for the first STROKE_SEC of each cycle and the top for the second, repeating.
   init_compressions() (every COMPRESSION entry, including a resume) restarts
   it at the start of a down stroke, wherever the previous run was.
 - speed and acceleration caps: each stroke takes exactly STROKE_SEC. a
   COMPRESSIONS target without both caps -> ERROR_MOTOR_FAILURE.
-- computeCompressionSetpoint_streamed_deprecated(): thirds trapezoid down and
+- compute_compression_setpoint_streamed_deprecated(): thirds trapezoid down and
   up, continuous, velocity matches the position's rate of change.
 - compressions()/pause_compressions(): healthy / sensor failure / motor
   failure -> NORMAL_OPERATION / ERROR_SENSOR_FAILURE / ERROR_MOTOR_FAILURE.
-  IMU kneel failure (tipped past the limit, KNEEL_CHECK_ENABLED on) -> passed through unchanged, not
+  IMU kneel failure (tipped past the limit, KNEEL_FAILURE_ENFORCED on) -> passed through unchanged, not
   ERROR_SENSOR_FAILURE.
   ERROR_IMU_KNEEL_FAILURE from read_sensors() -> passed through unchanged by
   compressions(), the deprecated streamed one and pause_compressions(), and by

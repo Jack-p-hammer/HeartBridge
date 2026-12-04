@@ -687,13 +687,12 @@ def hardware():
             hardware.i2c_connect_error = RuntimeError("i2c bus unavailable")
             import actuation, sensing
             actuation.init_motor()
-            assert sensing.init_sensors(actuation.get_motor_controller(), hardware.pi) == ErrorCode.ERROR_INIT_FAILURE
+            assert sensing.init_sensors(actuation.get_motor_controller()) == ErrorCode.ERROR_INIT_FAILURE
 
     Note that sensing.init_sensors() takes the shared MoteusThread instance as
     a parameter (it zeroes the rotary encoder by reading from it directly), so
     call `actuation.init_motor()` first and pass `actuation.get_motor_controller()`
-    in, matching what main.py does. It also takes the shared pigpio.pi instance,
-    which main.py gets from HMI.init_Pi()/HMI.get_pi(); pass `hardware.pi` here.
+    in, matching what main.py does.
     """
     harness = install_fake_hardware_modules()
     import sensing
@@ -774,7 +773,7 @@ def instant_tilt(hardware, monkeypatch):
     need one patch sensing._shove_mps2)."""
     import sensing
     monkeypatch.setattr(sensing, "TILT_BASELINE_SEC", 0.0)
-    monkeypatch.setattr(sensing, "SHOVE_GRAVITY_SEC", 0.0)
+    monkeypatch.setattr(sensing, "SHOVE_GRAVITY_WINDOW_SEC", 0.0)
     return sensing
 
 
@@ -797,7 +796,7 @@ def init_sensing(sensing, motor_controller, harness: HardwareHarness, imu_log_pa
     e.g.:
         init_sensing(sensing, actuation.get_motor_controller(), hardware)
     """
-    return sensing.init_sensors(motor_controller, harness.pi, imu_log_path)
+    return sensing.init_sensors(motor_controller, imu_log_path)
 
 
 # -------------------- Whole-module fakes for main.py tests --------------------
@@ -823,7 +822,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
 
     sensing_mod = _fake_module(
         "sensing",
-        init_sensors=lambda motor_controller, pi, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
+        init_sensors=lambda motor_controller, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
         close_imu_log=lambda: None,
         IMU_LOG_FSYNC_SEC=5.0,
         zero_position=lambda: ErrorCode.NORMAL_OPERATION,

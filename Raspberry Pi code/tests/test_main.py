@@ -176,7 +176,7 @@ def test_main_passes_imu_log_path_to_init_sensors(monkeypatch):
     with pytest.raises(SystemExit):
         main.main()
 
-    assert init_sensors.calls[0][2] == main.IMU_LOG_FILE
+    assert init_sensors.calls[0][1] == main.IMU_LOG_FILE
     assert main.IMU_LOG_FILE.parent == main.LOG_FILE.parent
     assert main.IMU_LOG_FILE.name == f"imu_{main.RUN_TIMESTAMP}.csv"
 

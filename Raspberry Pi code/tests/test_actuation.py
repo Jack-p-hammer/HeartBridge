@@ -327,7 +327,7 @@ def test_init_zeroing_sets_start_time(hardware):
     assert actuation.init_zeroing() == ErrorCode.NORMAL_OPERATION
     after = time.monotonic()
 
-    assert before <= actuation.zeroing_start_time <= after
+    assert before <= actuation.zeroing_stage_start_time <= after
 
 
 def test_init_compressions_sets_start_time(hardware):
@@ -350,7 +350,7 @@ def test_zeroing_fails_on_timeout(hardware):
     """The timeout check runs before touching the motor controller at all."""
     import actuation
     actuation.init_zeroing()
-    actuation.zeroing_start_time -= 9999  # simulate far more than ZEROING_TIMEOUT_SEC elapsed
+    actuation.zeroing_stage_start_time -= 9999  # simulate far more than ZEROING_CARRIAGE_TIMEOUT_SEC elapsed
 
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
 
@@ -414,19 +414,19 @@ def test_zeroing_carriage_stops_standoff_short_of_zeroing_distance(hardware):
     import stepper
 
     assert actuation.ZEROING_CARRIAGE_STANDOFF_M == pytest.approx(0.5 * 0.0254)
-    assert actuation.EXTENSION_STROKE_LIMIT_M == pytest.approx(stepper.LEAD_SCREW_TRAVEL_M - 0.5 * 0.0254)
+    assert actuation.ZEROING_CARRIAGE_TARGET_M == pytest.approx(stepper.LEAD_SCREW_TRAVEL_M - 0.5 * 0.0254)
 
 
 @pytest.mark.parametrize("target_fraction", [0.3, 0.6, 1.0])
 def test_zeroing_carriage_stage_lowers_to_target_then_readies_plunger(hardware, monkeypatch, target_fraction):
-    """CARRIAGE holds the plunger at its descent start and lowers the carriage to EXTENSION_STROKE_LIMIT_M, then moves
+    """CARRIAGE holds the plunger at its descent start and lowers the carriage to ZEROING_CARRIAGE_TARGET_M, then moves
     on to PLUNGER_READY. Reaching the target is the end of the stage, not a failure."""
     import math
     import stepper
     from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
-    target_m = target_fraction * actuation.EXTENSION_STROKE_LIMIT_M
-    monkeypatch.setattr(actuation, "EXTENSION_STROKE_LIMIT_M", target_m)
+    target_m = target_fraction * actuation.ZEROING_CARRIAGE_TARGET_M
+    monkeypatch.setattr(actuation, "ZEROING_CARRIAGE_TARGET_M", target_m)
     assert actuation.zeroing_stage == actuation.ZeroingStage.CARRIAGE
 
     for _ in range(10_000):
@@ -509,10 +509,10 @@ def test_zeroing_descent_target_needs_a_positive_speed(hardware, velocity_mps):
 
     thread = MoteusThread()  # never started, set_target() only stores the target
     before = thread._target
-    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=velocity_mps,
-                             zeroingDescentMaxForce=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, descent_velocity_mps=velocity_mps,
+                             descent_max_force_n=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
     assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0,
-                             zeroingDescentMaxForce=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
+                             descent_max_force_n=50.0) == ErrorCode.ERROR_MOTOR_FAILURE
     assert thread._target is before
 
 
@@ -525,13 +525,13 @@ def test_zeroing_descent_target_needs_a_force_cap_in_range(hardware, max_force_n
 
     thread = MoteusThread()  # never started, set_target() only stores the target
     before = thread._target
-    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=0.02,
-                             zeroingDescentMaxForce=max_force_n) == ErrorCode.ERROR_MOTOR_FAILURE
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, descent_velocity_mps=0.02,
+                             descent_max_force_n=max_force_n) == ErrorCode.ERROR_MOTOR_FAILURE
     assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0,
-                             zeroingDescentVelocity=0.02) == ErrorCode.ERROR_MOTOR_FAILURE
+                             descent_velocity_mps=0.02) == ErrorCode.ERROR_MOTOR_FAILURE
     assert thread._target is before
-    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, zeroingDescentVelocity=0.02,
-                             zeroingDescentMaxForce=MAX_PLUNGER_FORCE_N) == ErrorCode.NORMAL_OPERATION
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, 3.0, 3.0, descent_velocity_mps=0.02,
+                             descent_max_force_n=MAX_PLUNGER_FORCE_N) == ErrorCode.NORMAL_OPERATION
 
 
 @pytest.mark.parametrize("stepper_zeroing", [True, False])
@@ -622,7 +622,7 @@ def test_zeroing_stages_each_time_out_on_their_own_timeout(hardware, monkeypatch
     stage = actuation.ZeroingStage[stage_name]
     actuation._start_zeroing_stage(stage)
     timeout_sec = {
-        actuation.ZeroingStage.CARRIAGE: actuation.ZEROING_TIMEOUT_SEC,
+        actuation.ZeroingStage.CARRIAGE: actuation.ZEROING_CARRIAGE_TIMEOUT_SEC,
         actuation.ZeroingStage.PLUNGER_READY: actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC,
         actuation.ZeroingStage.DESCENT: actuation.ZEROING_DESCENT_TIMEOUT_SEC,
     }[stage]
@@ -633,12 +633,12 @@ def test_zeroing_stages_each_time_out_on_their_own_timeout(hardware, monkeypatch
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
 
-    setattr(actuation, "zeroing_start_time", time.monotonic() - timeout_sec + 0.5)
+    setattr(actuation, "zeroing_stage_start_time", time.monotonic() - timeout_sec + 0.5)
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
     assert actuation.zeroing_stage == stage
     assert not halts
 
-    setattr(actuation, "zeroing_start_time", time.monotonic() - timeout_sec - 0.05)
+    setattr(actuation, "zeroing_stage_start_time", time.monotonic() - timeout_sec - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
     assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
@@ -653,10 +653,10 @@ def test_zeroing_finds_chest_by_motor_current_spike(hardware, monkeypatch, stepp
     import stepper
     from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M, BLDC_ROTATIONS_PER_M
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing)
-    monkeypatch.setattr(sensing, "ZEROING_SETTLE_SEC", 0.05)
-    monkeypatch.setattr(sensing, "ZEROING_BASELINE_SEC", 0.1)
+    monkeypatch.setattr(sensing, "CONTACT_SETTLE_SEC", 0.05)
+    monkeypatch.setattr(sensing, "CONTACT_BASELINE_SEC", 0.1)
     if stepper_zeroing:
-        monkeypatch.setattr(actuation, "EXTENSION_STROKE_LIMIT_M", 0.2 * actuation.EXTENSION_STROKE_LIMIT_M)  # quicker
+        monkeypatch.setattr(actuation, "ZEROING_CARRIAGE_TARGET_M", 0.2 * actuation.ZEROING_CARRIAGE_TARGET_M)  # quicker
     else:
         _forbid_steppers(monkeypatch)
     hardware.moteus_controller.q_current = -1.0  # free-running
@@ -674,11 +674,11 @@ def test_zeroing_finds_chest_by_motor_current_spike(hardware, monkeypatch, stepp
     assert run_zeroing_for(0.3) == ErrorCode.NORMAL_OPERATION  # carriage, ready, settle and baseline
     assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
     if stepper_zeroing:
-        assert stepper.get_position() == pytest.approx(actuation.EXTENSION_STROKE_LIMIT_M, abs=1.0 / stepper.STEPS_PER_M)
+        assert stepper.get_position() == pytest.approx(actuation.ZEROING_CARRIAGE_TARGET_M, abs=1.0 / stepper.STEPS_PER_M)
 
     contact_travel_m = BALL_SCREW_TOP_CLEARANCE_M + 0.02
     _plunger_at(hardware, sensing, contact_travel_m)
-    hardware.moteus_controller.q_current = -(1.0 + sensing.ZEROING_CURRENT_THRESHOLD_A + 0.5)  # chest contact
+    hardware.moteus_controller.q_current = -(1.0 + sensing.CONTACT_THRESHOLD_A + 0.5)  # chest contact
 
     assert run_zeroing_for(1.0) == ErrorCode.ZEROING_FINISHED
     assert _is_hold_target(actuation.get_motor_controller()._target)
@@ -958,7 +958,7 @@ def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, instant_
     halts: list[bool] = []
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)  # so a kneel failure stops the stage
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)  # so a kneel failure stops the stage
     level_baseline(sensing)
     hardware.imu.acceleration = tilted_accel(10.0)  # kneel failure
 
@@ -1019,14 +1019,14 @@ def test_bldc_targets_follow_gear_ratio_sign(hardware):
     assert thread._target.velocity_limit > 0
 
     assert thread.set_target(ControlMode.COMPRESSIONS, zero, abs_zero, 0.07,
-                             compressionVelocityLimit=0.5, compressionAccelLimit=5.0) == ErrorCode.NORMAL_OPERATION
+                             compression_speed_limit_mps=0.5, compression_accel_limit_mps2=5.0) == ErrorCode.NORMAL_OPERATION
     assert math.copysign(1.0, thread._target.position - zero) == math.copysign(1.0, BLDC_GEAR_RATIO)
     assert thread._target.velocity_limit > 0
     assert thread._target.accel_limit > 0
 
     # Plunger moving down (positive velocity) turns the motor the same way as moving the position down
     assert thread.set_target(ControlMode.COMPRESSIONS_STREAMED_DEPRECATED, zero, abs_zero, 0.03,
-                             compressionVelocity=0.5) == ErrorCode.NORMAL_OPERATION
+                             compression_velocity_mps=0.5) == ErrorCode.NORMAL_OPERATION
     assert math.copysign(1.0, thread._target.velocity) == math.copysign(1.0, BLDC_GEAR_RATIO)
 
     for mode in (ControlMode.PAUSE_RETRACT, ControlMode.ABORT_RETRACT):
@@ -1035,7 +1035,7 @@ def test_bldc_targets_follow_gear_ratio_sign(hardware):
 
     # Above the top of travel (the wrong way for the gear train) is still rejected
     assert thread.set_target(ControlMode.COMPRESSIONS, abs_zero, abs_zero, -0.01,
-                             compressionVelocityLimit=0.5, compressionAccelLimit=5.0) == ErrorCode.ERROR_MOTOR_FAILURE
+                             compression_speed_limit_mps=0.5, compression_accel_limit_mps2=5.0) == ErrorCode.ERROR_MOTOR_FAILURE
 
 
 def _chunk_dir_level(hardware, stepper, wave_id: int) -> int:
@@ -1096,7 +1096,7 @@ def test_stepper_reversal_does_not_change_dir_under_playing_chunks(hardware, mon
     assert _chunk_dir_level(hardware, stepper, up_wave_id) == 1 - stepper.STEPPER_DIR_DOWN_LEVEL
 
 
-# -------------------- computeCompressionSetpoint (pure) --------------------
+# -------------------- compute_compression_setpoint (pure) --------------------
 
 def test_compute_compression_setpoint_flips_between_stroke_ends(hardware, monkeypatch):
     """The setpoint is the extreme of the current stroke: the bottom for the first half of each cycle, the top for the second."""
@@ -1119,7 +1119,7 @@ def test_compute_compression_setpoint_flips_between_stroke_ends(hardware, monkey
     ]
     for t, position in expected:
         fake_time["t"] = t
-        assert actuation.computeCompressionSetpoint() == pytest.approx(position), t
+        assert actuation.compute_compression_setpoint() == pytest.approx(position), t
 
 
 @pytest.mark.parametrize("stroke_fraction", [0.0, 0.5, 1.0, 1.5, 7.25])
@@ -1137,9 +1137,9 @@ def test_init_compressions_restarts_waveform_at_down_stroke(hardware, monkeypatc
 
     fake_time["t"] = stroke_fraction * stroke + 0.25 * stroke  # resume a quarter stroke into any part of the old cycle
     actuation.init_compressions()
-    assert actuation.computeCompressionSetpoint() == pytest.approx(depth)
+    assert actuation.compute_compression_setpoint() == pytest.approx(depth)
     fake_time["t"] += 1.5 * stroke  # halfway through the up stroke after the new start (clear of the boundary)
-    assert actuation.computeCompressionSetpoint() == pytest.approx(0.0)
+    assert actuation.compute_compression_setpoint() == pytest.approx(0.0)
 
 
 def test_compression_caps_make_each_stroke_take_stroke_sec(hardware):
@@ -1163,11 +1163,11 @@ def test_compressions_target_rejected_without_caps(hardware):
     thread = MoteusThread()  # never started, set_target() only stores the target
     for velocity_limit, accel_limit in ((math.nan, 5.0), (0.5, math.nan), (0.0, 5.0), (0.5, -1.0)):
         assert thread.set_target(ControlMode.COMPRESSIONS, 3.0, 3.0, 0.03,
-                                 compressionVelocityLimit=velocity_limit,
-                                 compressionAccelLimit=accel_limit) == ErrorCode.ERROR_MOTOR_FAILURE
+                                 compression_speed_limit_mps=velocity_limit,
+                                 compression_accel_limit_mps2=accel_limit) == ErrorCode.ERROR_MOTOR_FAILURE
 
 
-# -------------------- computeCompressionSetpoint_streamed_deprecated (pure) --------------------
+# -------------------- compute_compression_setpoint_streamed_deprecated (pure) --------------------
 
 def test_streamed_setpoint_stroke_profile(hardware, monkeypatch):
     """Down stroke then up stroke, each a thirds trapezoid (quarter, half, quarter of the depth), repeating,
@@ -1193,7 +1193,7 @@ def test_streamed_setpoint_stroke_profile(hardware, monkeypatch):
     ]
     for t, position, velocity in expected:
         fake_time["t"] = t
-        actual_position, actual_velocity = actuation.computeCompressionSetpoint_streamed_deprecated()
+        actual_position, actual_velocity = actuation.compute_compression_setpoint_streamed_deprecated()
         assert actual_position == pytest.approx(position, abs=1e-9), t
         assert actual_velocity == pytest.approx(velocity, abs=1e-9), t
 
@@ -1212,10 +1212,10 @@ def test_streamed_setpoint_is_continuous_and_velocity_matches(hardware, monkeypa
     # Velocity changes by at most COMPRESSION_ACCEL_MPS2 * dt within a step, so the finite difference is that close to it
     velocity_tolerance = actuation.COMPRESSION_ACCEL_MPS2 * dt * 1.01
 
-    previous, _ = actuation.computeCompressionSetpoint_streamed_deprecated()
+    previous, _ = actuation.compute_compression_setpoint_streamed_deprecated()
     for i in range(1, int(2.0 * actuation.STROKE_SEC / dt) + 2):
         fake_time["t"] = i * dt
-        position, velocity = actuation.computeCompressionSetpoint_streamed_deprecated()
+        position, velocity = actuation.compute_compression_setpoint_streamed_deprecated()
         assert -1e-12 <= position <= depth + 1e-12
         assert abs(position - previous) <= max_step
         assert abs((position - previous) / dt - velocity) <= velocity_tolerance
@@ -1299,7 +1299,7 @@ def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, instan
     ERROR_SENSOR_FAILURE (see test_compressions_fails_on_sensor_error above)."""
     import actuation
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     level_baseline(sensing)
@@ -1387,7 +1387,7 @@ def test_pause_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, 
     for pause_compressions()."""
     import actuation
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     level_baseline(sensing)
@@ -1463,12 +1463,12 @@ def test_compression_constants_follow_aha_guidelines(hardware):
 
 
 def test_zeroing_carriage_timeout_is_1_5x_time_to_lower_carriage(hardware):
-    """ZEROING_TIMEOUT_SEC is 1.5x the time to lower the carriage to EXTENSION_STROKE_LIMIT_M at zeroing speed."""
+    """ZEROING_CARRIAGE_TIMEOUT_SEC is 1.5x the time to lower the carriage to ZEROING_CARRIAGE_TARGET_M at zeroing speed."""
     import actuation
     import stepper
 
-    assert actuation.ZEROING_TIMEOUT_SEC == pytest.approx(
-        1.5 * actuation.EXTENSION_STROKE_LIMIT_M / stepper.ZEROING_VELOCITY_MPS)
+    assert actuation.ZEROING_CARRIAGE_TIMEOUT_SEC == pytest.approx(
+        1.5 * actuation.ZEROING_CARRIAGE_TARGET_M / stepper.ZEROING_VELOCITY_MPS)
 
 
 def test_zeroing_plunger_ready_timeout_matches_zeroing_hold_speed(hardware):
@@ -1494,13 +1494,13 @@ def test_zeroing_stage_change_restarts_stage_timeout(hardware, monkeypatch):
     import time
     from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=False)
-    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC + 0.5)
+    setattr(actuation, "zeroing_stage_start_time", time.monotonic() - actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC + 0.5)
     _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)
 
     before = time.monotonic()
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
     assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
-    assert actuation.zeroing_start_time >= before
+    assert actuation.zeroing_stage_start_time >= before
 
 
 @pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
@@ -1527,7 +1527,7 @@ def test_zeroing_stop_outside_descent_keeps_plunger_at_descent_start(hardware, m
     _plunger_at(hardware, sensing, 0.0)  # far from the descent start, so PLUNGER_READY doesn't finish
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
 
-    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation._zeroing_stage_timeout_sec(stage) - 0.05)
+    setattr(actuation, "zeroing_stage_start_time", time.monotonic() - actuation._zeroing_stage_timeout_sec(stage) - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     expected_hold = sensing.get_rotary_absolute_zero_position() + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M
     assert actuation.get_motor_controller()._target.position == pytest.approx(expected_hold)
@@ -1543,7 +1543,7 @@ def test_zeroing_carriage_stop_ends_where_queued_steps_end(hardware, monkeypatch
     queued_end_steps = stepper.queued_end_steps()
     assert queued_end_steps > stepper.position_steps
 
-    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation.ZEROING_TIMEOUT_SEC - 0.05)
+    setattr(actuation, "zeroing_stage_start_time", time.monotonic() - actuation.ZEROING_CARRIAGE_TIMEOUT_SEC - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     assert stepper.target_steps == queued_end_steps
 
@@ -1622,7 +1622,7 @@ def test_compressions_streamed_deprecated_reports_failures_like_compressions(har
     import time
     import actuation
     import sensing
-    monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
+    monkeypatch.setattr(sensing, "KNEEL_FAILURE_ENFORCED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     actuation.init_compressions()
@@ -1691,4 +1691,4 @@ def test_depricated_setpoint_is_0_56_s_trapezoid(hardware, monkeypatch):
     for t, position in [(0.06, 0.0), (0.18, 0.5 * depth), (0.28, depth), (0.4415, 0.5 * depth),
                         (0.56 + 0.06, 0.0), (0.56 + 0.28, depth)]:
         fake_time["t"] = t
-        assert actuation.DEPRICATED_computeCompressionSetpoint() == pytest.approx(position), t
+        assert actuation.DEPRICATED_compute_compression_setpoint() == pytest.approx(position), t

@@ -14,7 +14,7 @@ failing is a kneel failure: the frame has moved, so the rescuers kneeling on it 
 - Tilt check: how far the frame has tilted since it was placed on the patient, from the BNO085's game rotation vector
   (see Tilt Detection)
 - Shove check: how hard the frame is being pushed along the floor, from the raw accelerometer (see Shove)
-KNEEL_CHECK_ENABLED decides whether a kneel failure stops compressions; both checks always run and go to the IMU log.
+KNEEL_FAILURE_ENFORCED decides whether a kneel failure stops compressions; both checks always run and go to the IMU log.
 
 BEFORE AND DURING ZEROING, THE zero_position VARIABLES MUST EQUAL THE absolute_zero_position VARIABLES
 """
@@ -29,7 +29,6 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, TextIO
-import pigpio
 import board
 import busio
 import logging
@@ -39,11 +38,10 @@ from adafruit_bno08x.i2c import BNO08X_I2C
 
 # Internal imports
 from Enums.error_codes import ErrorCode
-from moteus_thread import MoteusThread, BLDC_ROTATIONS_PER_M
+from moteus_thread import MoteusThread, BLDC_ROTATIONS_PER_M, COMPRESSIONS_PER_MIN
 from Enums.control_modes import ControlMode
 
 # Global variables for shared sensor instances
-_pi: pigpio.pi
 _vl53: adafruit_vl53l0x.VL53L0X
 _bno: BNO08X_I2C
 _i2c: busio.I2C
@@ -63,12 +61,12 @@ BATTERY_THRESHOLD_V: float = 21.6  # 6S LiPo at 3.6 V per cell (full is 25.2 V)
 # POSITION_DISAGREE_THRESHOLD_MM: int = 2 # Millimeters
 
 # Chest contact detection by motor current during the zeroing descent, see _chest_contact_detected(). TODO: Tune
-ZEROING_SETTLE_SEC: float = 0.5  # seconds after the descent starts before the current is trusted (acceleration transient)
-ZEROING_BASELINE_SEC: float = 0.5  # seconds of free-running current averaged into the baseline, after ZEROING_SETTLE_SEC
+CONTACT_SETTLE_SEC: float = 0.5  # seconds after the descent starts before the current is trusted (acceleration transient)
+CONTACT_BASELINE_SEC: float = 0.5  # seconds of free-running current averaged into the baseline, after CONTACT_SETTLE_SEC
 # Amps above the baseline |q current| that counts as contact. Must stay below the current that
 # actuation.ZEROING_DESCENT_MAX_FORCE_N allows, since the current saturates there
-ZEROING_CURRENT_THRESHOLD_A: float = 0.5
-ZEROING_SPIKE_SAMPLES: int = 3  # samples in a row above the threshold before it counts, rejects single-sample noise
+CONTACT_THRESHOLD_A: float = 0.5
+CONTACT_SPIKE_SAMPLES: int = 3  # samples in a row above the threshold before it counts, rejects single-sample noise
 
 # Lead screw encoder tolerances, see check_lead_screw_position()
 STEPPER_POSITION_TOLERANCE_M: float = 0.001  # meters, max allowed disagreement between commanded and encoder position. TODO: Tune
@@ -102,7 +100,7 @@ compression_limits = SensorLimits(tilt_deg=5.0, shove_x_mps2=2, shove_z_mps2=2)
 
 # Whether a kneel failure stops compressions. While False, both checks still run and go to the IMU log, so only
 # run on the bench or a manikin with someone on the Pause button
-KNEEL_CHECK_ENABLED: bool = True
+KNEEL_FAILURE_ENFORCED: bool = True
 
 # Accelerometer and game rotation vector report period. Must be shorter than the main loop's tick so each read gets a
 # fresh sample; at the same rate, the two drift against each other and reads repeat or skip samples
@@ -124,13 +122,12 @@ IMU_MOUNT_TOLERANCE: float = 0.02  # most the axes may be off unit length, or of
 TILT_BASELINE_SEC: float = 1.0  # seconds of reads after reset_kneel_failure_checks() averaged into the baseline
 
 # Shove, see Shove
-SHOVE_AVERAGE_SEC: float = 0.1  # about 5 reads, smooths out single-read noise but keeps a push of 0.1-0.3 s
-# Two compressions at actuation.COMPRESSIONS_PER_MIN (110 a minute). A whole number of compressions, so their shaking
-# cancels out of the average. Keep it in step if the rate changes (sensing can't import actuation, which imports it)
-SHOVE_GRAVITY_SEC: float = 2 * 60.0 / 110.0
+SHOVE_RECENT_WINDOW_SEC: float = 0.1  # about 5 reads, smooths out single-read noise but keeps a push of 0.1-0.3 s
+# Two compressions, a whole number so their shaking cancels out of the gravity (plus slow lean) average
+SHOVE_GRAVITY_WINDOW_SEC: float = 2 * 60.0 / COMPRESSIONS_PER_MIN
 # The shove's averages run on their own clock, where a wait between reads (e.g. a pause) counts as at most this long. So
 # the averages carry on from the last reads, instead of starting over from the first few shaken ones
-SHOVE_MAX_STEP_SEC: float = 0.25
+SHOVE_MAX_GAP_SEC: float = 0.25
 
 # IMU log: one CSV row per IMU read in read_sensors(), see _log_imu_row()
 IMU_LOG_FSYNC_SEC: float = 5.0  # seconds between saves to the SD card, bounds what a power cut can lose
@@ -139,7 +136,7 @@ IMU_LOG_COLUMNS: list[str] = [
     "t_unix",          # time.time() of the read, same clock as the moteus_raw_*.log stamps
     "mode",            # ControlMode read_sensors() was called with
     "tilt_check",      # "pass" or "fail", the tilt check's own verdict, or "wait" while the tilt baseline is taken
-    "kneel_enforced",  # 1 if a kneel failure stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
+    "kneel_enforced",  # 1 if a kneel failure stops compressions (KNEEL_FAILURE_ENFORCED), 0 if it's only logged
     "shove_check",     # "pass" or "fail" (a shove past the mode's limit), or "wait" while the tilt baseline is taken
     "ax", "ay", "az",  # accelerometer, m/s^2, in IMU axes
     "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_DEVICE_AXES), m/s^2. dev_y is up
@@ -169,25 +166,24 @@ _tilt_baseline_sum: tuple[float, float, float] = (0.0, 0.0, 0.0)  # up, in IMU a
 _tilt_baseline: tuple[float, float, float] | None = None  # that sum once the baseline is taken, None while it's taken
 
 # Shove state, see _update_shove()
-# (shove clock time, accelerometer reading in device axes) over SHOVE_GRAVITY_SEC
+# (shove clock time, accelerometer reading in device axes) over SHOVE_GRAVITY_WINDOW_SEC
 _shove_window: collections.deque[tuple[float, tuple[float, float, float]]] = collections.deque()
-_shove_clock: float = 0.0  # seconds, the clock the shove's averages run on, see SHOVE_MAX_STEP_SEC
+_shove_clock: float = 0.0  # seconds, the clock the shove's averages run on, see SHOVE_MAX_GAP_SEC
 _shove_last_read: float | None = None  # time.monotonic() of the last read added
 
 
-def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Path | None = None) -> ErrorCode:
+def init_sensors(motor_controller: MoteusThread, imu_log_path: Path | None = None) -> ErrorCode:
     """Initialize the shared GPIO and sensor hardware used by the system.
 
     Args:
         motor_controller (MoteusThread): The shared moteus controller instance, from actuation.py
-        pi (pigpio.pi): The shared pigpio instance, from HMI.py
         imu_log_path (Path | None): CSV to log every IMU read to (see _log_imu_row()), or None for no log
 
     Returns:
         ErrorCode: Normal if every sensor came up, ERROR_INIT_FAILURE otherwise. The IMU log failing to open is logged
         but doesn't fail init
     """
-    global _pi, _vl53, _bno, _i2c, _motor_controller
+    global _vl53, _bno, _i2c, _motor_controller
     global rotary_absolute_zero_position, ToF_absolute_zero_position, force_zero_value
     global rotary_zero_position, ToF_zero_position
 
@@ -195,7 +191,6 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     
     # Pull the shared moteus controller instance from actuation.py
     _motor_controller = motor_controller
-    _pi = pi
 
     # The Pi's default I2C pins (SCL GPIO 3, SDA GPIO 2)
     try:
@@ -254,9 +249,9 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
     #     return ErrorCode.ERROR_INIT_FAILURE
     
     reset_kneel_failure_checks()
-    if not KNEEL_CHECK_ENABLED:
+    if not KNEEL_FAILURE_ENFORCED:
         logging.warning("IMU kneel failure checks are OFF (log only): a kneel failure won't stop "
-                        "compressions. Set KNEEL_CHECK_ENABLED in sensing.py to turn them on")
+                        "compressions. Set KNEEL_FAILURE_ENFORCED in sensing.py to turn them on")
 
     # The IMU log is for review after a run, so it failing to open doesn't stop the machine
     if imu_log_path is not None:
@@ -335,14 +330,6 @@ def zero_position() -> ErrorCode:
     Returns:
         ErrorCode: Normal if successful, ERROR_SENSOR_FAILURE if failed
     """
-    global rotary_zero_position
-
-    # TODO: Determine if this read_sensors() is necessary
-    error = read_sensors(ControlMode.ZEROING)
-    if error != ErrorCode.ZEROING_FINISHED:
-        logging.error(f"Zeroing not finished, cannot set zeroed positions: {error}")
-        return ErrorCode.ERROR_SENSOR_FAILURE
-
     if zero_rotary_encoder() != ErrorCode.NORMAL_OPERATION:
         logging.error("Failed to set zeroed positions for sensors")
         return ErrorCode.ERROR_SENSOR_FAILURE
@@ -472,7 +459,7 @@ def check_sensor_error(sensor_limits: SensorLimits,
 
     Returns:
         ErrorCode: Normal if readings are valid, ERROR_IMU_KNEEL_FAILURE if either check failed (the logged check
-        names which). Only Normal while the checks are only logging (KNEEL_CHECK_ENABLED)
+        names which). Only Normal while the checks are only logging (KNEEL_FAILURE_ENFORCED)
     """
     global _tilt_check_failing, _shove_check_failing
     tilt_deg, shove = sensor_readings
@@ -491,14 +478,14 @@ def check_sensor_error(sensor_limits: SensorLimits,
                       f"shove {shove[0]:+.2f} m/s^2 along device_x (limit {sensor_limits.shove_x_mps2:g}), "
                       f"{shove[1]:+.2f} along device_z (limit {sensor_limits.shove_z_mps2:g})")
 
-    if KNEEL_CHECK_ENABLED and (tilt_failed or shove_found):
+    if KNEEL_FAILURE_ENFORCED and (tilt_failed or shove_found):
         return ErrorCode.ERROR_IMU_KNEEL_FAILURE
     return ErrorCode.NORMAL_OPERATION
 
 
 def _report_check(check: str, failed: bool, reading: str) -> None:
     """Log a check's new verdict: a failure (an error if it stops compressions, a warning if it's only logging, see
-    KNEEL_CHECK_ENABLED), or passing again. A new failure also saves the IMU log to the SD card.
+    KNEEL_FAILURE_ENFORCED), or passing again. A new failure also saves the IMU log to the SD card.
 
     Args:
         check (str): The check's name, e.g. "tilt check"
@@ -508,7 +495,7 @@ def _report_check(check: str, failed: bool, reading: str) -> None:
     if not failed:
         logging.info(f"IMU {check} passing again: {reading}")
         return
-    if KNEEL_CHECK_ENABLED:
+    if KNEEL_FAILURE_ENFORCED:
         logging.error(f"IMU {check} failed: {reading}")
     else:
         logging.warning(f"IMU {check} failing (log only, compressions continue): {reading}")
@@ -554,9 +541,9 @@ def _chest_contact_detected() -> bool:
     """Whether the plunger has reached the chest during the zeroing descent. Called by read_sensors() on every ZEROING
     read, and checks every motor sample the motor controller still keeps (moteus_thread.STATE_HISTORY_LENGTH, far more
     than come in between reads), so a spike that's over by the time of the read still counts:
-    1. Ignore the current for ZEROING_SETTLE_SEC after the descent starts, while the motor accelerates
-    2. Average |q current| for the next ZEROING_BASELINE_SEC: the free-running baseline, kept once its window has passed
-    3. Contact once |q current| exceeds the baseline by ZEROING_CURRENT_THRESHOLD_A for ZEROING_SPIKE_SAMPLES samples
+    1. Ignore the current for CONTACT_SETTLE_SEC after the descent starts, while the motor accelerates
+    2. Average |q current| for the next CONTACT_BASELINE_SEC: the free-running baseline, kept once its window has passed
+    3. Contact once |q current| exceeds the baseline by CONTACT_THRESHOLD_A for CONTACT_SPIKE_SAMPLES samples
        in a row
     False outside the descent (before init_contact_detection(), or after reset_contact_detection()).
 
@@ -572,9 +559,9 @@ def _chest_contact_detected() -> bool:
     # on the motor direction, only the magnitude matters
     samples: list[tuple[float, float]] = [
         (state.timestamp - _descent_start_time, abs(state.q_current))
-        for state in _motor_controller.get_states_since(_descent_start_time + ZEROING_SETTLE_SEC)
+        for state in _motor_controller.get_states_since(_descent_start_time + CONTACT_SETTLE_SEC)
     ]
-    baseline_end_s: float = ZEROING_SETTLE_SEC + ZEROING_BASELINE_SEC
+    baseline_end_s: float = CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC
 
     # Average the free-running current into the baseline once a later sample shows its window is over. No samples in
     # the window means nothing to compare against: the motor not replying stops the descent as a motor failure anyway
@@ -590,8 +577,8 @@ def _chest_contact_detected() -> bool:
     for sample_s, current_a in samples:
         if sample_s < baseline_end_s:
             continue
-        spike_run = spike_run + 1 if current_a - _contact_baseline_a > ZEROING_CURRENT_THRESHOLD_A else 0
-        if spike_run >= ZEROING_SPIKE_SAMPLES:
+        spike_run = spike_run + 1 if current_a - _contact_baseline_a > CONTACT_THRESHOLD_A else 0
+        if spike_run >= CONTACT_SPIKE_SAMPLES:
             logging.info(f"Chest contact: {current_a:.2f} A vs baseline {_contact_baseline_a:.2f} A, "
                          f"{sample_s:.2f} s into the descent")
             return True
@@ -627,7 +614,7 @@ def read_ADC() -> int:
     Returns:
         int: ADC reading in raw counts (0-1023)
     """
-    global _pi, _i2c
+    global _i2c
 
     result: bytearray = bytearray(2)
 
@@ -763,14 +750,15 @@ def _update_tilt(quaternion: tuple[float, float, float, float], now: float) -> f
 
 
 # --- Shove ------------------------------------------------------------------------------------------------------------
-# The raw accelerometer reading averaged over the last SHOVE_AVERAGE_SEC, minus its average over SHOVE_GRAVITY_SEC
-# (gravity plus any slow lean), along device_x and device_z, is how hard the frame is accelerating along the floor. A
-# shove reads one sign while the frame speeds up and the other as it stops. A slow slide barely accelerates, so this
-# misses it; and a quick change of lean looks like a shove for a moment, since an accelerometer can't tell the two apart.
+# The raw accelerometer reading averaged over the last SHOVE_RECENT_WINDOW_SEC, minus its average over
+# SHOVE_GRAVITY_WINDOW_SEC (gravity plus any slow lean), along device_x and device_z, is how hard the frame is
+# accelerating along the floor. A shove reads one sign while the frame speeds up and the other as it stops. A slow
+# slide barely accelerates, so this misses it; and a quick change of lean looks like a shove for a moment, since an
+# accelerometer can't tell the two apart.
 
 def _update_shove(accel: tuple[float, float, float], now: float) -> None:
     """Add an accelerometer reading to the shove's window, for _shove_mps2(), and drop readings older than
-    SHOVE_GRAVITY_SEC on the shove clock.
+    SHOVE_GRAVITY_WINDOW_SEC on the shove clock.
 
     Args:
         accel (tuple[float, float, float]): IMU accelerometer reading in m/s^2, in IMU axes
@@ -778,13 +766,13 @@ def _update_shove(accel: tuple[float, float, float], now: float) -> None:
     """
     global _shove_clock, _shove_last_read
 
-    # A long wait between reads only moves the shove clock SHOVE_MAX_STEP_SEC
+    # A long wait between reads only moves the shove clock SHOVE_MAX_GAP_SEC
     if _shove_last_read is not None:
-        _shove_clock += max(0.0, min(now - _shove_last_read, SHOVE_MAX_STEP_SEC))
+        _shove_clock += max(0.0, min(now - _shove_last_read, SHOVE_MAX_GAP_SEC))
     _shove_last_read = now
 
     _shove_window.append((_shove_clock, _to_device_axes(accel)))
-    while _shove_window[0][0] < _shove_clock - SHOVE_GRAVITY_SEC:
+    while _shove_window[0][0] < _shove_clock - SHOVE_GRAVITY_WINDOW_SEC:
         _shove_window.popleft()
 
 
@@ -805,7 +793,7 @@ def _shove_mps2() -> tuple[float, float] | None:
     for clock, reading in _shove_window:  # device_x and device_z, the two along the floor
         long_sum[0] += reading[0]
         long_sum[1] += reading[2]
-        if clock >= latest - SHOVE_AVERAGE_SEC:
+        if clock >= latest - SHOVE_RECENT_WINDOW_SEC:
             short_sum[0] += reading[0]
             short_sum[1] += reading[2]
             short_count += 1
@@ -874,7 +862,7 @@ def _log_imu_row(control_mode: ControlMode, sensor_limits: SensorLimits, accel: 
             f"{time.time():.4f}",
             control_mode.name,
             "wait" if tilt_deg is None else ("fail" if tilt_exceeded(sensor_limits, tilt_deg) else "pass"),
-            int(KNEEL_CHECK_ENABLED),
+            int(KNEEL_FAILURE_ENFORCED),
             "wait" if shove is None else ("fail" if shove_detected(sensor_limits, shove) else "pass"),
             f"{accel[0]:.4f}", f"{accel[1]:.4f}", f"{accel[2]:.4f}",
             f"{device[0]:.4f}", f"{device[1]:.4f}", f"{device[2]:.4f}",

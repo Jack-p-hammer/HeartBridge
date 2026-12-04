@@ -28,10 +28,10 @@ LASER_PWM_FREQUENCY:int = 25000  # Hz
 LASER_PWM_DUTY_CYCLE: float = 1  # Fraction on, 0 to 1 (fully on for now)
 
 # Shared lockout: after an accepted button event, ignore both buttons for this long
-BUTTON_TIMEOUT_SEC: float = 1.0
+BUTTON_LOCKOUT_SEC: float = 1.0
 
 # Default audio repeat delay for prompts that don't have a specific one
-DEFAULT_AUDIO_REPEAT_DELAY: float = 1.0
+DEFAULT_AUDIO_REPEAT_DELAY_SEC: float = 1.0
 
 # The prompt .wav files end in silence, so audio_finished() reports a prompt finished this long before its file ends.
 # Measured below -50 dBFS (2026-11-18): 0.85 to 0.89 s for most prompts, so this is the shortest waited-on one
@@ -40,40 +40,40 @@ DEFAULT_AUDIO_REPEAT_DELAY: float = 1.0
 AUDIO_TRAILING_SILENCE_SEC: float = 0.84
 
 # Image and audio folders, next to this file
-IMAGES = Path(__file__).resolve().parent / "Images"
-AUDIO = Path(__file__).resolve().parent / "Audio"
+IMAGE_DIR = Path(__file__).resolve().parent / "Images"
+AUDIO_DIR = Path(__file__).resolve().parent / "Audio"
 
 
 class Image(Enum):
     # Values are the image file paths
-    STARTUP = IMAGES / "StartUp.jpg"          
+    STARTUP = IMAGE_DIR / "StartUp.jpg"          
     # 4-frame unfold animation, cycled by main.py
-    UNFOLD_1 = IMAGES / "unfold_1.jpg"
-    UNFOLD_2 = IMAGES / "unfold_2.jpg"
-    UNFOLD_3 = IMAGES / "unfold_3.jpg"
-    UNFOLD_4 = IMAGES / "unfold_4.jpg"
-    ALIGNMENT = IMAGES / "alignment.jpg"
-    KNEELING = IMAGES / "zeroingPrep.jpg"
-    ZEROING = IMAGES / "zeroing.jpg"          
-    COMPRESSION_PREP = IMAGES / "compressionsConfirm.jpg"
-    COMPRESSION = IMAGES / "compressions.jpg"
-    PAUSE = IMAGES / "paused.jpg"
-    ABORT = IMAGES / "abort.jpg"
-    KNEEL_FAILURE = IMAGES / "kneelFailure.jpg"
+    UNFOLD_1 = IMAGE_DIR / "unfold_1.jpg"
+    UNFOLD_2 = IMAGE_DIR / "unfold_2.jpg"
+    UNFOLD_3 = IMAGE_DIR / "unfold_3.jpg"
+    UNFOLD_4 = IMAGE_DIR / "unfold_4.jpg"
+    ALIGNMENT = IMAGE_DIR / "alignment.jpg"
+    KNEELING = IMAGE_DIR / "zeroingPrep.jpg"
+    ZEROING = IMAGE_DIR / "zeroing.jpg"          
+    COMPRESSION_PREP = IMAGE_DIR / "compressionsConfirm.jpg"
+    COMPRESSION = IMAGE_DIR / "compressions.jpg"
+    PAUSE = IMAGE_DIR / "paused.jpg"
+    ABORT = IMAGE_DIR / "abort.jpg"
+    KNEEL_FAILURE = IMAGE_DIR / "kneelFailure.jpg"
 
 
 class AudioPrompt(Enum):
     # Values are the audio file paths; an empty string (not an empty Path, which is ".") means no audio
-    STARTUP = AUDIO / "startup.wav"
-    UNFOLD = AUDIO / "unfoldExpose.wav"
-    ALIGNMENT = AUDIO / "alignment.wav"
-    KNEELING = AUDIO / "zeroingPrep.wav"
-    ZEROING = AUDIO / "zeroing.wav"
-    COMPRESSION_PREP = AUDIO / "compressionsPrep.wav"
-    COMPRESSION = AUDIO / "compressions.wav"
-    PAUSE = AUDIO / "paused.wav"  
-    ABORT = AUDIO / "abort.wav"   
-    KNEEL_FAILURE = AUDIO / "kneelFailure.wav"   
+    STARTUP = AUDIO_DIR / "startup.wav"
+    UNFOLD = AUDIO_DIR / "unfoldExpose.wav"
+    ALIGNMENT = AUDIO_DIR / "alignment.wav"
+    KNEELING = AUDIO_DIR / "zeroingPrep.wav"
+    ZEROING = AUDIO_DIR / "zeroing.wav"
+    COMPRESSION_PREP = AUDIO_DIR / "compressionsPrep.wav"
+    COMPRESSION = AUDIO_DIR / "compressions.wav"
+    PAUSE = AUDIO_DIR / "paused.wav"  
+    ABORT = AUDIO_DIR / "abort.wav"   
+    KNEEL_FAILURE = AUDIO_DIR / "kneelFailure.wav"   
 
 
 # Shared instances. _pi is created by init_Pi() and shared with the other modules through get_pi()
@@ -449,7 +449,7 @@ def set_audio(prompt: AudioPrompt, repeat_delay: float) -> ErrorCode:
     return ErrorCode.NORMAL_OPERATION
 
 
-def set_image_audio(image: Image, prompt: AudioPrompt, repeat_delay: float = DEFAULT_AUDIO_REPEAT_DELAY) -> ErrorCode:
+def set_image_audio(image: Image, prompt: AudioPrompt, repeat_delay: float = DEFAULT_AUDIO_REPEAT_DELAY_SEC) -> ErrorCode:
     """Set both image and audio prompt for current state. Call once on state entry. Audio is skipped if the image fails.
 
     Args:
@@ -601,7 +601,7 @@ def _button_timed_out() -> bool:
         bool: True if button events can be accepted, False if still inside the lockout
     """
     global _last_press_time
-    return (time.monotonic() - _last_press_time) >= BUTTON_TIMEOUT_SEC
+    return (time.monotonic() - _last_press_time) >= BUTTON_LOCKOUT_SEC
 
 
 def _button_released(pin: int, was_held: bool) -> tuple[ErrorCode, bool, bool]:

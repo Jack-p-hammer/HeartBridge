@@ -106,8 +106,8 @@ def test_set_target_command_contents_per_mode(hardware: HardwareHarness, mode: C
     }
     thread = MoteusThread()  # never started, set_target() only stores the target
 
-    assert thread.set_target(mode, zero, ABS_ZERO, 0.05, compressionVelocity=0.3, compressionVelocityLimit=0.4,
-                             compressionAccelLimit=6.0) == ErrorCode.NORMAL_OPERATION
+    assert thread.set_target(mode, zero, ABS_ZERO, 0.05, compression_velocity_mps=0.3, compression_speed_limit_mps=0.4,
+                             compression_accel_limit_mps2=6.0) == ErrorCode.NORMAL_OPERATION
     assert _same_target(thread._target, expected[mode]), thread._target
     assert thread._target.maximum_torque == TORQUE_LIMIT_NM
 
@@ -118,10 +118,10 @@ def test_no_mode_commands_more_than_the_plunger_force_limit(hardware: HardwareHa
     assert MotorTarget().maximum_torque == TORQUE_LIMIT_NM
     thread = MoteusThread()
     for mode in ControlMode:
-        assert thread.set_target(mode, _zero_position(), ABS_ZERO, 0.05, compressionVelocity=0.3,
-                                 compressionVelocityLimit=0.4, compressionAccelLimit=6.0,
-                                 zeroingDescentVelocity=0.02,
-                                 zeroingDescentMaxForce=MAX_PLUNGER_FORCE_N) == ErrorCode.NORMAL_OPERATION, mode
+        assert thread.set_target(mode, _zero_position(), ABS_ZERO, 0.05, compression_velocity_mps=0.3,
+                                 compression_speed_limit_mps=0.4, compression_accel_limit_mps2=6.0,
+                                 descent_velocity_mps=0.02,
+                                 descent_max_force_n=MAX_PLUNGER_FORCE_N) == ErrorCode.NORMAL_OPERATION, mode
         assert thread._target.maximum_torque <= TORQUE_LIMIT_NM * (1 + 1e-12), mode
 
 
@@ -130,7 +130,7 @@ def test_set_target_rejects_positions_outside_ball_screw_travel(hardware: Hardwa
     modes (HOLD_POSITION, ZEROING_DESCENT) skip the check."""
     from moteus_thread import MoteusThread, BALL_SCREW_TRAVEL_M
     thread = MoteusThread()
-    caps: dict[str, float] = {"compressionVelocityLimit": 0.4, "compressionAccelLimit": 6.0}
+    caps: dict[str, float] = {"compression_speed_limit_mps": 0.4, "compression_accel_limit_mps2": 6.0}
 
     assert thread.set_target(ControlMode.ABORT_RETRACT, ABS_ZERO, ABS_ZERO) == ErrorCode.NORMAL_OPERATION  # top end
     assert thread.set_target(ControlMode.COMPRESSIONS, ABS_ZERO, ABS_ZERO, BALL_SCREW_TRAVEL_M - 1e-9,
@@ -144,8 +144,8 @@ def test_set_target_rejects_positions_outside_ball_screw_travel(hardware: Hardwa
 
     far_off: float = ABS_ZERO + 1000.0
     assert thread.set_target(ControlMode.HOLD_POSITION, far_off, ABS_ZERO) == ErrorCode.NORMAL_OPERATION
-    assert thread.set_target(ControlMode.ZEROING_DESCENT, far_off, ABS_ZERO, zeroingDescentVelocity=0.02,
-                             zeroingDescentMaxForce=50.0) == ErrorCode.NORMAL_OPERATION
+    assert thread.set_target(ControlMode.ZEROING_DESCENT, far_off, ABS_ZERO, descent_velocity_mps=0.02,
+                             descent_max_force_n=50.0) == ErrorCode.NORMAL_OPERATION
 
 
 def test_invalid_control_mode_is_rejected_not_raised(hardware: HardwareHarness, caplog: Any) -> None:

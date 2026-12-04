@@ -172,7 +172,7 @@ def test_button_enable_disable_is_idempotent(hardware):
 def _fake_button_clock(monkeypatch, HMI) -> dict:
     """Patch HMI's time.monotonic() with a settable fake clock, starting past the
     press timeout so the first press is always accepted. Advance `["t"]` by
-    HMI.BUTTON_TIMEOUT_SEC to get out of the post-press lockout."""
+    HMI.BUTTON_LOCKOUT_SEC to get out of the post-press lockout."""
     fake_now = {"t": 100.0}
     monkeypatch.setattr(HMI.time, "monotonic", lambda: fake_now["t"])
     return fake_now
@@ -204,7 +204,7 @@ def test_button_trips_on_release_not_press(hardware, monkeypatch, pin_name, read
 
 
 def test_button_release_ignored_inside_timeout(hardware, monkeypatch):
-    """A second release (or contact bounce) is ignored until BUTTON_TIMEOUT_SEC after the last accepted one."""
+    """A second release (or contact bounce) is ignored until BUTTON_LOCKOUT_SEC after the last accepted one."""
     import HMI
     HMI.init_HMI(hardware.pi)
     fake_now = _fake_button_clock(monkeypatch, HMI)
@@ -217,10 +217,10 @@ def test_button_release_ignored_inside_timeout(hardware, monkeypatch):
 
     assert press_and_release() == (ErrorCode.NORMAL_OPERATION, True)
 
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC / 2
     assert press_and_release() == (ErrorCode.NORMAL_OPERATION, False)
 
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2  # exactly one timeout after the accepted release
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC / 2  # exactly one timeout after the accepted release
     assert press_and_release() == (ErrorCode.NORMAL_OPERATION, True)
 
 
@@ -292,7 +292,7 @@ def test_both_buttons_released_simultaneously(hardware, monkeypatch):
     assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, False)
 
     # A fresh press and release after the timeout is accepted
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC
     hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 0
     HMI.pause_button_pressed()
     hardware.pi.reads[HMI.PAUSE_BTN_PIN] = 1
@@ -330,7 +330,7 @@ def test_both_buttons_held_does_not_retrip_after_timeout(hardware, monkeypatch):
 
     _set_buttons(hardware, HMI, True, True)
     assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
-    fake_now["t"] += 2 * HMI.BUTTON_TIMEOUT_SEC
+    fake_now["t"] += 2 * HMI.BUTTON_LOCKOUT_SEC
     assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
 
     _set_buttons(hardware, HMI, True, False)
@@ -352,9 +352,9 @@ def test_both_buttons_held_inside_timeout_trips_when_timeout_ends(hardware, monk
     assert HMI.pause_button_pressed() == (ErrorCode.NORMAL_OPERATION, True)
 
     _set_buttons(hardware, HMI, True, True)
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC / 2
     assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, False)
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC / 2
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC / 2
     assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
 
 
@@ -389,7 +389,7 @@ def test_both_buttons_read_failure_during_dual_hold_is_not_a_new_press(hardware,
 
     _set_buttons(hardware, HMI, True, True)
     assert HMI.both_buttons_pressed() == (ErrorCode.NORMAL_OPERATION, True)
-    fake_now["t"] += HMI.BUTTON_TIMEOUT_SEC
+    fake_now["t"] += HMI.BUTTON_LOCKOUT_SEC
     hardware.pi.raise_on_read = RuntimeError("daemon hiccup")
     assert HMI.both_buttons_pressed() == (ErrorCode.ERROR_PI_DAEMON_FAILURE, False)
     hardware.pi.raise_on_read = None
@@ -736,7 +736,7 @@ def test_stop_audio_stops_prompt_and_reports_finished(hardware):
     """stop_audio() stops the playing prompt, and audio_finished() then reports True."""
     import HMI
     HMI.init_HMI(hardware.pi)
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
     assert hardware.pygame.channel.sound is not None
     assert not HMI.audio_finished()
 
@@ -750,12 +750,12 @@ def test_set_audio_plays_prompt_and_reports_failures(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
     assert hardware.pygame.channel.sound is not None
     assert hardware.pygame.channel.loops == -1
 
     hardware.pygame.audio_load_error = RuntimeError("missing asset")
-    assert HMI.set_audio(HMI.AudioPrompt.ALIGNMENT, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.ERROR_PYGAME_FAILURE
+    assert HMI.set_audio(HMI.AudioPrompt.ALIGNMENT, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.ERROR_PYGAME_FAILURE
 
 
 def test_set_audio_restarts_playback_on_repeated_same_prompt(hardware):
@@ -765,8 +765,8 @@ def test_set_audio_restarts_playback_on_repeated_same_prompt(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
 
     assert len(hardware.pygame.channel.play_calls) == 2
 
@@ -778,11 +778,11 @@ def test_set_audio_caches_sound_and_does_not_reload_on_repeat(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
     assert len(hardware.pygame.sound_loads) == 1
 
     hardware.pygame.audio_load_error = RuntimeError("missing asset")
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
     assert len(hardware.pygame.sound_loads) == 1  # still just the one load
 
 
@@ -793,7 +793,7 @@ def test_set_audio_reports_failure_when_playback_fails(hardware):
     HMI.init_HMI(hardware.pi)
     hardware.pygame.channel.raise_on_play = RuntimeError("mixer channel busy")
 
-    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.ERROR_PYGAME_FAILURE
+    assert HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.ERROR_PYGAME_FAILURE
 
 
 def test_set_audio_repeat_delay_loops_prompt_with_silence_appended(hardware):
@@ -866,10 +866,10 @@ def test_set_audio_with_no_prompt_stops_channel(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
     assert hardware.pygame.channel.sound is not None
 
-    assert HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY) == ErrorCode.NORMAL_OPERATION
+    assert HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC) == ErrorCode.NORMAL_OPERATION
     assert hardware.pygame.channel.sound is None
 
 
@@ -913,7 +913,7 @@ def test_audio_finished_reports_elapsed_time_against_prompt_length(hardware, mon
     monkeypatch.setattr(HMI.time, "monotonic", lambda: fake_now["t"])
 
     hardware.pygame.sound_length_sec = 2.0
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
     speech_end = 2.0 - HMI.AUDIO_TRAILING_SILENCE_SEC
 
     assert HMI.audio_finished() is False
@@ -932,7 +932,7 @@ def test_audio_finished_straight_away_for_prompt_shorter_than_trailing_silence(h
     monkeypatch.setattr(HMI.time, "monotonic", lambda: 0.0)
 
     hardware.pygame.sound_length_sec = HMI.AUDIO_TRAILING_SILENCE_SEC / 2
-    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    HMI.set_audio(HMI.AudioPrompt.UNFOLD, HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
 
     assert HMI.audio_finished() is True
 
@@ -942,7 +942,7 @@ def test_audio_finished_true_when_no_prompt_is_set(hardware):
     import HMI
     HMI.init_HMI(hardware.pi)
 
-    HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+    HMI.set_audio(cast("HMI.AudioPrompt", _NO_AUDIO_PROMPT), HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
 
     assert HMI.audio_finished() is True
 

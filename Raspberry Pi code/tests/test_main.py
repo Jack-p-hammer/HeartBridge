@@ -386,6 +386,59 @@ def test_main_abort_keeps_retracting_after_retract_failure(monkeypatch):
     assert retract_calls["count"] > 3
 
 
+# -------------------- motor check --------------------
+
+def test_main_motor_check_failure_routes_to_abort_mid_run(monkeypatch):
+    """actuation.check_motor() runs every tick, so the motor not responding aborts from a running state (here
+    COMPRESSION), not just from the actuation calls that check the motor themselves."""
+    modules = install_fake_main_modules(monkeypatch)
+    set_image_audio = _cascade_fakes(modules, pause_pressed=False)
+    compression_entry = (modules["HMI"].Image.COMPRESSION, modules["HMI"].AudioPrompt.COMPRESSION)
+
+    def check_motor():
+        if compression_entry in set_image_audio.calls:
+            return ErrorCode.ERROR_MOTOR_FAILURE
+        return ErrorCode.NORMAL_OPERATION
+
+    setattr(modules["actuation"], "check_motor", check_motor)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=20)
+
+    assert compression_entry in set_image_audio.calls
+    assert set_image_audio.calls.count((main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT)) == 1
+
+
+def test_main_motor_check_skipped_in_init_startup_and_abort(monkeypatch):
+    """With the motor never responding: INIT_STARTUP still finishes (the check would fail it before the motor is up),
+    WAIT's check routes to ABORT, and ABORT doesn't check again (a failing check there would `continue` every tick,
+    skipping the tick's sleep and re-running ABORT's setup)."""
+    modules = install_fake_main_modules(monkeypatch)
+    init_sensors = _Recorder()
+    setattr(modules["sensing"], "init_sensors", init_sensors)
+    set_image_audio = _cascade_fakes(modules)
+
+    class _TooManyMotorChecks(Exception):
+        """Fails the test fast instead of hanging if ABORT busy-loops on the check."""
+
+    check_calls = {"count": 0}
+
+    def check_motor():
+        check_calls["count"] += 1
+        if check_calls["count"] > 5:
+            raise _TooManyMotorChecks()
+        return ErrorCode.ERROR_MOTOR_FAILURE
+
+    setattr(modules["actuation"], "check_motor", check_motor)
+
+    import main
+    _run_main_for_ticks(monkeypatch, main, max_ticks=10)
+
+    assert len(init_sensors.calls) == 1
+    assert check_calls["count"] == 1
+    assert set_image_audio.calls.count((main.HMI.Image.ABORT, main.HMI.AudioPrompt.ABORT)) == 1
+
+
 def test_main_advances_from_startup_when_next_pressed(monkeypatch):
     """With the Next button held down, each state's setup should run once and advance."""
     modules = install_fake_main_modules(monkeypatch)
@@ -1242,13 +1295,18 @@ def test_main_abort_retracts_and_sleeps_every_tick_despite_failures(monkeypatch)
     """ABORT calls retract_carriage() once per tick even while it keeps failing: no continue, so every tick sleeps."""
     modules = install_fake_main_modules(monkeypatch)
     setattr(modules["actuation"], "init_motor", lambda: ErrorCode.ERROR_INIT_FAILURE)  # first tick: no sleep
-    retract = _Recorder((ErrorCode.ERROR_MOTOR_FAILURE, False))
+    retract_calls = {"count": 0}
+
+    def retract() -> tuple[ErrorCode, bool]:
+        retract_calls["count"] += 1
+        return ErrorCode.ERROR_MOTOR_FAILURE, False
+
     setattr(modules["actuation"], "retract_carriage", retract)
 
     import main
     _run_main_for_ticks(monkeypatch, main, max_ticks=10)
 
-    assert len(retract.calls) == 10  # one per sleep, every slept tick spent in ABORT
+    assert retract_calls["count"] == 10  # one per sleep, every slept tick spent in ABORT
 
 
 def test_main_abort_setup_fatal_error_exits(monkeypatch):

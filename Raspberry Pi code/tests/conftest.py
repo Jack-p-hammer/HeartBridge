@@ -837,6 +837,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         init_motor=lambda: ErrorCode.NORMAL_OPERATION,
         init_steppers=lambda pi: ErrorCode.NORMAL_OPERATION,
         get_motor_controller=lambda: None,
+        check_motor=lambda: ErrorCode.NORMAL_OPERATION,
         init_zeroing=lambda: ErrorCode.NORMAL_OPERATION,
         zeroing=lambda: ErrorCode.NORMAL_OPERATION,
         # Looks time.monotonic up on each call, so a test that patches main.time.monotonic (the same module) gets

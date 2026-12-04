@@ -120,6 +120,12 @@ def main():
         # Every tick in every state, or the OS can mark the window unresponsive. Only returns warnings, so no check
         error = HMI.pump_events()
 
+        # The motor not responding aborts from every state. Skipped in INIT_STARTUP, before the motor is up (it only
+        # leaves once battery_check() passes, which needs a moteus reply), and in ABORT, where this leads
+        if state not in (CPRState.INIT_STARTUP, CPRState.ABORT):
+            error = actuation.check_motor()
+            if error != ErrorCode.NORMAL_OPERATION: continue
+
         # --- State machine ---
         # Each state runs its setup on entry (state != prev_state), then its loop every tick until it exits.
         # current_state is fixed for the tick, since state can change mid-tick

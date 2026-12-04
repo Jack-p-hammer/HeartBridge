@@ -1,0 +1,6 @@
+dependencies:
+  idf: ">=6.0"
+  # The LCD's panel driver, as Waveshare's board support package for this board uses
+  espressif/esp_lcd_ek79007: "^2.0.2"
+  # The ES8311 audio codec's driver
+  espressif/esp_codec_dev: "~1.5"

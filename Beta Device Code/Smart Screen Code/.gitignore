@@ -1,0 +1,8 @@
+.pio
+.vscode
+# Downloaded by the ESP-IDF component manager from src/idf_component.yml (dependencies.lock pins the versions)
+managed_components
+# Generated from sdkconfig.defaults on the first build
+sdkconfig.screen1
+sdkconfig.screen2
+sdkconfig.old

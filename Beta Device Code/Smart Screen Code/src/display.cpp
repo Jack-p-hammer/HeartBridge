@@ -1,0 +1,382 @@
+// display.cpp
+// Everything is drawn straight into the LCD's one frame buffer (the DPI panel scans it out continuously). The current
+// image is also kept in _background, so text drawn over it can be erased by copying the image back.
+#include "display.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "board.h"
+#include "driver/jpeg_decode.h"
+#include "esp_cache.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_mipi_dsi.h"
+#include "esp_log.h"
+#include "font.h"
+
+namespace display {
+namespace {
+
+const char* const TAG = "display";
+
+constexpr int WIDTH = board::LCD_WIDTH;
+constexpr int HEIGHT = board::LCD_HEIGHT;
+// The JPEG decoder writes whole 16x16 blocks, so its output buffers are padded to a multiple of 16 pixels each way
+constexpr int JPEG_BLOCK = 16;
+constexpr size_t JPEG_FILE_MAX_BYTES = 1024 * 1024;  // biggest .jpg it reads. The images are around 100 kB
+constexpr int JPEG_TIMEOUT_MS = 200;  // longest one decode may take. A 1024x600 image takes ~10 ms
+constexpr char IMAGE_FOLDER[] = "/images/";  // on the SD card
+
+constexpr int TEXT_MARGIN = HEIGHT / 30;  // the timer's inset from the bottom-right corner, as on the Pi
+constexpr uint16_t TIMER_COLOR = 0x0000;  // black, to match the text in the images
+constexpr uint16_t VOLTAGE_COLOR = 0xFFFF;  // white, on the black screen
+
+struct Rect {
+    int x;
+    int y;
+    int width;
+    int height;
+};
+
+// Where a line of text goes on the screen
+enum class Anchor { BOTTOM_RIGHT, CENTER };
+
+// Text drawn over the background, which the next text in its place erases
+struct TextSlot {
+    bool shown;
+    Rect rect;  // the screen area it covers, clipped to the screen
+};
+
+bool _ready = false;  // init() succeeded
+esp_lcd_panel_handle_t _panel = nullptr;
+uint16_t* _frame = nullptr;  // the panel's frame buffer, RGB565, WIDTH x HEIGHT
+uint16_t* _background = nullptr;  // the current image (or black), RGB565, WIDTH wide, HEIGHT rounded up to JPEG_BLOCK
+size_t _background_bytes = 0;
+jpeg_decoder_handle_t _jpeg = nullptr;
+uint8_t* _jpeg_file = nullptr;  // the .jpg being decoded, JPEG_FILE_MAX_BYTES
+size_t _jpeg_file_capacity = 0;
+TextSlot _timer = {};
+TextSlot _voltage = {};
+
+
+int _round_up(int value, int multiple) {
+    return (value + multiple - 1) / multiple * multiple;
+}
+
+
+// Write rows [y, y + rows) of the frame buffer back from the cache to PSRAM, where the panel reads them
+esp_err_t _flush_rows(int y, int rows) {
+    return esp_cache_msync(_frame + y * WIDTH, static_cast<size_t>(rows) * WIDTH * sizeof(uint16_t),
+                           ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+
+
+// Copy the background over the whole screen, which erases any text
+Status _show_background() {
+    memcpy(_frame, _background, static_cast<size_t>(WIDTH) * HEIGHT * sizeof(uint16_t));
+    _timer.shown = false;
+    _voltage.shown = false;
+    return _flush_rows(0, HEIGHT) == ESP_OK ? Status::OK : Status::DRAW;
+}
+
+
+// Mix two RGB565 colors: alpha 0 is all background, 255 all foreground
+uint16_t _blend(uint16_t background, uint16_t foreground, uint8_t alpha) {
+    if (alpha == 0) {
+        return background;
+    }
+    if (alpha == 255) {
+        return foreground;
+    }
+    const int inverse = 255 - alpha;
+    const int red = (((background >> 11) & 0x1F) * inverse + ((foreground >> 11) & 0x1F) * alpha + 127) / 255;
+    const int green = (((background >> 5) & 0x3F) * inverse + ((foreground >> 5) & 0x3F) * alpha + 127) / 255;
+    const int blue = ((background & 0x1F) * inverse + (foreground & 0x1F) * alpha + 127) / 255;
+    return static_cast<uint16_t>((red << 11) | (green << 5) | blue);
+}
+
+
+const FontGlyph& _glyph(char c) {
+    if (c < FONT_FIRST_CHAR || c > FONT_LAST_CHAR) {
+        c = '?';
+    }
+    return FONT_GLYPHS[c - FONT_FIRST_CHAR];
+}
+
+
+int _text_width(const char* text) {
+    int width = 0;
+    for (const char* c = text; *c != '\0'; c++) {
+        width += _glyph(*c).advance;
+    }
+    return width;
+}
+
+
+// Rect a clipped to the screen. Its width or height is 0 if it's off the screen
+Rect _clip(Rect a) {
+    const int left = a.x < 0 ? 0 : a.x;
+    const int top = a.y < 0 ? 0 : a.y;
+    const int right = a.x + a.width > WIDTH ? WIDTH : a.x + a.width;
+    const int bottom = a.y + a.height > HEIGHT ? HEIGHT : a.y + a.height;
+    return {left, top, right > left ? right - left : 0, bottom > top ? bottom - top : 0};
+}
+
+
+Rect _union(Rect a, Rect b) {
+    const int left = a.x < b.x ? a.x : b.x;
+    const int top = a.y < b.y ? a.y : b.y;
+    const int right = a.x + a.width > b.x + b.width ? a.x + a.width : b.x + b.width;
+    const int bottom = a.y + a.height > b.y + b.height ? a.y + a.height : b.y + b.height;
+    return {left, top, right - left, bottom - top};
+}
+
+
+// Draw one glyph with its pen position at (pen_x, top), clipped to the screen
+void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color) {
+    const uint8_t* coverage = FONT_BITMAP + glyph.offset;
+    for (int row = 0; row < glyph.height; row++) {
+        const int y = top + glyph.y_offset + row;
+        if (y < 0 || y >= HEIGHT) {
+            continue;
+        }
+        uint16_t* line = _frame + y * WIDTH;
+        for (int column = 0; column < glyph.width; column++) {
+            const int x = pen_x + glyph.x_offset + column;
+            if (x >= 0 && x < WIDTH) {
+                line[x] = _blend(line[x], color, coverage[row * glyph.width + column]);
+            }
+        }
+    }
+}
+
+
+// Draw one line of text in a slot, first restoring the background under the slot's last text. text nullptr only
+// erases. Everything changed is flushed to the panel at once, so the old text and the new don't flicker
+Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t color) {
+    if (!_ready) {
+        return Status::DRAW;
+    }
+    Rect text_rect = {};
+    if (text != nullptr) {
+        text_rect.width = _text_width(text);
+        text_rect.height = FONT_LINE_HEIGHT;
+        if (anchor == Anchor::BOTTOM_RIGHT) {
+            text_rect.x = WIDTH - TEXT_MARGIN - text_rect.width;
+            text_rect.y = HEIGHT - TEXT_MARGIN - text_rect.height;
+        } else {
+            text_rect.x = (WIDTH - text_rect.width) / 2;
+            text_rect.y = (HEIGHT - text_rect.height) / 2;
+        }
+    }
+    const Rect new_rect = _clip(text_rect);
+    const bool new_shown = text != nullptr && new_rect.width > 0 && new_rect.height > 0;
+
+    Rect dirty;
+    if (slot.shown && new_shown) {
+        dirty = _union(slot.rect, new_rect);
+    } else if (slot.shown) {
+        dirty = slot.rect;
+    } else if (new_shown) {
+        dirty = new_rect;
+    } else {
+        return Status::OK;
+    }
+
+    // Restore the background under the old text (and where the new goes), then draw the new over it
+    for (int y = dirty.y; y < dirty.y + dirty.height; y++) {
+        memcpy(_frame + y * WIDTH + dirty.x, _background + y * WIDTH + dirty.x, dirty.width * sizeof(uint16_t));
+    }
+    if (new_shown) {
+        int pen_x = text_rect.x;
+        for (const char* c = text; *c != '\0'; c++) {
+            const FontGlyph& glyph = _glyph(*c);
+            _draw_glyph(glyph, pen_x, text_rect.y, color);
+            pen_x += glyph.advance;
+        }
+    }
+    slot.shown = new_shown;
+    slot.rect = new_rect;
+    return _flush_rows(dirty.y, dirty.height) == ESP_OK ? Status::OK : Status::DRAW;
+}
+
+
+// Read path into _jpeg_file. Returns OK, NOFILE if it isn't there, or DRAW if it can't be read or is too big
+Status _read_file(const char* path, size_t* size) {
+    FILE* file = fopen(path, "rb");
+    if (file == nullptr) {
+        return Status::NOFILE;
+    }
+    Status status = Status::OK;
+    long length = -1;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        length = ftell(file);
+    }
+    if (length <= 0 || static_cast<size_t>(length) > _jpeg_file_capacity || fseek(file, 0, SEEK_SET) != 0) {
+        ESP_LOGE(TAG, "%s: can't read it, or it's over %u bytes", path, static_cast<unsigned>(_jpeg_file_capacity));
+        status = Status::DRAW;
+    } else if (fread(_jpeg_file, 1, length, file) != static_cast<size_t>(length)) {
+        ESP_LOGE(TAG, "%s: read failed", path);
+        status = Status::DRAW;
+    }
+    fclose(file);
+    *size = status == Status::OK ? static_cast<size_t>(length) : 0;
+    return status;
+}
+
+
+// Decode the .jpg in _jpeg_file into _background, scaled to the screen. Returns OK or DRAW
+Status _decode(size_t size) {
+    jpeg_decode_picture_info_t info = {};
+    if (jpeg_decoder_get_info(_jpeg_file, size, &info) != ESP_OK || info.width == 0 || info.height == 0) {
+        ESP_LOGE(TAG, "Not a JPEG the decoder takes (it must be baseline, not progressive)");
+        return Status::DRAW;
+    }
+    const jpeg_decode_cfg_t config = {
+        .output_format = JPEG_DECODE_OUT_FORMAT_RGB565,
+        .rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR,  // RGB565 in the panel's byte order
+        .conv_std = JPEG_YUV_RGB_CONV_STD_BT601,
+    };
+    uint32_t written = 0;
+
+    // The usual case: a screen-sized image, decoded straight into the background
+    if (info.width == WIDTH && info.height == HEIGHT) {
+        if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(_background),
+                                 _background_bytes, &written) != ESP_OK) {
+            ESP_LOGE(TAG, "Decoding failed");
+            return Status::DRAW;
+        }
+        return Status::OK;
+    }
+
+    // Any other size: decode it whole, then scale it to the screen (nearest pixel)
+    ESP_LOGW(TAG, "Image is %lux%lu, scaling it to %dx%d", static_cast<unsigned long>(info.width),
+             static_cast<unsigned long>(info.height), WIDTH, HEIGHT);
+    const int stride = _round_up(info.width, JPEG_BLOCK);
+    const size_t bytes = static_cast<size_t>(stride) * _round_up(info.height, JPEG_BLOCK) * sizeof(uint16_t);
+    const jpeg_decode_memory_alloc_cfg_t memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
+    size_t allocated = 0;
+    uint16_t* decoded = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(bytes, &memory, &allocated));
+    if (decoded == nullptr) {
+        ESP_LOGE(TAG, "No memory to decode a %lux%lu image", static_cast<unsigned long>(info.width),
+                 static_cast<unsigned long>(info.height));
+        return Status::DRAW;
+    }
+    Status status = Status::OK;
+    if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(decoded), allocated,
+                             &written) != ESP_OK) {
+        ESP_LOGE(TAG, "Decoding failed");
+        status = Status::DRAW;
+    } else {
+        for (int y = 0; y < HEIGHT; y++) {
+            const uint16_t* source_row = decoded + static_cast<size_t>(y) * info.height / HEIGHT * stride;
+            uint16_t* row = _background + y * WIDTH;
+            for (int x = 0; x < WIDTH; x++) {
+                row[x] = source_row[static_cast<size_t>(x) * info.width / WIDTH];
+            }
+        }
+    }
+    free(decoded);
+    return status;
+}
+
+}  // namespace
+
+
+Status init() {
+    esp_err_t error = board::init_lcd(&_panel);
+    if (error == ESP_OK) {
+        error = esp_lcd_dpi_panel_get_frame_buffer(_panel, 1, reinterpret_cast<void**>(&_frame));
+    }
+    if (error != ESP_OK) {
+        ESP_LOGE(TAG, "LCD failed to start: %s", esp_err_to_name(error));
+        return Status::DRAW;
+    }
+
+    // The hardware JPEG decoder, and its buffers: the .jpg read from the SD card, and the image decoded from it, which
+    // is the background
+    const jpeg_decode_engine_cfg_t engine_config = {.intr_priority = 0, .timeout_ms = JPEG_TIMEOUT_MS, .flags = {}};
+    const jpeg_decode_memory_alloc_cfg_t input_memory = {.buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER};
+    const jpeg_decode_memory_alloc_cfg_t output_memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
+    error = jpeg_new_decoder_engine(&engine_config, &_jpeg);
+    _jpeg_file = static_cast<uint8_t*>(jpeg_alloc_decoder_mem(JPEG_FILE_MAX_BYTES, &input_memory,
+                                                              &_jpeg_file_capacity));
+    _background = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(
+        static_cast<size_t>(WIDTH) * _round_up(HEIGHT, JPEG_BLOCK) * sizeof(uint16_t), &output_memory,
+        &_background_bytes));
+    if (error != ESP_OK || _jpeg_file == nullptr || _background == nullptr) {
+        ESP_LOGE(TAG, "JPEG decoder failed to start: %s", esp_err_to_name(error == ESP_OK ? ESP_ERR_NO_MEM : error));
+        return Status::DRAW;
+    }
+
+    // Black until the MCU sends an image
+    _ready = true;
+    const Status status = clear();
+    if (status == Status::OK) {
+        error = board::set_backlight(100);
+        if (error != ESP_OK) {
+            ESP_LOGE(TAG, "Backlight failed: %s", esp_err_to_name(error));
+        }
+    }
+    ESP_LOGI(TAG, "LCD %dx%d ready", WIDTH, HEIGHT);
+    return status;
+}
+
+
+Status show_image(const char* file) {
+    if (!_ready) {
+        return Status::DRAW;
+    }
+    char path[sizeof(board::SD_MOUNT_POINT) + sizeof(IMAGE_FOLDER) + FILE_NAME_CHARS];
+    snprintf(path, sizeof(path), "%s%s%s", board::SD_MOUNT_POINT, IMAGE_FOLDER, file);
+    size_t size = 0;
+    Status status = _read_file(path, &size);
+    if (status == Status::OK) {
+        status = _decode(size);
+        if (status != Status::OK) {
+            // A failed decode may have overwritten part of the background, so take it back from the screen, which
+            // still shows the last image
+            memcpy(_background, _frame, static_cast<size_t>(WIDTH) * HEIGHT * sizeof(uint16_t));
+        }
+    }
+    if (status == Status::OK) {
+        status = _show_background();
+    }
+    return status;
+}
+
+
+Status clear() {
+    if (!_ready) {
+        return Status::DRAW;
+    }
+    memset(_background, 0, _background_bytes);
+    return _show_background();
+}
+
+
+Status draw_timer(uint32_t elapsed_sec) {
+    const uint32_t hours = elapsed_sec / 3600;
+    const uint32_t minutes = elapsed_sec / 60 % 60;
+    const uint32_t seconds = elapsed_sec % 60;
+    char text[24];
+    if (hours > 0) {
+        snprintf(text, sizeof(text), "%lu:%02lu:%02lu", static_cast<unsigned long>(hours),
+                 static_cast<unsigned long>(minutes), static_cast<unsigned long>(seconds));
+    } else {
+        snprintf(text, sizeof(text), "%02lu:%02lu", static_cast<unsigned long>(minutes),
+                 static_cast<unsigned long>(seconds));
+    }
+    return _draw_text(_timer, text, Anchor::BOTTOM_RIGHT, TIMER_COLOR);
+}
+
+
+Status draw_voltage(const float* volts) {
+    if (volts == nullptr) {
+        return _draw_text(_voltage, nullptr, Anchor::CENTER, VOLTAGE_COLOR);
+    }
+    char text[32];
+    snprintf(text, sizeof(text), "Battery: %.1f V", static_cast<double>(*volts));
+    return _draw_text(_voltage, text, Anchor::CENTER, VOLTAGE_COLOR);
+}
+
+}  // namespace display

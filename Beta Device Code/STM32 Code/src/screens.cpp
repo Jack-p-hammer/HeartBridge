@@ -1,0 +1,266 @@
+// screens.cpp
+#include "screens.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include "debug_print.h"
+#include "pinmap.h"
+#include "pins.h"
+
+namespace screens {
+namespace {
+
+constexpr uint32_t BAUD = 115200;
+constexpr uint32_t REPLY_TIMEOUT_MS = 500;  // from sending a command to giving up on its reply. IMG replies once drawn
+constexpr int SEND_ATTEMPTS = 3;  // tries at each command before it fails
+constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for both screens to answer a ping. TODO: Measure the screens' boot time
+constexpr size_t QUEUE_LENGTH = 16;  // commands waiting to go out
+constexpr size_t BODY_CHARS = 48;  // longest command body, e.g. "AUD,kneelFailure.wav,1000"
+constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and "*CK\n"
+// Driver enable assertion and deassertion times around each frame, in 1/16ths of a bit (USART_CR1 DEAT/DEDT), so the
+// transceiver is driving before the first bit and until after the last
+constexpr uint32_t DE_GUARD_SIXTEENTHS = 8;
+
+struct Command {
+    uint8_t address;  // 1 or 2
+    CommandKind kind;
+    char body[BODY_CHARS];
+};
+
+Uart _serial(SCREEN_RX_PIN, SCREEN_TX_PIN);
+
+// Commands waiting to go out, a ring buffer. _queue[_queue_head] is the next (or the one in flight)
+Command _queue[QUEUE_LENGTH];
+size_t _queue_head = 0;
+size_t _queue_count = 0;
+
+// The command in flight, at _queue[_queue_head]
+bool _in_flight = false;
+uint8_t _seq = 0;  // its sequence number, see SCREEN_PROTOCOL.md
+int _attempts = 0;  // times it's been sent
+uint32_t _sent_ms = 0;  // millis() it was last sent
+
+// The reply being read
+char _rx_line[LINE_CHARS];
+size_t _rx_length = 0;
+bool _rx_overflow = false;  // the line ran past LINE_CHARS, so it's dropped when it ends
+
+ErrorCode _last_error = ErrorCode::NORMAL_OPERATION;  // first error since get_last_error(), see there
+bool _screen_answered[SCREEN_COUNT] = {false, false};  // any valid reply since init(), for init()'s pings
+AudioReply _audio_replies[SCREEN_COUNT];
+
+
+// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
+uint8_t _checksum(const char* start, const char* end) {
+    uint8_t checksum = 0;
+    for (const char* c = start; c < end; c++) {
+        checksum ^= static_cast<uint8_t>(*c);
+    }
+    return checksum;
+}
+
+
+// Latch an error for get_last_error(), keeping the first since it was last read
+void _fail(ErrorCode error) {
+    if (_last_error == ErrorCode::NORMAL_OPERATION) {
+        _last_error = error;
+    }
+}
+
+
+// Queue one command. Returns false if the queue is full
+bool _enqueue(uint8_t address, CommandKind kind, const char* body) {
+    if (_queue_count == QUEUE_LENGTH) {
+        return false;
+    }
+    Command& command = _queue[(_queue_head + _queue_count) % QUEUE_LENGTH];
+    command.address = address;
+    command.kind = kind;
+    strncpy(command.body, body, BODY_CHARS - 1);
+    command.body[BODY_CHARS - 1] = '\0';
+    _queue_count++;
+    if (kind == CommandKind::AUD) {
+        _audio_replies[address - 1] = AudioReply();  // not replied until this one is
+    }
+    return true;
+}
+
+
+// Done with the command in flight, whatever happened to it: on to the next
+void _pop() {
+    _queue_head = (_queue_head + 1) % QUEUE_LENGTH;
+    _queue_count--;
+    _in_flight = false;
+}
+
+
+// Send (or resend) the command at the head of the queue
+void _send_head() {
+    const Command& command = _queue[_queue_head];
+    char line[LINE_CHARS];
+    const int length = snprintf(line, sizeof(line), ">%u,%u,%s", command.address, _seq, command.body);
+    const uint8_t checksum = _checksum(line + 1, line + length);
+    snprintf(line + length, sizeof(line) - length, "*%02X\n", checksum);
+    _serial.write(line);
+    _attempts++;
+    _sent_ms = millis();
+}
+
+
+// Handle a complete line from the bus: the reply to the command in flight, or something to ignore
+void _handle_line(char* line) {
+    // "<A,SEQ,STATUS[,VALUE...]*CK"
+    char* star = strrchr(line, '*');
+    if (line[0] != '<' || star == nullptr) {
+        return;
+    }
+    const uint8_t checksum = static_cast<uint8_t>(strtoul(star + 1, nullptr, 16));
+    if (checksum != _checksum(line + 1, star) || !_in_flight) {
+        return;
+    }
+    *star = '\0';
+
+    const Command& command = _queue[_queue_head];
+    char* fields = line + 1;
+    const long address = strtol(strsep(&fields, ","), nullptr, 10);
+    const char* seq_field = strsep(&fields, ",");
+    const char* status = strsep(&fields, ",");
+    if (seq_field == nullptr || status == nullptr || address != command.address || strtol(seq_field, nullptr, 10) != _seq) {
+        return;  // a late reply to an earlier command, or a garbled one
+    }
+    _screen_answered[address - 1] = true;
+
+    if (strcmp(status, "OK") == 0) {
+        if (command.kind == CommandKind::AUD && fields != nullptr) {
+            AudioReply& reply = _audio_replies[address - 1];
+            reply.replied = true;
+            reply.reply_ms = millis();
+            reply.length_ms = strtoul(fields, nullptr, 10);
+        }
+    } else {
+        const char* reason = fields != nullptr ? fields : "";
+        LOG_ERROR("Screen %ld failed \"%s\": %s", address, command.body, reason);
+        // An image the screen doesn't have is fatal, like an image file missing on the Pi. Anything else aborts
+        const bool unknown_image = command.kind == CommandKind::IMG && strcmp(reason, "NOFILE") == 0;
+        _fail(unknown_image ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::ERROR_SCREEN_FAILURE);
+    }
+    _pop();
+}
+
+
+// Start USART2, then hand its DE pin (PD4) to the UART so it drives the transceiver's direction around each frame
+void _init_serial() {
+    _serial.begin(BAUD);
+    pin_function(digitalPinToPinName(SCREEN_DE_PIN), STM_PIN_DATA(STM_MODE_AF_PP, GPIO_NOPULL, GPIO_AF7_USART2));
+    USART2->CR1 &= ~USART_CR1_UE;  // DE settings only change while the UART is off
+    USART2->CR1 |= (DE_GUARD_SIXTEENTHS << USART_CR1_DEAT_Pos) | (DE_GUARD_SIXTEENTHS << USART_CR1_DEDT_Pos);
+    USART2->CR3 |= USART_CR3_DEM;  // DEP stays 0: DE high while transmitting
+    USART2->CR1 |= USART_CR1_UE;
+}
+
+}  // namespace
+
+
+ErrorCode init() {
+    LOG_DEBUG("Initializing screens...");
+    _init_serial();
+
+    // One ping at a time, taking turns between the screens that haven't answered, so one that's still booting doesn't
+    // hold up the other
+    const uint32_t start_ms = millis();
+    int last_pinged = SCREEN_COUNT - 1;
+    while (!(_screen_answered[0] && _screen_answered[1]) && millis() - start_ms < BOOT_TIMEOUT_MS) {
+        if (_queue_count == 0) {
+            int index = (last_pinged + 1) % SCREEN_COUNT;
+            if (_screen_answered[index]) {
+                index = last_pinged;
+            }
+            _enqueue(index + 1, CommandKind::PING, "PING");
+            last_pinged = index;
+        }
+        update();
+    }
+    // Pings that went unanswered while the screens booted aren't errors
+    _last_error = ErrorCode::NORMAL_OPERATION;
+
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        if (!_screen_answered[index]) {
+            LOG_ERROR("Screen %d didn't answer within %lu ms", index + 1, (unsigned long)BOOT_TIMEOUT_MS);
+            return ErrorCode::ERROR_INIT_FAILURE;
+        }
+    }
+    LOG_INFO("Screens initialized");
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+ErrorCode send_to_all(CommandKind kind, const char* body) {
+    if (_queue_count + SCREEN_COUNT > QUEUE_LENGTH) {
+        LOG_ERROR("Screen command queue full, \"%s\" not sent", body);
+        return ErrorCode::ERROR_SCREEN_FAILURE;
+    }
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        _enqueue(index + 1, kind, body);
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+void update() {
+    // Read whatever has come in, a line at a time
+    while (_serial.available() > 0) {
+        const char c = static_cast<char>(_serial.read());
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            if (!_rx_overflow) {
+                _rx_line[_rx_length] = '\0';
+                _handle_line(_rx_line);
+            }
+            _rx_length = 0;
+            _rx_overflow = false;
+        } else if (_rx_length < LINE_CHARS - 1) {
+            _rx_line[_rx_length++] = c;
+        } else {
+            _rx_overflow = true;
+        }
+    }
+
+    // No reply in time: send it again, or give up on it
+    if (_in_flight && millis() - _sent_ms > REPLY_TIMEOUT_MS) {
+        const Command& command = _queue[_queue_head];
+        if (_attempts < SEND_ATTEMPTS) {
+            LOG_WARNING("Screen %u didn't reply to \"%s\", attempt %d/%d", command.address, command.body, _attempts,
+                        SEND_ATTEMPTS);
+            _send_head();
+        } else {
+            LOG_ERROR("Screen %u didn't reply to \"%s\" after %d attempts", command.address, command.body,
+                      SEND_ATTEMPTS);
+            _fail(ErrorCode::ERROR_SCREEN_FAILURE);
+            _pop();
+        }
+    }
+
+    // Next command
+    if (!_in_flight && _queue_count > 0) {
+        _seq++;
+        _attempts = 0;
+        _in_flight = true;
+        _send_head();
+    }
+}
+
+
+ErrorCode get_last_error() {
+    const ErrorCode error = _last_error;
+    _last_error = ErrorCode::NORMAL_OPERATION;
+    return error;
+}
+
+
+AudioReply get_audio_reply(int index) {
+    return _audio_replies[index];
+}
+
+}  // namespace screens

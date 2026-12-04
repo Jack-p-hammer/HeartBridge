@@ -1,0 +1,52 @@
+# HeartBridge beta device: STM32 firmware
+
+This is the port of the Raspberry Pi code (`Raspberry Pi code/src`) to the main board's STM32G431VBT6. The MCU runs the state machine and the GPIO. It drives the moteus over CAN-FD and commands the two smart screens over RS485 (see [SCREEN_PROTOCOL.md](../SCREEN_PROTOCOL.md)).
+
+## Build, flash, console
+
+It's a PlatformIO project (Arduino framework, stm32duino core):
+
+```
+pio run                       # build
+pio run -t upload             # flash over the ST-LINK on the MCU board's DEBUG1 connector
+pio device monitor            # console, over the ST-LINK's virtual COM port at 115200
+```
+
+- **Console prints** replace the Pi's log files, since there's no SD card on the MCU. To turn every print off, set `-D DEBUG_PRINT=0` in `platformio.ini`.
+- **USB-C console:** to print over the MCU board's USB-C port instead of the ST-LINK, build and flash `-e mcu_usb_console`.
+- **Smart App Control:** where Windows blocks the toolchain's unsigned `objcopy.exe`, `scripts/use_elf_to_bin.py` builds the `.bin` in Python instead (`scripts/elf_to_bin.py`). The output is the same.
+
+## Layout
+
+The modules match the Pi's. Each is a namespace of free functions with file-local state, and every function that can fail returns an `ErrorCode`.
+
+| File | Pi equivalent | What it does |
+|---|---|---|
+| `src/main.cpp` | `main.py` | The state machine, ticking at 50 Hz. Each pass of the loop also services the motor and screens. |
+| `src/actuation.*` | `actuation.py` | Zeroing, compressions, pause, abort, retraction. |
+| `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check. |
+| `src/motor.*` | `moteus_thread.py` | The moteus over FDCAN1. The command loop is `motor::update()`, since there are no threads. |
+| `src/HMI.*` | `HMI.py` | Screens' images and audio, buttons, lasers. |
+| `src/screens.*` | (pygame) | The RS485 link to the screens: a command queue with replies, retries and errors. |
+| `src/Enums/` | `Enums/` | `ErrorCode`, `CPRState`, `ControlMode`, with names for the prints. |
+| `src/pins.h` | the `*_PIN` constants | Every pin, see [PINOUT.md](PINOUT.md). |
+| `src/debug_print.h` | `logging` | `LOG_DEBUG()` ... `LOG_CRITICAL()`. |
+| `src/system_clock.cpp` | | 170 MHz from the 8 MHz crystal, with FDCAN clocked from PCLK1. |
+
+## Differences from the Pi code
+
+- **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is the two moteus stages: PLUNGER_READY, then DESCENT until the current spikes on chest contact. `retract_plunger()` takes the place of `retract_carriage()`.
+- **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP).
+- **The screens reply later.** A screen command is queued and the function returns. `HMI::check_screens()`, called every tick like `check_motor()`, reports a failed command on a later tick. A missing image (`ERROR_UNKNOWN_IMAGE`) is fatal, as on the Pi. Any other screen failure (`ERROR_SCREEN_FAILURE`) aborts.
+- **Audio timing** comes from the prompt length each screen replies with.
+- **Fatal errors** halt rather than exit. The MCU keeps commanding the abort retract, with the red LED on. The green LED blinks while the loop runs.
+- **Dropped:** the IMU log, the deprecated streamed compressions and old waveform, `COMPRESSION_PREP`, the ToF and force sensor, and `reset_motor()` / `set_raw_target()` (used only by the demo).
+
+## Not done yet (TODOs in the code)
+
+- **IMU device axes** (`sensing.cpp`, `IMU_DEVICE_AXES`) are placeholders, assuming each IMU lies flat. Measure them on the frame. The shove check depends on them.
+- **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
+- **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
+- **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
+- **RRC PMM35** (SMBus on J11): not implemented. The battery is read from the moteus.
+- **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.

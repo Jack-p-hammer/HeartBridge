@@ -1,0 +1,89 @@
+# HeartBridge beta device: smart screen firmware
+
+Firmware for the two Waveshare ESP32-P4-WIFI6-Touch-LCD-7B screens (7", 1024x600). Each screen shows the images and plays the audio prompts that the main board's MCU commands over RS485, and replies to each command. This is the screen side of [SCREEN_PROTOCOL.md](../SCREEN_PROTOCOL.md). The MCU side is `STM32 Code/src/screens.cpp`.
+
+It's ESP-IDF 6.1, built with PlatformIO through pioarduino's ESP32 platform. ESP-IDF has the drivers for the P4's MIPI-DSI LCD, its hardware JPEG decoder, the ES8311 codec (`esp_codec_dev`) and SDMMC, and Waveshare's board support package for this board (`waveshare/esp32_p4_wifi6_touch_lcd_7b`) is written for it.
+
+## Build and flash
+
+```
+pio run                         # build both screens' firmware
+pio run -e screen1 -t upload    # flash the screen at address 1
+pio run -e screen2 -t upload    # flash the screen at address 2
+pio device monitor              # console (log of each command), 115200 baud
+```
+
+Flash and watch the console over the board's USB-C programming port (Waveshare's wiki for the board shows which of its ports that is). The first build downloads ESP-IDF and the components in `src/idf_component.yml` and takes several minutes.
+
+- **No spaces in paths.** ESP-IDF can't build from a path with spaces. `platformio.ini` keeps the ESP-IDF packages and build output in `C:/pio-esp` (`packages_dir`, `build_dir`). Change both to another folder without spaces if you like, or delete them on a machine where neither this project's path nor the PlatformIO folder has spaces. This project's own path has spaces, so `sdkconfig.defaults` turns off `CONFIG_COMPILER_HIDE_PATHS_MACROS`, whose compiler flags break on them.
+- **Smart App Control:** if Windows blocks `pio.exe`, run PlatformIO through its Python instead: `& "$env:USERPROFILE\.platformio\penv\Scripts\python.exe" -m platformio run`. The ESP toolchain itself ran fine.
+- **Chip revision.** The build is for ESP32-P4 silicon rev 3.x (`board = esp32-p4_r3`). esptool prints the chip's revision when it flashes. If the board has an older chip (rev 1.x), set `board = esp32-p4` in `platformio.ini`, delete `sdkconfig.screen1` and `sdkconfig.screen2`, and rebuild.
+- **Settings** are in `sdkconfig.defaults`. PlatformIO makes `sdkconfig.screen1` and `sdkconfig.screen2` from it on the first build. Delete those two files after changing `sdkconfig.defaults`, or the change won't apply.
+
+## Setting the screen's address
+
+Each screen answers to address 1 or 2, set when its firmware is built: the `screen1` environment builds `-D SCREEN_ADDRESS=1`, and `screen2` builds `-D SCREEN_ADDRESS=2` (`platformio.ini`). Flash one screen with `-e screen1` and the other with `-e screen2`. The console prints the address at startup. The build fails if `SCREEN_ADDRESS` isn't 1 or 2.
+
+## SD card
+
+Format a microSD card as FAT32 and copy `src/images/` and `src/audio/` onto it, so the card has:
+
+```
+images/StartUp.jpg, abort.jpg, ...
+audio/startup.wav, abort.wav, ...
+```
+
+Both screens need the same files. The MCU names each file (`STM32 Code/src/HMI.h`), so names must match exactly.
+
+- **Images:** baseline (not progressive) JPEG, 1024x600. Other sizes are scaled to the screen, more slowly. Files up to 1 MB.
+- **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 24 kHz mono, except `kneelFailure.wav` (44.1 kHz).
+
+The card is mounted once at startup. Without one, every `IMG` fails with `ERR,NOFILE`, which the MCU treats as fatal.
+
+## Wiring
+
+The screen's RS485 terminal (A, B, GND) goes to the main board's J15 or J16. The board's transceiver switches direction by itself, on UART1: TX GPIO27, RX GPIO26 (from Waveshare's RS485 example for this board). The board has its own 120 Ohm terminator. With both screens on a Y-split, only the two ends of the bus should be terminated, see [SCREEN_PROTOCOL.md](../SCREEN_PROTOCOL.md).
+
+## Testing a screen on its own
+
+`scripts/screen_test.py` plays the MCU's part from a PC through a USB-RS485 adapter wired to the screen's A, B and GND. It needs `pip install pyserial`.
+
+```
+python scripts/screen_test.py COM5 PING                     # one command, prints the reply
+python scripts/screen_test.py COM5 IMG StartUp.jpg
+python scripts/screen_test.py COM5 AUD alignment.wav 1000
+python scripts/screen_test.py COM5 --address 2 PING         # the screen at address 2
+python scripts/screen_test.py COM5                          # type commands, one per line
+python scripts/screen_test.py COM5 --selftest               # every command, checking each reply
+```
+
+`--selftest` shows every image, the timer and voltage, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
+
+## Layout
+
+| File | What it does |
+|---|---|
+| `src/main.cpp` | Startup (SD card, LCD, audio, RS485), then the main loop: each pass reads commands and tops up the audio. No tasks of its own. |
+| `src/bus.*` | The protocol: reads frames, checks checksum and address, runs the command, replies. Resends the last reply for a repeated SEQ. |
+| `src/display.*` | The LCD, through Waveshare's BSP. `IMG` (hardware JPEG decoder), `CLR`, and the `TMR` and `VLT` text, drawn into the panel's frame buffer. |
+| `src/audio.*` | `.wav` playback on loop with the silence between plays, through the ES8311 codec and the NS4150B amplifier. |
+| `src/font.h` | The text's glyphs, generated by `scripts/make_font.py` from Noto Sans Bold (SIL Open Font License) at 75 px, the Pi's 1/8 of the screen height. |
+| `src/status.h` | The error each command can reply with. |
+| `src/config.h` | The address check and the RS485 pins. |
+
+## How it behaves
+
+- **Replies.** Every command addressed to this screen gets one reply, once it has finished: after `IMG`, once the image is on the screen. A frame with a bad checksum, for the other address, or that doesn't parse gets none. A command that parses but is wrong (unknown, wrong arguments) gets `ERR,BADCMD`.
+- **Repeated SEQ.** If the same SEQ comes again with the same command, the screen resends its last reply without running the command again. A different command with the same SEQ runs, so an MCU that restarted and counts SEQ from the start again isn't answered with an old reply.
+- **Timer and voltage.** The text is drawn over the image (`TMR`, black, bottom-right) or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove both.
+- **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 186 ms (44.1 kHz) to 341 ms (24 kHz), enough to cover an `IMG`.
+
+## Not checked on the hardware yet
+
+This firmware builds but hasn't run on a board yet. Check these first:
+
+- **RS485 pins** (GPIO27 TX, GPIO26 RX) come from Waveshare's RS485 example's documentation, not the schematic. Check them with `screen_test.py COM5 PING`.
+- **Image colors:** the JPEG decoder's RGB565 byte order (`JPEG_DEC_RGB_ELEMENT_ORDER_BGR`, as in Espressif's examples). If red and blue are swapped, change it to `..._RGB` in `display.cpp`.
+- **Timing:** that `IMG` replies well within the MCU's 500 ms (`--selftest` checks), and that the audio doesn't stutter while images change.
+- **Volume:** `VOLUME_DB` in `audio.cpp` is full scale, like the Pi. Turn it down there if the speaker is too loud or distorts.
+- **Boot time:** the MCU pings the screens for 10 s at startup (`BOOT_TIMEOUT_MS` in `screens.cpp`). The console's timestamps show how long this firmware takes to its "Ready" line.

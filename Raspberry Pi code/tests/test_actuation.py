@@ -10,7 +10,7 @@ the `hardware` fixture's docstring in conftest.py.
 import pytest
 
 from Enums.error_codes import ErrorCode
-from conftest import init_sensing
+from conftest import init_sensing, level_baseline, tilted_accel
 
 
 # -------------------- init_motor / get_motor_controller --------------------
@@ -932,8 +932,21 @@ def test_zeroing_finishes_and_holds_plunger_on_chest_contact(hardware, monkeypat
     assert _is_hold_target(actuation.get_motor_controller()._target)
 
 
+def test_init_zeroing_starts_a_new_tilt_baseline(hardware, monkeypatch):
+    """The frame has just been placed on the patient when zeroing starts, so that's where the tilt baseline comes from."""
+    import actuation
+    import sensing
+    resets: list[bool] = []
+    monkeypatch.setattr(sensing, "reset_tilt_baseline", lambda: resets.append(True))
+    actuation.init_motor()
+
+    actuation.init_zeroing()
+
+    assert resets == [True]
+
+
 @pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
-def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, stage_name):
+def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, instant_tilt, stage_name):
     """A sensor failure (or kneel failure) is read every tick in every stage, and stops that stage's motion: the
     steppers during CARRIAGE, the plunger during DESCENT."""
     import stepper
@@ -944,7 +957,8 @@ def test_zeroing_sensor_failure_stops_each_stage(hardware, monkeypatch, stage_na
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)  # so a kneel failure stops the stage
-    hardware.imu.acceleration = (0.0, 0.0, 20.0)  # kneel failure
+    level_baseline(sensing)
+    hardware.imu.acceleration = tilted_accel(10.0)  # kneel failure
 
     assert actuation.zeroing() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
     assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
@@ -1277,7 +1291,7 @@ def test_compressions_fails_on_sensor_error(hardware):
     assert actuation.compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 
 
-def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
+def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, instant_tilt):
     """ERROR_IMU_KNEEL_FAILURE from read_sensors() must pass through as-is, unlike
     every other non-normal result, which compressions() converts to
     ERROR_SENSOR_FAILURE (see test_compressions_fails_on_sensor_error above)."""
@@ -1286,9 +1300,40 @@ def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    hardware.imu.acceleration = (0.0, 0.0, 20.0)  # exceeds the compression accel limit
+    level_baseline(sensing)
+    hardware.imu.acceleration = tilted_accel(10.0)  # tipped past the compression tilt limit
 
     assert actuation.compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+
+
+def test_compressions_and_pause_pass_a_shove_through(hardware, monkeypatch):
+    """ERROR_IMU_SHOVE passes through as-is like a kneel failure, for main.py to send to KNEEL_FAILURE, instead of
+    becoming ERROR_SENSOR_FAILURE (ABORT)."""
+    import actuation
+    import sensing
+    actuation.init_motor()
+    init_sensing(sensing, actuation.get_motor_controller(), hardware)
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+
+    assert actuation.compressions() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.compressions_streamed_deprecated() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.pause_compressions() == ErrorCode.ERROR_IMU_SHOVE
+
+
+@pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
+def test_zeroing_passes_a_shove_through_and_stops_each_stage(hardware, monkeypatch, instant_tilt, stage_name):
+    import stepper
+    actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
+    stage = actuation.ZeroingStage[stage_name]
+    actuation._start_zeroing_stage(stage)
+    halts: list[bool] = []
+    real_halt = stepper.halt
+    monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+
+    assert actuation.zeroing() == ErrorCode.ERROR_IMU_SHOVE
+    assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
+    assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
 
 
 def test_compressions_fails_on_motor_error(hardware):
@@ -1335,7 +1380,7 @@ def test_pause_compressions_fails_on_sensor_error(hardware):
     assert actuation.pause_compressions() == ErrorCode.ERROR_SENSOR_FAILURE
 
 
-def test_pause_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
+def test_pause_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, instant_tilt):
     """Same distinction as test_compressions_propagates_imu_kneel_failure above,
     for pause_compressions()."""
     import actuation
@@ -1343,7 +1388,8 @@ def test_pause_compressions_propagates_imu_kneel_failure(hardware, monkeypatch):
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    hardware.imu.acceleration = (0.0, 0.0, 20.0)
+    level_baseline(sensing)
+    hardware.imu.acceleration = tilted_accel(10.0)
 
     assert actuation.pause_compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
@@ -1567,7 +1613,8 @@ def test_compressions_and_pause_keep_carriage_and_finish_queued_steps(hardware, 
 
 
 @pytest.mark.parametrize("failure", ["kneel", "sensor", "motor"])
-def test_compressions_streamed_deprecated_reports_failures_like_compressions(hardware, monkeypatch, failure):
+def test_compressions_streamed_deprecated_reports_failures_like_compressions(hardware, monkeypatch, instant_tilt,
+                                                                             failure):
     """The deprecated streamed mode returns the same errors as compressions(): kneel and other sensor failures, and
     motor failures."""
     import time
@@ -1577,8 +1624,9 @@ def test_compressions_streamed_deprecated_reports_failures_like_compressions(har
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
     actuation.init_compressions()
+    level_baseline(sensing)
     if failure == "kneel":
-        hardware.imu.acceleration = (0.0, 0.0, 20.0)
+        hardware.imu.acceleration = tilted_accel(10.0)
     elif failure == "sensor":
         hardware.imu.raise_on_read = RuntimeError("device not found")
     else:

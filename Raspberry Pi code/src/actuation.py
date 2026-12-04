@@ -159,12 +159,14 @@ def get_motor_controller() -> MoteusThread:
 
 def init_zeroing() -> ErrorCode:
     """Start zeroing at its first stage and clear any earlier chest contact detection (e.g. from a zeroing before a
-    kneel failure). Non-blocking.
+    kneel failure). Also starts a new tilt baseline for the kneel check, since the frame has just been placed on the
+    patient with the rescuers on the knee pads. Non-blocking.
 
     Returns:
         ErrorCode: Normal operation
     """
     sensing.reset_contact_detection()
+    sensing.reset_tilt_baseline()
     _start_zeroing_stage(ZeroingStage.CARRIAGE if STEPPER_ZEROING else ZeroingStage.PLUNGER_READY)
     logging.debug("Zeroing initialized")
 
@@ -371,16 +373,16 @@ def compressions() -> ErrorCode:
     """Perform compressions. Non-blocking.
 
     Returns:
-        ErrorCode: Normal operation while compressing, ERROR_IMU_KNEEL_FAILURE on a kneel failure, ERROR_SENSOR_FAILURE
-            on any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
+        ErrorCode: Normal operation while compressing, ERROR_IMU_KNEEL_FAILURE or ERROR_IMU_SHOVE on a kneel failure or
+            shove, ERROR_SENSOR_FAILURE on any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
     """
     global _motor_controller
 
     # Read sensors
     error = sensing.read_sensors(ControlMode.COMPRESSIONS)
-    if error == ErrorCode.ERROR_IMU_KNEEL_FAILURE:
-        logging.error(f"Compressions failed on IMU kneel: {error}")
-        return ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    if error in (ErrorCode.ERROR_IMU_KNEEL_FAILURE, ErrorCode.ERROR_IMU_SHOVE):
+        logging.error(f"Compressions failed on IMU kneel check or shove: {error}")
+        return error
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Compressions failed on sensors: {error}")
         return ErrorCode.ERROR_SENSOR_FAILURE
@@ -424,9 +426,9 @@ def compressions_streamed_deprecated() -> ErrorCode:
 
     # Same sensor limits as compressions(), so sensing needs no deprecated mode
     error = sensing.read_sensors(ControlMode.COMPRESSIONS)
-    if error == ErrorCode.ERROR_IMU_KNEEL_FAILURE:
-        logging.error(f"Compressions failed on IMU kneel: {error}")
-        return ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    if error in (ErrorCode.ERROR_IMU_KNEEL_FAILURE, ErrorCode.ERROR_IMU_SHOVE):
+        logging.error(f"Compressions failed on IMU kneel check or shove: {error}")
+        return error
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Compressions failed on sensors: {error}")
         return ErrorCode.ERROR_SENSOR_FAILURE
@@ -461,16 +463,16 @@ def pause_compressions() -> ErrorCode:
     """Pause compressions by returning the plunger to the zeroed position. Non-blocking.
 
     Returns:
-        ErrorCode: Normal operation if successful, ERROR_IMU_KNEEL_FAILURE on a kneel failure, ERROR_SENSOR_FAILURE on
-            any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
+        ErrorCode: Normal operation if successful, ERROR_IMU_KNEEL_FAILURE or ERROR_IMU_SHOVE on a kneel failure or
+            shove, ERROR_SENSOR_FAILURE on any other sensor failure, ERROR_MOTOR_FAILURE on a motor or stepper failure
     """
     global _motor_controller
     
     # Read sensors
     error = sensing.read_sensors(ControlMode.PAUSE_RETRACT)
-    if error == ErrorCode.ERROR_IMU_KNEEL_FAILURE:
-        logging.error(f"Compressions failed on IMU kneel: {error}")
-        return ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    if error in (ErrorCode.ERROR_IMU_KNEEL_FAILURE, ErrorCode.ERROR_IMU_SHOVE):
+        logging.error(f"Pause retract failed on IMU kneel check or shove: {error}")
+        return error
     if error != ErrorCode.NORMAL_OPERATION:
         logging.error(f"Pause retract failed on sensors: {error}")
         return ErrorCode.ERROR_SENSOR_FAILURE

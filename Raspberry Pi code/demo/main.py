@@ -54,7 +54,7 @@ UNFOLD_FRAME_SEC = 0.5  # 2 frames per second
 
 # Silence between repeats of each state's audio prompt, in seconds (0 plays it back to back). Each prompt loops until
 # its state is left. The gap is played by the audio mixer as part of the looped sound, so it never holds up the main
-# loop: buttons, sensors and motors carry on as normal. 1.0 is what every prompt used before (HMI.DEFAULT_AUDIO_REPEAT_DELAY)
+# loop: buttons, sensors and motors carry on as normal. 1.0 is what every prompt used before (HMI.DEFAULT_AUDIO_REPEAT_DELAY_SEC)
 STARTUP_AUDIO_REPEAT_DELAY_SEC: float = 1.0  # STARTUP leaves once the prompt has played once, so this only matters if the carriage is slower
 UNFOLD_AUDIO_REPEAT_DELAY_SEC: float = 2.5
 ALIGNMENT_AUDIO_REPEAT_DELAY_SEC: float = 1.5
@@ -540,10 +540,9 @@ def main():
                                                 COMPRESSION_AUDIO_REPEAT_DELAY_SEC)
                     if error != ErrorCode.NORMAL_OPERATION: continue
                     # Restart the compression waveform at the top of its stroke, including on resume from PAUSE
-                    error = actuation.init_compressions()
+                    # Start of this run of compressions, shared with the CPR timer; the timer is drawn on the first loop tick
+                    error, compression_start = actuation.init_compressions()
                     if error != ErrorCode.NORMAL_OPERATION: continue
-                    # Start of this run of compressions; the timer is drawn on the first loop tick
-                    compression_start = time.monotonic()
                     shown_sec = None
 
                 # Loop

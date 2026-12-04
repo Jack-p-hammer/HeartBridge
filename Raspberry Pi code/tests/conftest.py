@@ -27,6 +27,7 @@ one that imports it. Any of the three can be imported first in a test.
 import logging
 import os
 import sys
+import time
 import types
 from pathlib import Path
 from typing import Optional
@@ -171,6 +172,7 @@ class FakePi:
 
     def wave_send_using_mode(self, wave_id, mode):
         self.sent_waves = getattr(self, "sent_waves", []) + [wave_id]
+        self.sent_modes = getattr(self, "sent_modes", []) + [mode]
 
     def wave_tx_at(self):
         return PI_NO_TX_WAVE
@@ -229,14 +231,29 @@ class FakeBNO08X_I2C:
     `acceleration` is a property (not a plain attribute) so `raise_on_read`
     can simulate the sensor disconnecting mid-operation, after a previously
     successful init; reads and writes to `.acceleration` still work as before.
+
+    `game_quaternion` (the chip's game rotation vector) follows
+    `acceleration` unless it's set: an orientation with the accelerometer's
+    direction as up, as it would be for a frame at rest. Set it apart from
+    `acceleration` to simulate a shove (the orientation stays put while the
+    accelerometer sees the push) or heading drift; set it back to None to
+    follow again.
     """
 
     def __init__(self):
         self.enabled_features = []
-        self._acceleration = (0.0, 0.0, 9.81)
+        self.report_intervals: dict = {}  # feature -> report_interval it was enabled with, if one was given
+        # Set True to act like older library versions (e.g. 1.2.0), whose enable_feature() has no report_interval
+        self.reject_report_interval: bool = False
+        self._acceleration = (0.0, 9.81, 0.0)  # level, for the test mount (device_y up)
+        self._game_quaternion: Optional[tuple] = None  # None: follows the acceleration
         self.raise_on_read: Optional[Exception] = None
 
-    def enable_feature(self, feature):
+    def enable_feature(self, feature, **kwargs):
+        if "report_interval" in kwargs:
+            if self.reject_report_interval:
+                raise TypeError("enable_feature() got an unexpected keyword argument 'report_interval'")
+            self.report_intervals[feature] = kwargs["report_interval"]
         self.enabled_features.append(feature)
 
     @property
@@ -248,6 +265,18 @@ class FakeBNO08X_I2C:
     @acceleration.setter
     def acceleration(self, value):
         self._acceleration = value
+
+    @property
+    def game_quaternion(self):
+        if self.raise_on_read is not None:
+            raise self.raise_on_read
+        if self._game_quaternion is None:
+            return quaternion_for_up(self._acceleration)
+        return self._game_quaternion
+
+    @game_quaternion.setter
+    def game_quaternion(self, value):
+        self._game_quaternion = value
 
 
 class FakeMoteusResult:
@@ -457,6 +486,7 @@ def _make_pigpio_module(harness: HardwareHarness) -> types.ModuleType:
         OUTPUT=1,
         PUD_UP=2,
         PUD_DOWN=3,
+        WAVE_MODE_ONE_SHOT=0,
         WAVE_MODE_ONE_SHOT_SYNC=2,
         pulse=lambda gpio_on, gpio_off, delay: (gpio_on, gpio_off, delay),
         pi=lambda: harness.pi,
@@ -493,7 +523,8 @@ def _make_bno08x_modules(harness: HardwareHarness) -> tuple[types.ModuleType, ty
         return harness.imu
 
     bno_i2c_mod = _fake_module("adafruit_bno08x.i2c", BNO08X_I2C=BNO08X_I2C)
-    bno_mod = _fake_module("adafruit_bno08x", BNO_REPORT_ACCELEROMETER="accel", i2c=bno_i2c_mod)
+    bno_mod = _fake_module("adafruit_bno08x", BNO_REPORT_ACCELEROMETER="accel",
+                           BNO_REPORT_GAME_ROTATION_VECTOR="game_rotation", i2c=bno_i2c_mod)
     return bno_mod, bno_i2c_mod
 
 
@@ -656,16 +687,24 @@ def hardware():
             hardware.i2c_connect_error = RuntimeError("i2c bus unavailable")
             import actuation, sensing
             actuation.init_motor()
-            assert sensing.init_sensors(actuation.get_motor_controller(), hardware.pi) == ErrorCode.ERROR_INIT_FAILURE
+            assert sensing.init_sensors(actuation.get_motor_controller()) == ErrorCode.ERROR_INIT_FAILURE
 
     Note that sensing.init_sensors() takes the shared MoteusThread instance as
     a parameter (it zeroes the rotary encoder by reading from it directly), so
     call `actuation.init_motor()` first and pass `actuation.get_motor_controller()`
-    in, matching what main.py does. It also takes the shared pigpio.pi instance,
-    which main.py gets from HMI.init_Pi()/HMI.get_pi(); pass `hardware.pi` here.
+    in, matching what main.py does.
     """
     harness = install_fake_hardware_modules()
+    import sensing
+    # Device axes equal the IMU axes, so tests don't depend on the real mount in sensing.IMU_DEVICE_AXES
+    sensing.IMU_DEVICE_AXES = TEST_IMU_DEVICE_AXES
     yield harness
+
+    # Close any IMU log a test opened, so its file isn't left open into later tests
+    sensing_mod = sys.modules.get("sensing")
+    close_imu_log = getattr(sensing_mod, "close_imu_log", None)
+    if close_imu_log is not None:
+        close_imu_log()
 
     # Stop any motor command thread a test started via actuation.init_motor(),
     # so it doesn't keep spinning at 100Hz in the background during later tests.
@@ -678,17 +717,86 @@ def hardware():
     _clear_app_modules()
 
 
-def init_sensing(sensing, motor_controller, harness: HardwareHarness):
-    """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware.
+# -------------------- Tilt helpers --------------------
 
-    The ToF sensor is not pre-wired: init_sensors() must construct it and store it in
-    the `_vl53` global that read_ToF_sensor() reads, so these tests catch that wiring
-    breaking (see test_init_sensors_stores_tof_sensor_for_reads).
+TEST_IMU_DEVICE_AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+LEVEL_ACCEL = (0.0, 9.81, 0.0)  # fake IMU reading with the frame level, for the test mount (device_y up)
+
+
+def tilted_accel(tilt_x_deg: float, tilt_z_deg: float = 0.0) -> tuple[float, float, float]:
+    """Fake IMU reading at rest, for the test mount, with the frame turned from level by one rotation: tilt_x_deg about
+    device_z (the top toward end A) and tilt_z_deg about device_x (the top to the right of end A). The tilt sensing
+    reports is that rotation's angle, hypot(tilt_x_deg, tilt_z_deg). Leaning shifts the measured up the other way."""
+    import math
+    tilt_x: float = math.radians(tilt_x_deg)
+    tilt_z: float = math.radians(tilt_z_deg)
+    angle: float = math.hypot(tilt_x, tilt_z)
+    if angle == 0.0:
+        return (0.0, 9.81, 0.0)
+    # Up (0, 1, 0) turned about the axis (-tilt_z, 0, tilt_x) by angle (Rodrigues, axis perpendicular to up)
+    along: float = math.sin(angle) / angle
+    return (-tilt_x * along * 9.81, math.cos(angle) * 9.81, -tilt_z * along * 9.81)
+
+
+def quaternion_for_up(up, heading_deg: float = 0.0) -> tuple[float, float, float, float]:
+    """A game rotation vector (i, j, k, real) for an IMU whose up points along up (IMU axes, any length): the shortest
+    turn of the IMU's axes that puts up on the world's z, then heading_deg about z (the game rotation vector's heading
+    is arbitrary and drifts)."""
+    import math
+    length = math.sqrt(sum(value * value for value in up))
+    ux, uy, uz = (value / length for value in up)
+    # Half-way quaternion from up to z: real 1 + up.z, vector up x z, normalized
+    real, i, j, k = 1.0 + uz, uy, -ux, 0.0
+    norm = math.sqrt(real * real + i * i + j * j + k * k)
+    if norm < 1e-9:  # up is straight down: half a turn about x
+        real, i, j, k = 0.0, 1.0, 0.0, 0.0
+    else:
+        real, i, j, k = real / norm, i / norm, j / norm, k / norm
+    # Then turn about the world's z: q_heading * q
+    half = math.radians(heading_deg) / 2.0
+    hr, hk = math.cos(half), math.sin(half)
+    return (hr * i - hk * j, hr * j + hk * i, hr * k + hk * real, hr * real - hk * k)
+
+
+def tilted_quaternion(tilt_x_deg: float, tilt_z_deg: float = 0.0, heading_deg: float = 0.0):
+    """Game rotation vector for the test mount with the frame leaning like tilted_accel(), turned heading_deg."""
+    return quaternion_for_up(tilted_accel(tilt_x_deg, tilt_z_deg), heading_deg)
+
+
+LEVEL_QUATERNION = quaternion_for_up(LEVEL_ACCEL)
+
+
+@pytest.fixture
+def instant_tilt(hardware, monkeypatch):
+    """The tilt baseline is the first read after init_sensors() or reset_kneel_failure_checks(), so a level read then a
+    tipped one trips the tilt check. The shove's gravity average is one read too, so there's never a shove (tests that
+    need one patch sensing._shove_mps2)."""
+    import sensing
+    monkeypatch.setattr(sensing, "TILT_BASELINE_SEC", 0.0)
+    monkeypatch.setattr(sensing, "SHOVE_GRAVITY_WINDOW_SEC", 0.0)
+    return sensing
+
+
+def imu_read(sensing, accel, quaternion, t: float):
+    """One IMU read into the tilt and the shove, the way read_sensors() adds it, at time t. Returns the tilt."""
+    tilt_deg = sensing._update_tilt(quaternion, t)
+    sensing._update_shove(accel, t)
+    return tilt_deg
+
+
+def level_baseline(sensing) -> None:
+    """Take a level tilt baseline straight away (with instant_tilt), without a read_sensors() call."""
+    imu_read(sensing, LEVEL_ACCEL, LEVEL_QUATERNION, time.monotonic())
+
+
+def init_sensing(sensing, motor_controller, harness: HardwareHarness, imu_log_path: Optional[Path] = None):
+    """Call sensing.init_sensors() the way main.py does, on the harness's fake hardware. No IMU log unless
+    imu_log_path is given (use pytest's tmp_path, never the real Logs/ folder).
 
     e.g.:
         init_sensing(sensing, actuation.get_motor_controller(), hardware)
     """
-    return sensing.init_sensors(motor_controller, harness.pi)
+    return sensing.init_sensors(motor_controller, imu_log_path)
 
 
 # -------------------- Whole-module fakes for main.py tests --------------------
@@ -714,7 +822,9 @@ def install_fake_main_modules(monkeypatch) -> dict:
 
     sensing_mod = _fake_module(
         "sensing",
-        init_sensors=lambda motor_controller, pi: ErrorCode.NORMAL_OPERATION,
+        init_sensors=lambda motor_controller, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
+        close_imu_log=lambda: None,
+        IMU_LOG_FSYNC_SEC=5.0,
         zero_position=lambda: ErrorCode.NORMAL_OPERATION,
         battery_check=lambda: ErrorCode.NORMAL_OPERATION,
     )
@@ -725,9 +835,12 @@ def install_fake_main_modules(monkeypatch) -> dict:
         init_motor=lambda: ErrorCode.NORMAL_OPERATION,
         init_steppers=lambda pi: ErrorCode.NORMAL_OPERATION,
         get_motor_controller=lambda: None,
+        check_motor=lambda: ErrorCode.NORMAL_OPERATION,
         init_zeroing=lambda: ErrorCode.NORMAL_OPERATION,
         zeroing=lambda: ErrorCode.NORMAL_OPERATION,
-        init_compressions=lambda: ErrorCode.NORMAL_OPERATION,
+        # Looks time.monotonic up on each call, so a test that patches main.time.monotonic (the same module) gets
+        # its fake clock here too
+        init_compressions=lambda: (ErrorCode.NORMAL_OPERATION, time.monotonic()),
         compressions=lambda: ErrorCode.NORMAL_OPERATION,
         pause_compressions=lambda: ErrorCode.NORMAL_OPERATION,
         abort_compressions=lambda: ErrorCode.NORMAL_OPERATION,
@@ -762,6 +875,14 @@ def install_fake_main_modules(monkeypatch) -> dict:
         ABORT="",
         KNEEL_FAILURE="",
     )
+    # Trips on the first call only, so main() leaves WAIT on its first loop tick and tests start from STARTUP
+    # like they did before WAIT existed, while a later dual press (PAUSE's reset) stays off unless a test sets it
+    both_calls = {"count": 0}
+
+    def both_buttons_pressed():
+        both_calls["count"] += 1
+        return ErrorCode.NORMAL_OPERATION, both_calls["count"] == 1
+
     hmi_mod = _fake_module(
         "HMI",
         Image=hmi_image,
@@ -772,6 +893,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         pump_events=lambda: ErrorCode.NORMAL_OPERATION,
         set_image_audio=lambda image, prompt: ErrorCode.NORMAL_OPERATION,
         set_image=lambda image: ErrorCode.NORMAL_OPERATION,
+        clear_screen=lambda: ErrorCode.NORMAL_OPERATION,
         draw_timer=lambda elapsed_sec: ErrorCode.NORMAL_OPERATION,
         enable_next_button=lambda: ErrorCode.NORMAL_OPERATION,
         disable_next_button=lambda: ErrorCode.NORMAL_OPERATION,
@@ -781,6 +903,7 @@ def install_fake_main_modules(monkeypatch) -> dict:
         disable_lasers=lambda: ErrorCode.NORMAL_OPERATION,
         next_button_pressed=lambda: (ErrorCode.NORMAL_OPERATION, False),
         pause_button_pressed=lambda: (ErrorCode.NORMAL_OPERATION, False),
+        both_buttons_pressed=both_buttons_pressed,
         audio_finished=lambda: True,
     )
     monkeypatch.setitem(sys.modules, "HMI", hmi_mod)

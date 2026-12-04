@@ -46,8 +46,11 @@ async def run(position_min: str, position_max: str) -> None:
         reply = await stream.command(f"conf get {key}".encode())
         print(f"{key} = {reply.decode().strip()}")
 
-    position = (await controller.query()).values[moteus.Register.POSITION]
-    print(f"Current position: {position:.3f} rev")
+    result = await controller.query()
+    if result is None:
+        print("Current position: no reply from the controller")
+        return
+    print(f"Current position: {result.values[moteus.Register.POSITION]:.3f} rev")
 
 
 def main() -> None:

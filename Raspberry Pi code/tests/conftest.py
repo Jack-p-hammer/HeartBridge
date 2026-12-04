@@ -697,8 +697,8 @@ def hardware():
     """
     harness = install_fake_hardware_modules()
     import sensing
-    # Device axes equal the IMU axes, so tests don't depend on the real calibration in imu_mount.json
-    sensing.IMU_MOUNT_FILE = TEST_IMU_MOUNT_FILE
+    # Device axes equal the IMU axes, so tests don't depend on the real mount in sensing.IMU_DEVICE_AXES
+    sensing.IMU_DEVICE_AXES = TEST_IMU_DEVICE_AXES
     yield harness
 
     # Close any IMU log a test opened, so its file isn't left open into later tests
@@ -720,7 +720,7 @@ def hardware():
 
 # -------------------- Tilt helpers --------------------
 
-TEST_IMU_MOUNT_FILE = Path(__file__).resolve().parent / "imu_mount_identity.json"
+TEST_IMU_DEVICE_AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 LEVEL_ACCEL = (0.0, 9.81, 0.0)  # fake IMU reading with the frame level, for the test mount (device_y up)
 
 

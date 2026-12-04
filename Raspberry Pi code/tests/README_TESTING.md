@@ -68,11 +68,9 @@ Format: `case -> result`.
   NORMAL_OPERATION, there's no IMU zeroing. an older
   bno08x library without report_interval -> falls back to its default for
   both, still NORMAL_OPERATION.
-  IMU mount calibration missing, unreadable, or not unit length, perpendicular
-  and right-handed axes (or NaN) -> ERROR_INIT_FAILURE. a file with the old axis
-  names (no axes_version, device_y across) -> ERROR_INIT_FAILURE. imu_mount.json
-  in the repo, if any -> loads. tests use tests/imu_mount_identity.json (device
-  axes = IMU axes, so device_y is up), set by conftest.py.
+  IMU_DEVICE_AXES not unit length, perpendicular and right-handed (or NaN) ->
+  ERROR_INIT_FAILURE. the real IMU_DEVICE_AXES pass. tests use identity device
+  axes (device axes = IMU axes, so device_y is up), set by conftest.py.
 - read_IMU(): (IMU accel, game rotation vector) -> same values. either read None
   -> None. the fake IMU's game rotation vector
   follows its acceleration (an orientation with that as up, a frame at rest)

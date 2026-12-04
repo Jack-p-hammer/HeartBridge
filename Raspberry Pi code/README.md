@@ -117,7 +117,7 @@ The shove check and the IMU log's `dev_*` columns work in the frame's own axes, 
 
 They're right-handed. With the IMU as it's mounted now, they're close to the IMU's own −X, −Y and +Z.
 
-`imu_mount.json` holds these axes as measured by `python scripts/imu_mount_calibrate.py`, which walks through standing the frame flat and tipping it each way. `src/main.py` doesn't start without a valid `imu_mount.json`. Run the calibration again whenever the IMU or its board is remounted, and commit the new file. Files from before the axes were renamed (when `device_y` was across and `device_z` up) have no `axes_version` and are refused, since their axes would load with the wrong meanings.
+These axes are the `IMU_DEVICE_AXES` constant in `src/sensing.py`. `src/main.py` doesn't start if they aren't unit length, perpendicular and right-handed, which catches a mistyped paste. Remeasure them whenever the IMU or its board is remounted, with `python scripts/imu_calibrate.py --mount`: it walks through standing the frame flat and tipping it each way, then prints a new `IMU_DEVICE_AXES` to paste into `src/sensing.py`. It doesn't save anything.
 
 The frame works either way round on a patient, so end A can face the head or the feet. Everything along `device_x` and `device_z` treats both directions alike.
 
@@ -160,8 +160,7 @@ Run these the same way, e.g. `python3 scripts/slow_jog.py`.
   - `set_position_limits.py`: set the moteus position limits and save them to flash
   - `lasers.py`, `laser_toggle.py`: toggle the alignment lasers
   - `I2C_scanner.py`: list devices on the I2C bus
-  - `imu_calibrate.py`: one-time BNO085 accelerometer calibration, saved to the IMU's flash. Holds the board on each of its 6 faces, and prints the gravity reading before and after
-  - `imu_mount_calibrate.py`: measures how the IMU sits in the frame and saves it to `imu_mount.json`, see [IMU mount calibration](#imu-mount-calibration)
+  - `imu_calibrate.py`: one-time BNO085 accelerometer calibration, saved to the IMU's flash. Holds the board on each of its 6 faces, and prints the gravity reading before and after. `--mount` instead measures how the IMU sits in the frame and prints `IMU_DEVICE_AXES` for `src/sensing.py`, see [IMU mount calibration](#imu-mount-calibration)
   - `movement_check.py`: runs the kneel (tilt) and shove checks on their own, without the state machine or motor. Press Enter to simulate compressions starting, then it prints the IMU reading, the tilt and the shove, and both checks' verdicts until Ctrl+C. `--tilt` and `--shove-x`/`--shove-z` try other limits. Logs to `Logs/imu_movement_check_<timestamp>.csv`
   - `plot_imu_log.py`: summarize and plot an IMU log, see [IMU logs](#imu-logs)
 - `PCB validation/`: board validation checks for the buttons, force sensor and lasers

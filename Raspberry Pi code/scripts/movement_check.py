@@ -1,10 +1,10 @@
 """
 Run the IMU's movement checks on their own, without the state machine, motor or steppers: the kneel (tilt) check and the
-shove check. Uses src/sensing.py's real code: the IMU mount calibration (imu_mount.json), the BNO085's game rotation
+shove check. Uses src/sensing.py's real code: the device axes (sensing.IMU_DEVICE_AXES), the BNO085's game rotation
 vector (a quaternion) for tilt and its accelerometer for shoves, the tilt baseline, the averaging and the compression
 limits.
 
-    1. Sets up the IMU, loads imu_mount.json, and checks up from the quaternion agrees with up from the accelerometer
+    1. Sets up the IMU, checks the device axes, and checks up from the quaternion agrees with up from the accelerometer
        (the frame has to be still for this).
     2. Waits for Enter: press it once the frame is placed, to simulate compressions starting. That starts the tilt
        baseline, the same as zeroing does in src/main.py. Both checks wait for it (about a second).
@@ -72,14 +72,17 @@ def setup(log: bool) -> Path | None:
         print(f"Failed to initialize the BNO085 IMU: {e}")
         print("Make sure nothing else is using the IMU (src/main.py), then power-cycle it if this keeps happening")
         sys.exit(1)
-    if sensing._load_imu_mount() != ErrorCode.NORMAL_OPERATION:
+    if sensing._check_imu_device_axes() != ErrorCode.NORMAL_OPERATION:
         sys.exit(1)  # sensing has logged why
-    print("IMU initialized, mount calibration loaded")
+    print("IMU initialized, device axes checked")
 
     # With the frame still, up from the quaternion is up from the accelerometer. Either way up counts: tilt compares up
     # with up, so a world with z down doesn't matter
     try:
-        accel, quaternion = sensing.read_IMU()
+        reading = sensing.read_IMU()
+        if reading is None:
+            raise RuntimeError("IMU read returned None")
+        accel, quaternion = reading
         angle: float = sensing._angle_deg(sensing._up_from_quaternion(quaternion), accel)
     except Exception as e:
         print(f"Couldn't check the IMU's orientation: {e}")

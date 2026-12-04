@@ -439,98 +439,50 @@ def test_read_sensors_detects_imu_disconnect_mid_operation(hardware):
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_SENSOR_FAILURE
 
 
-# -------------------- IMU mount calibration --------------------
+# -------------------- IMU device axes --------------------
 
-# The real calibration (imu_mount.json, 2026-12-03): the IMU sits about 8 degrees off, with -Y up and +Z to the right
-_REAL_MOUNT: dict = {
-    "device_x": [-0.9899, 0.132, 0.05179],
-    "device_y": [-0.13315, -0.99091, -0.01929],
-    "device_z": [0.04877, -0.02599, 0.99847],
-    "axes_version": 2,
-}
-# The same calibration as saved before the axes were renamed: device_y across (left), device_z up, no axes_version
-_OLD_NAMES_MOUNT: dict = {
-    "device_x": [-0.9899, 0.132, 0.05179],
-    "device_y": [-0.04877, 0.02599, -0.99847],
-    "device_z": [-0.13315, -0.99091, -0.01929],
-}
+# The real mount (2026-12-03): the IMU sits about 8 degrees off, with -X toward end A, -Y up and +Z to the right
+_REAL_AXES = ((-0.9899, 0.132, 0.05179), (-0.13315, -0.99091, -0.01929), (0.04877, -0.02599, 0.99847))
 
 
-def _use_mount(sensing, path, mount) -> None:
-    """Point sensing at a mount calibration file with these contents."""
-    import json
-    path.write_text(json.dumps(mount))
-    sensing.IMU_MOUNT_FILE = path
-
-
-def _in_imu_axes(mount: dict, device_reading) -> tuple:
+def _in_imu_axes(axes, device_reading) -> tuple:
     """A reading given in device axes, as the IMU on this mount would read it."""
-    axes = [mount[name] for name in ("device_x", "device_y", "device_z")]
     return tuple(sum(device_reading[k] * axes[k][i] for k in range(3)) for i in range(3))
 
 
-def test_init_sensors_fails_without_imu_mount_calibration(hardware, tmp_path, caplog):
-    import sensing
-    sensing.IMU_MOUNT_FILE = tmp_path / "missing.json"
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-    assert "imu_mount_calibrate.py" in caplog.text
-
-
-@pytest.mark.parametrize("mount", [
-    {"device_x": [1.1, 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1], "axes_version": 2},     # not unit length
-    {"device_x": [1, 0, 0], "device_y": [1, 0, 0], "device_z": [0, 0, 1], "axes_version": 2},       # not perpendicular
-    {"device_x": [1, 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, -1], "axes_version": 2},      # left-handed
-    {"device_x": [1, 0, 0], "device_y": [0, 1, 0], "axes_version": 2},                              # an axis missing
-    {"device_x": [1, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1], "axes_version": 2},          # too few values
-    {"device_x": ["nan", 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1], "axes_version": 2},   # NaN
-    {"device_x": ["one", 0, 0], "device_y": [0, 1, 0], "device_z": [0, 0, 1], "axes_version": 2},   # not a number
+@pytest.mark.parametrize("axes", [
+    ((1.1, 0, 0), (0, 1, 0), (0, 0, 1)),              # not unit length
+    ((1, 0, 0), (1, 0, 0), (0, 0, 1)),                # not perpendicular
+    ((1, 0, 0), (0, 1, 0), (0, 0, -1)),               # left-handed
+    ((float("nan"), 0, 0), (0, 1, 0), (0, 0, 1)),     # NaN
 ])
-def test_init_sensors_rejects_a_bad_imu_mount_calibration(hardware, tmp_path, caplog, mount):
+def test_init_sensors_rejects_bad_imu_device_axes(hardware, caplog, axes):
+    """A mistyped IMU_DEVICE_AXES fails init, pointing at the script that measures them."""
     import sensing
-    _use_mount(sensing, tmp_path / "imu_mount.json", mount)
+    sensing.IMU_DEVICE_AXES = axes
 
     assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-    assert "imu_mount_calibrate.py" in caplog.text
+    assert "IMU_DEVICE_AXES" in caplog.text and "imu_calibrate.py --mount" in caplog.text
 
 
-def test_init_sensors_rejects_a_mount_calibration_with_the_old_axis_names(hardware, tmp_path, caplog):
-    """A file from before device_y meant up would pass every axis check with the wrong meanings, so it's refused."""
+def test_imu_device_axes_in_sensing_are_valid(hardware):
+    """The IMU_DEVICE_AXES written in sensing.py (not the identity axes conftest.py swaps in) pass the check."""
+    import importlib
     import sensing
-    _use_mount(sensing, tmp_path / "imu_mount.json", _OLD_NAMES_MOUNT)
+    importlib.reload(sensing)
 
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-    assert "old axis names" in caplog.text and "imu_mount_calibrate.py" in caplog.text
+    assert sensing._check_imu_device_axes() == ErrorCode.NORMAL_OPERATION
+    assert sensing.IMU_DEVICE_AXES == _REAL_AXES
 
 
-def test_init_sensors_rejects_an_unreadable_imu_mount_file(hardware, tmp_path, caplog):
+def test_real_mount_turns_readings_into_device_axes(hardware):
     import sensing
-    sensing.IMU_MOUNT_FILE = tmp_path / "imu_mount.json"
-    sensing.IMU_MOUNT_FILE.write_text("not json")
-
-    assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.ERROR_INIT_FAILURE
-
-
-def test_committed_imu_mount_calibration_loads(hardware):
-    """imu_mount.json in the repo, if there is one, is a valid calibration."""
-    import sensing
-    from conftest import ROOT
-    path = ROOT / "imu_mount.json"
-    if not path.exists():
-        pytest.skip("no imu_mount.json in the repo")
-    sensing.IMU_MOUNT_FILE = path
-
-    assert sensing._load_imu_mount() == ErrorCode.NORMAL_OPERATION
-
-
-def test_real_mount_calibration_turns_readings_into_device_axes(hardware, tmp_path):
-    import sensing
-    _use_mount(sensing, tmp_path / "imu_mount.json", _REAL_MOUNT)
-    hardware.imu.acceleration = _in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL)
+    sensing.IMU_DEVICE_AXES = _REAL_AXES
+    hardware.imu.acceleration = _in_imu_axes(_REAL_AXES, LEVEL_ACCEL)
 
     assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
-    assert sensing._to_device_axes(_in_imu_axes(_REAL_MOUNT, (0.0, 9.81, 0.0))) == pytest.approx((0, 9.81, 0), abs=1e-3)
-    assert sensing._to_device_axes(_in_imu_axes(_REAL_MOUNT, (2.0, 0.0, -1.0))) == pytest.approx((2, 0, -1), abs=1e-3)
+    assert sensing._to_device_axes(_in_imu_axes(_REAL_AXES, (0.0, 9.81, 0.0))) == pytest.approx((0, 9.81, 0), abs=1e-3)
+    assert sensing._to_device_axes(_in_imu_axes(_REAL_AXES, (2.0, 0.0, -1.0))) == pytest.approx((2, 0, -1), abs=1e-3)
     # The IMU's -Y is up and its +Z is to the right, each about 8 and 3 degrees off
     assert sensing._to_device_axes((0.0, -9.81, 0.0))[1] == pytest.approx(9.81, abs=0.2)
     assert sensing._to_device_axes((0.0, 0.0, 1.0))[2] == pytest.approx(1.0, abs=0.01)
@@ -660,16 +612,16 @@ def test_a_nan_quaternion_reads_as_nan_tilt(instant_tilt):
     assert tilt is not None and math.isnan(tilt)
 
 
-def test_tilt_doesnt_need_the_mount_calibration(hardware, tmp_path, instant_tilt):
+def test_tilt_doesnt_need_the_device_axes(hardware, instant_tilt):
     """With the real, 8 degree off mount, tipping the frame 10 degrees reads as 10 degrees: an angle between two ups is
     the same in the IMU's axes as in the frame's."""
     sensing = instant_tilt
-    _use_mount(sensing, tmp_path / "imu_mount.json", _REAL_MOUNT)
-    hardware.imu.acceleration = _in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL)
+    sensing.IMU_DEVICE_AXES = _REAL_AXES
+    hardware.imu.acceleration = _in_imu_axes(_REAL_AXES, LEVEL_ACCEL)
     init_sensing(sensing, _fake_controller(), hardware)
 
-    assert _still(sensing, _in_imu_axes(_REAL_MOUNT, LEVEL_ACCEL), 0.0) == pytest.approx(0.0, abs=1e-6)
-    assert _still(sensing, _in_imu_axes(_REAL_MOUNT, tilted_accel(10.0)), 0.02) == pytest.approx(10.0, abs=0.01)
+    assert _still(sensing, _in_imu_axes(_REAL_AXES, LEVEL_ACCEL), 0.0) == pytest.approx(0.0, abs=1e-6)
+    assert _still(sensing, _in_imu_axes(_REAL_AXES, tilted_accel(10.0)), 0.02) == pytest.approx(10.0, abs=0.01)
 
 
 @pytest.mark.parametrize("tilt_x, tilt_z, tripped", [

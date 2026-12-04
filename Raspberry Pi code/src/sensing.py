@@ -17,7 +17,7 @@ _update_tilt() and tilt_exceeded().
 The shove check looks for the frame being pushed along the floor: a quick acceleration along device_x (along the body)
 or device_z (across it) in the raw accelerometer reading, with gravity and any slow lean taken out, compared with limits
 per control mode, see _shove_mps2() and shove_detected(). A shove is handled like a kneel failure. The device axes come
-from the IMU mount calibration (imu_mount.json).
+from IMU_DEVICE_AXES.
 
 KNEEL_CHECK_ENABLED decides whether either check stops compressions; both always run and go to the IMU log.
 
@@ -28,7 +28,6 @@ import atexit
 import collections
 import csv
 import dataclasses
-import json
 import math
 import os
 import threading
@@ -124,14 +123,16 @@ KNEEL_CHECK_ENABLED: bool = True
 # at the same rate, the two drift against each other and reads repeat or skip samples
 IMU_REPORT_INTERVAL_US: int = 15_000
 
-# Device axes from the IMU mount calibration (scripts/imu_mount_calibrate.py), unit vectors in IMU axes, right-handed:
-# device_x along the body toward end A of the frame, device_y up, device_z across the body to the right when facing
-# end A. Accelerometer readings are turned into device axes with them, for the shove check and the IMU log. The kneel
-# check doesn't need them, see Tilt Detection
-IMU_MOUNT_FILE: Path = Path(__file__).resolve().parent.parent / "imu_mount.json"
-# The file's "axes_version". Files without it are from before the axes were renamed (device_y across and left, device_z
-# up), which would load as valid axes with the wrong meanings, so they're refused
-IMU_MOUNT_AXES_VERSION: int = 2
+# Device axes (device_x, device_y, device_z), unit vectors in IMU axes, right-handed: device_x along the body toward
+# end A of the frame, device_y up, device_z across the body to the right when facing end A. Accelerometer readings are
+# turned into device axes with them, for the shove check and the IMU log. The kneel check doesn't need them, see Tilt
+# Detection. Measured 2026-12-03: the IMU sits about 8 degrees off, with -X toward end A and -Y up. Remeasure whenever the
+# IMU or its board is remounted, with `python scripts/imu_calibrate.py --mount`, and paste in what it prints
+IMU_DEVICE_AXES: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] = (
+    (-0.9899, 0.132, 0.05179),
+    (-0.13315, -0.99091, -0.01929),
+    (0.04877, -0.02599, 0.99847),
+)
 IMU_MOUNT_TOLERANCE: float = 0.02  # most the axes may be off unit length, or off perpendicular (as a dot product)
 
 # Tilt, from the BNO085's game rotation vector, see Tilt Detection. The baseline is up averaged over the first
@@ -167,7 +168,7 @@ IMU_LOG_COLUMNS: list[str] = [
     "kneel_enforced",  # 1 if a kneel failure or shove stops compressions (KNEEL_CHECK_ENABLED), 0 if it's only logged
     "shove_check",     # "pass" or "fail" (a shove past the mode's limit), or "wait" while the tilt baseline is taken
     "ax", "ay", "az",  # accelerometer, m/s^2, in IMU axes
-    "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_MOUNT_FILE), m/s^2. dev_y is up
+    "dev_x", "dev_y", "dev_z",  # the same reading in device axes (see IMU_DEVICE_AXES), m/s^2. dev_y is up
     "quat_i", "quat_j", "quat_k", "quat_real",  # the BNO085's game rotation vector, what tilt is worked out from
     "tilt_deg",        # tilt since the baseline, in any direction, degrees. Blank while the baseline is taken
     "shove_x_mps2",    # shove along device_x, m/s^2, positive while accelerating toward end A. Blank like tilt_deg
@@ -190,9 +191,7 @@ _tilt_baseline_start: float | None = None  # time.monotonic() of the baseline's 
 _tilt_baseline_sum: tuple[float, float, float] = (0.0, 0.0, 0.0)  # up, in IMU axes, summed over the baseline's reads
 _tilt_baseline: tuple[float, float, float] | None = None  # that sum once the baseline is taken, None while it's taken
 
-# Device axes and shove state, see _load_imu_mount() and _update_shove()
-_device_axes: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] = (
-    (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))  # device_x, device_y, device_z, set by _load_imu_mount()
+# Shove state, see _update_shove()
 # (motion clock time, accelerometer reading in device axes) over SHOVE_GRAVITY_SEC, for the shove
 _shove_window: collections.deque[tuple[float, tuple[float, float, float]]] = collections.deque()
 _motion_clock: float = 0.0  # seconds, the clock the shove's average runs on, see MOTION_MAX_STEP_SEC
@@ -256,7 +255,7 @@ def init_sensors(motor_controller: MoteusThread, pi: pigpio.pi, imu_log_path: Pa
         return ErrorCode.ERROR_INIT_FAILURE
 
     # Device axes, for the shove check
-    error: ErrorCode = _load_imu_mount()
+    error: ErrorCode = _check_imu_device_axes()
     if error != ErrorCode.NORMAL_OPERATION:
         return error
     
@@ -728,47 +727,29 @@ def _cross(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, fl
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
-def _load_imu_mount() -> ErrorCode:
-    """Load the device axes from IMU_MOUNT_FILE, written by scripts/imu_mount_calibrate.py.
+def _check_imu_device_axes() -> ErrorCode:
+    """Check IMU_DEVICE_AXES are unit length, perpendicular and right-handed (to within IMU_MOUNT_TOLERANCE), so a
+    mistyped paste fails init instead of skewing the shove check.
 
     Returns:
-        ErrorCode: NORMAL_OPERATION if loaded, ERROR_INIT_FAILURE if the file is missing or unreadable, or its axes
-        aren't unit length, perpendicular and right-handed (to within IMU_MOUNT_TOLERANCE)
+        ErrorCode: NORMAL_OPERATION if they are, ERROR_INIT_FAILURE otherwise
     """
-    global _device_axes
-    try:
-        data: dict = json.loads(IMU_MOUNT_FILE.read_text())
-        axes = tuple(tuple(float(value) for value in data[name]) for name in ("device_x", "device_y", "device_z"))
-        if any(len(axis) != 3 for axis in axes):
-            raise ValueError("each axis needs 3 values")
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        logging.error(f"Couldn't load the IMU mount calibration from {IMU_MOUNT_FILE}: {e!r}. "
-                      "Run scripts/imu_mount_calibrate.py")
-        return ErrorCode.ERROR_INIT_FAILURE
-    if data.get("axes_version") != IMU_MOUNT_AXES_VERSION:
-        logging.error(f"The IMU mount calibration in {IMU_MOUNT_FILE} uses the old axis names (device_y across, device_z "
-                      "up). Run scripts/imu_mount_calibrate.py again")
-        return ErrorCode.ERROR_INIT_FAILURE
-
-    device_x, device_y, device_z = axes
+    device_x, device_y, device_z = IMU_DEVICE_AXES
     # Written so NaN fails too
-    unit_length: bool = all(abs(math.sqrt(_dot(axis, axis)) - 1.0) <= IMU_MOUNT_TOLERANCE for axis in axes)
+    unit_length: bool = all(abs(math.sqrt(_dot(axis, axis)) - 1.0) <= IMU_MOUNT_TOLERANCE for axis in IMU_DEVICE_AXES)
     perpendicular: bool = all(abs(_dot(a, b)) <= IMU_MOUNT_TOLERANCE
                               for a, b in ((device_x, device_y), (device_y, device_z), (device_z, device_x)))
     right_handed: bool = _dot(_cross(device_x, device_y), device_z) >= 1.0 - IMU_MOUNT_TOLERANCE
     if not (unit_length and perpendicular and right_handed):
-        logging.error(f"The IMU mount calibration in {IMU_MOUNT_FILE} isn't a set of unit length, perpendicular, "
-                      "right-handed axes. Run scripts/imu_mount_calibrate.py again")
+        logging.error("sensing.IMU_DEVICE_AXES isn't a set of unit length, perpendicular, right-handed axes. "
+                      "Remeasure with scripts/imu_calibrate.py --mount")
         return ErrorCode.ERROR_INIT_FAILURE
-
-    _device_axes = (device_x, device_y, device_z)
-    logging.info(f"IMU mount calibration loaded from {IMU_MOUNT_FILE.name}")
     return ErrorCode.NORMAL_OPERATION
 
 
 def _to_device_axes(reading: tuple[float, float, float]) -> tuple[float, float, float]:
-    """An IMU reading in device axes (device_x, device_y, device_z), see IMU_MOUNT_FILE."""
-    return (_dot(_device_axes[0], reading), _dot(_device_axes[1], reading), _dot(_device_axes[2], reading))
+    """An IMU reading in device axes (device_x, device_y, device_z), see IMU_DEVICE_AXES."""
+    return (_dot(IMU_DEVICE_AXES[0], reading), _dot(IMU_DEVICE_AXES[1], reading), _dot(IMU_DEVICE_AXES[2], reading))
 
 
 # --- Tilt Detection ---------------------------------------------------------------------------------------------------

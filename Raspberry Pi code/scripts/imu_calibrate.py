@@ -1,6 +1,7 @@
 """
 One-time BNO085 calibration. Run with the IMU on its final board, then the result is saved to the IMU's own flash and
-loads by itself at every power-up, so src/sensing.py needs no changes.
+loads by itself at every power-up, so src/sensing.py needs no changes. With --mount it measures how the IMU sits in the
+frame instead, see measure_mount().
 
 The setup follows what the BNO085 needs: begin_calibration() first, then the accelerometer, the game rotation vector
 (accelerometer + gyroscope) and the magnetometer all reporting, since begin_calibration() calibrates all three sensors.
@@ -20,11 +21,13 @@ row stop the script: reconnecting would reset the IMU and lose the calibration s
 
 Keep the board still while each face is held. Ctrl+C before saving stops without saving anything.
 
-Usage (from the Raspberry Pi code folder, on the Pi):
-    python scripts/imu_calibrate.py
+Usage (from the Raspberry Pi code folder, on the Pi, with nothing else using the IMU):
+    python scripts/imu_calibrate.py           the sensor's own calibration
+    python scripts/imu_calibrate.py --mount   the mount: prints sensing.IMU_DEVICE_AXES to paste into src/sensing.py
 """
 
 import math
+import statistics
 import sys
 import time
 from typing import Callable, TypeVar
@@ -42,6 +45,14 @@ STATUS_PERIOD_SEC: float = 0.1  # seconds between calibration status reads while
 STABLE_SEC: float = 5.0  # seconds after the status first reaches GOOD_STATUS before offering to save
 GOOD_STATUS: int = 2  # calibration_status at or above this (Medium = 2, High = 3) is good enough to save
 MAX_READ_ERRORS: int = 20  # failed IMU reads in a row before giving up, about 1 s of reads
+# --mount: each pose is averaged over MOUNT_MEASURE_SEC and must be still, its magnitude within STILL_TOLERANCE of
+# gravity and varying by at most STILL_SPREAD_MPS2
+MOUNT_MEASURE_SEC: float = 3.0
+STILL_TOLERANCE: float = 0.05  # fraction of GRAVITY_MPS2
+STILL_SPREAD_MPS2: float = 0.1  # standard deviation of the magnitude while measuring
+MIN_TILT_DEG: float = 5.0  # less tilt and device_x drowns in sensor noise
+MAX_TILT_DEG: float = 30.0  # more and the frame may slip off the block
+CHECK_OPPOSITE_MIN_DEG: float = 150.0  # the check pose must tip at least this far from pose 2's direction (180 = exact)
 # Each face, in the order they're held: (axis name, axis index, sign of the reading when that side points up)
 FACES: list[tuple[str, int, float]] = [
     ("+X", 0, 1.0), ("-X", 0, -1.0),
@@ -61,24 +72,32 @@ _read_errors: int = 0  # failed IMU reads in a row, see _read()
 _saved: bool = False
 
 T = TypeVar("T")
+Vector = tuple[float, float, float]
 
 
-def setup() -> None:
+def setup(calibrate: bool = True) -> None:
     """Connect to the IMU, start its calibration, then turn on the reports it calibrates from. Same I2C bus and
     address as src/sensing.py. The bus speed comes from dtparam=i2c_arm_baudrate in /boot/firmware/config.txt; on
-    Linux, Blinka ignores a frequency passed to busio.I2C."""
+    Linux, Blinka ignores a frequency passed to busio.I2C.
+
+    Args:
+        calibrate (bool): False only turns on the accelerometer, for --mount
+    """
     global _bno
     try:
         i2c: busio.I2C = busio.I2C(board.SCL, board.SDA)
         _bno = BNO08X_I2C(i2c)
-        _bno.begin_calibration()
-        for report in REPORTS:
-            _bno.enable_feature(report)
+        if calibrate:
+            _bno.begin_calibration()
+            for report in REPORTS:
+                _bno.enable_feature(report)
+        else:
+            _bno.enable_feature(adafruit_bno08x.BNO_REPORT_ACCELEROMETER)
     except Exception as e:
         print(f"Failed to initialize the BNO085 IMU: {e}")
         print("If this keeps happening, make sure nothing else is using the IMU, then power-cycle it")
         sys.exit(1)
-    print("IMU initialized, calibration running")
+    print("IMU initialized" + (", calibration running" if calibrate else ""))
 
 
 def _read(read: Callable[[], T]) -> T | None:
@@ -217,8 +236,167 @@ def main() -> None:
     print_gravity("After", average_accel(MEASURE_SEC))
 
 
+# --- Mount (--mount) --------------------------------------------------------------------------------------------------
+# Finds the device axes (sensing.IMU_DEVICE_AXES), fixed to the frame, not the patient:
+#     device_x  along the body, toward the end of the frame marked "A"
+#     device_y  straight up out of the frame
+#     device_z  across the body, to the right when standing at the plunger facing end A
+# Gravity alone only gives device_y, so the frame is measured flat, then tipped toward end A (a block under the two pads
+# at the other end), whose reading's horizontal part points away from end A and gives device_x. A check pose tipped the
+# other way has to come out opposite. Nothing is saved: it prints the constant to paste into src/sensing.py.
+
+def dot(a: Vector, b: Vector) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def cross(a: Vector, b: Vector) -> Vector:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def scale(a: Vector, k: float) -> Vector:
+    return (a[0] * k, a[1] * k, a[2] * k)
+
+
+def norm(a: Vector) -> float:
+    return math.sqrt(dot(a, a))
+
+
+def unit(a: Vector) -> Vector:
+    return scale(a, 1.0 / norm(a))
+
+
+def angle_deg(a: Vector, b: Vector) -> float:
+    """Angle between two vectors, in degrees."""
+    cosine: float = dot(a, b) / (norm(a) * norm(b))
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+
+
+def horizontal(up: Vector, reading: Vector) -> Vector:
+    """The part of a reading perpendicular to up: which way a tipped frame's gravity reading has shifted."""
+    along_up: Vector = scale(up, dot(reading, up))
+    return (reading[0] - along_up[0], reading[1] - along_up[1], reading[2] - along_up[2])
+
+
+def compute_mount(flat_reading: Vector, end_a_tip_reading: Vector) -> tuple[Vector, Vector, Vector, float]:
+    """Device axes, in IMU axes, from the flat pose and the pose tipped toward end A.
+
+    Returns:
+        tuple[Vector, Vector, Vector, float]: device_x, device_y, device_z (unit vectors), and the tilt between the
+        two poses in degrees
+    """
+    device_y: Vector = unit(flat_reading)
+    tipped: Vector = unit(end_a_tip_reading)
+    # Leaning the top toward end A shifts the measured up away from end A, so toward end A is the opposite way
+    device_x: Vector = unit(scale(horizontal(device_y, tipped), -1.0))
+    # x cross y = z keeps them right-handed, and is already unit length since x and y are perpendicular units
+    device_z: Vector = cross(device_x, device_y)
+    return device_x, device_y, device_z, angle_deg(device_y, tipped)
+
+
+def describe_axis(direction: Vector) -> str:
+    """The IMU axis a direction is closest to and how far off it is, e.g. "-Y (7.8 deg off)"."""
+    index: int = max(range(3), key=lambda i: abs(direction[i]))
+    axis: list[float] = [0.0, 0.0, 0.0]
+    axis[index] = math.copysign(1.0, direction[index])
+    sign: str = "+" if direction[index] > 0 else "-"
+    return f"{sign}{'XYZ'[index]} ({angle_deg(direction, (axis[0], axis[1], axis[2])):.1f} deg off)"
+
+
+def measure_still(label: str) -> Vector:
+    """Average the accelerometer over MOUNT_MEASURE_SEC, measuring again until the frame was still.
+
+    Args:
+        label (str): What the pose is, for printing, e.g. "Flat"
+
+    Returns:
+        Vector: Average accelerometer reading in m/s^2 (x, y, z)
+    """
+    while True:
+        readings: list[Vector] = []
+        end_time: float = time.monotonic() + MOUNT_MEASURE_SEC
+        while time.monotonic() < end_time:
+            reading: Vector | None = _read(lambda: _bno.acceleration)
+            if reading is not None:
+                readings.append(reading)
+            time.sleep(SAMPLE_PERIOD_SEC)
+
+        problems: list[str] = []
+        if len(readings) < 0.5 * MOUNT_MEASURE_SEC / SAMPLE_PERIOD_SEC:
+            problems.append(f"only {len(readings)} readings came back")
+        else:
+            mean: Vector = (statistics.fmean(r[0] for r in readings), statistics.fmean(r[1] for r in readings),
+                            statistics.fmean(r[2] for r in readings))
+            spread: float = statistics.pstdev(norm(r) for r in readings)
+            print_gravity(f"  {label}", mean)
+            print(f"  spread {spread:.3f} m/s^2")
+            # Written so NaN fails too
+            if not abs(norm(mean) - GRAVITY_MPS2) <= STILL_TOLERANCE * GRAVITY_MPS2:
+                problems.append(f"the magnitude isn't within {STILL_TOLERANCE:.0%} of gravity")
+            if not spread <= STILL_SPREAD_MPS2:
+                problems.append("the reading changed while measuring")
+            if not problems:
+                return mean
+        input(f"  Not still: {', and '.join(problems)}. Make sure nothing is touching the frame, then press Enter "
+              "to measure again...")
+
+
+def measure_mount() -> None:
+    """Walk through the poses and print the device axes as sensing.IMU_DEVICE_AXES, to paste into src/sensing.py."""
+    setup(calibrate=False)
+    print('Mark one end of the frame "A" (along the body), if it isn\'t marked already. Keep everyone off the frame '
+          f"while it measures, {MOUNT_MEASURE_SEC:.0f} s per pose.")
+
+    input("\nPose 1: stand the frame flat on a level floor, then press Enter...")
+    flat: Vector = measure_still("Flat")
+    print(f"  device_y (up) is the IMU's {describe_axis(unit(flat))}")
+
+    while True:
+        input("\nPose 2: put a block under the two pads at the end OPPOSITE end A, so the top of the frame leans "
+              f"toward end A. Aim for {MIN_TILT_DEG:.0f}-{MAX_TILT_DEG:.0f} deg of tilt (a block about a quarter of "
+              "the distance between the two ends' pads), then press Enter...")
+        tipped: Vector = measure_still("Tipped toward end A")
+        device_x, device_y, device_z, tilt = compute_mount(flat, tipped)
+        if tilt < MIN_TILT_DEG:
+            print(f"  Only {tilt:.1f} deg of tilt, it needs at least {MIN_TILT_DEG:.0f}. Use a thicker block")
+        elif tilt > MAX_TILT_DEG:
+            print(f"  {tilt:.1f} deg of tilt, more than {MAX_TILT_DEG:.0f}. Use a thinner block")
+        else:
+            print(f"  Tilt {tilt:.1f} deg")
+            break
+
+    input("\nCheck: move the block under end A's two pads instead, so the top leans away from end A, then press "
+          "Enter...")
+    check: Vector = measure_still("Tipped away from end A")
+    check_tilt: float = angle_deg(device_y, check)
+    # The two tipped poses should have shifted gravity in opposite horizontal directions
+    check_opposite: float = angle_deg(horizontal(device_y, unit(tipped)), horizontal(device_y, unit(check)))
+    passed: bool = check_tilt >= MIN_TILT_DEG and check_opposite >= CHECK_OPPOSITE_MIN_DEG
+    print(f"  Tilt {check_tilt:.1f} deg, {check_opposite:.1f} deg from pose 2's direction "
+          f"(180 is exactly opposite, needs at least {CHECK_OPPOSITE_MIN_DEG:.0f}): {'passed' if passed else 'FAILED'}")
+
+    print("\nDevice axes, in IMU axes:")
+    for name, axis, meaning in (("device_x", device_x, "toward end A"),
+                                ("device_y", device_y, "up"),
+                                ("device_z", device_z, "right, facing end A")):
+        print(f"  {name}  ({axis[0]:+.4f}, {axis[1]:+.4f}, {axis[2]:+.4f})  {meaning:<18}  IMU {describe_axis(axis)}")
+    if not passed:
+        print("\nThe check didn't come out tipped the opposite way. Was the block under end A's pads, and the frame "
+              "still? Measure again before using these axes.")
+        return
+
+    print("\nPaste this over IMU_DEVICE_AXES in src/sensing.py, and update the date in the comment above it:\n")
+    print("IMU_DEVICE_AXES: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]] = (")
+    for axis in (device_x, device_y, device_z):
+        print(f"    ({axis[0]:.5f}, {axis[1]:.5f}, {axis[2]:.5f}),")
+    print(")")
+
+
 if __name__ == "__main__":
+    mount: bool = "--mount" in sys.argv[1:]
     try:
-        main()
+        if mount:
+            measure_mount()
+        else:
+            main()
     except KeyboardInterrupt:
-        print("\nStopped. " + ("The calibration was saved." if _saved else "Nothing was saved."))
+        print("\nStopped. " + ("" if mount else "The calibration was saved." if _saved else "Nothing was saved."))

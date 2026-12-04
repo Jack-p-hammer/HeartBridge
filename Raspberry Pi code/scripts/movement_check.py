@@ -1,8 +1,8 @@
 """
-Run the IMU's movement checks on their own, without the state machine, motor or steppers: the kneel (tilt) check and the
-shove check. Uses src/sensing.py's real code: the device axes (sensing.IMU_DEVICE_AXES), the BNO085's game rotation
-vector (a quaternion) for tilt and its accelerometer for shoves, the tilt baseline, the averaging and the compression
-limits.
+Run the IMU's movement checks on their own, without the state machine, motor or steppers: the tilt check and the shove
+check, either of which failing is a kneel failure. Uses src/sensing.py's real code: the device axes
+(sensing.IMU_DEVICE_AXES), the BNO085's game rotation vector (a quaternion) for tilt and its accelerometer for shoves,
+the tilt baseline, the averaging and the compression limits.
 
     1. Sets up the IMU, checks the device axes, and checks up from the quaternion agrees with up from the accelerometer
        (the frame has to be still for this).
@@ -10,10 +10,10 @@ limits.
        baseline, the same as zeroing does in src/main.py. Both checks wait for it (about a second).
     3. Reads the IMU every LOOP_TICK_SEC, like main.py, and prints a line every PRINT_SEC: the game rotation vector
        (i, j, k, real) and the accelerometer reading in device axes, the tilt since the baseline (from the quaternion,
-       in any direction) with the kneel check's verdict, and the shove (from the accelerometer) with the shove check's
+       in any direction) with the tilt check's verdict, and the shove (from the accelerometer) with the shove check's
        verdict.
-       A kneel failure and the start of a shove are printed straight away, and so is the end of each shove (once the
-       shove check has passed for sensing.SHOVE_MERGE_SEC, so a push and its stop count as one), with its peak.
+       A tilt check failure and the start of a shove are printed straight away, and so is the end of each shove (once the
+       shove check has passed for SHOVE_MERGE_SEC, so a push and its stop count as one), with its peak.
     4. Ctrl+C stops it and prints the largest tilt and shove seen.
 
 Device axes: x along the body toward end A, y up, z across the body to the right when facing end A. Tilt is in degrees
@@ -53,6 +53,8 @@ MAX_READ_ERRORS: int = 20  # failed IMU reads in a row before giving up
 # With the frame still, up from the quaternion should be up from the accelerometer to within this. If not, the
 # quaternion isn't what sensing.py expects and tilt can't be trusted
 ORIENTATION_AGREE_DEG: float = 10.0
+# Failing stretches closer than this are one shove (a push and its stop), same as scripts/plot_imu_log.py
+SHOVE_MERGE_SEC: float = 0.3
 LOG_DIR: Path = Path(__file__).resolve().parent.parent / "Logs"
 
 Pair = tuple[float, float]
@@ -111,7 +113,7 @@ def pair_text(pair: Pair | None) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the kneel (tilt) and shove checks on their own and print what "
+    parser = argparse.ArgumentParser(description="Run the tilt and shove checks on their own and print what "
                                                  "they see.")
     parser.add_argument("--tilt", type=float, help="tilt limit in any direction, degrees (default: sensing.py's)")
     parser.add_argument("--shove-x", type=float, help="shove limit along device_x, m/s^2 (default: sensing.py's)")
@@ -131,29 +133,29 @@ def main() -> None:
     log_path: Path | None = setup(not args.no_log)
     if log_path is not None:
         print(f"Logging every read to {log_path}")
-    print(f"Kneel check: tilt limit {limits.tilt_deg:g} deg in any direction. Baseline: the first "
+    print(f"Tilt check: tilt limit {limits.tilt_deg:g} deg in any direction. Baseline: the first "
           f"{sensing.TILT_BASELINE_SEC:g} s, then tilt from each read's quaternion")
     print(f"Shove check: limits +-{limits.shove_x_mps2:g} m/s^2 along device_x, +-{limits.shove_z_mps2:g} m/s^2 along "
           f"device_z. The last {sensing.SHOVE_AVERAGE_SEC:g} s of accelerometer reads minus their average over "
           f"{sensing.SHOVE_GRAVITY_SEC:.2f} s")
     input("\nPlace the frame, then press Enter to simulate compressions starting (Ctrl+C stops)...")
 
-    sensing.reset_tilt_baseline()
+    sensing.reset_kneel_failure_checks()
     start: float = time.monotonic()
     next_print: float = start
     reads: int = 0
     read_errors: int = 0
-    kneel_failed_reads: int = 0
+    tilt_failed_reads: int = 0
     max_tilt: float = 0.0
     max_shove: list[float] = [0.0, 0.0]
-    was_failing: bool | None = None  # the kneel check's last verdict, None before the baseline
+    was_failing: bool | None = None  # the tilt check's last verdict, None before the baseline
     shoves: int = 0
-    shove_active: bool = False  # a shove is under way, see sensing.SHOVE_MERGE_SEC
+    shove_active: bool = False  # a shove is under way, see SHOVE_MERGE_SEC
     shove_start: float = 0.0
     shove_last_seen: float = 0.0
     shove_peak: list[float] = [0.0, 0.0]  # the current shove's largest reading, signed
 
-    print(f"\n{'time':>7}  {'quaternion i/j/k/real':^27}  {'accel x/y/z m/s^2':^20}  {'tilt deg':^8}  kneel  "
+    print(f"\n{'time':>7}  {'quaternion i/j/k/real':^27}  {'accel x/y/z m/s^2':^20}  {'tilt deg':^8}  tilt   "
           f"{'shove x/z m/s^2':^15}  shove")
     try:
         while True:
@@ -177,12 +179,11 @@ def main() -> None:
             tilt_deg: float | None = sensing._update_tilt(quaternion, tick_start)
             sensing._update_shove(accel, tick_start)
             shove: Pair | None = sensing._shove_mps2()
-            kneel_failing: bool = sensing.tilt_exceeded(limits, tilt_deg)
+            tilt_failing: bool = sensing.tilt_exceeded(limits, tilt_deg)
             shoving: bool = sensing.shove_detected(limits, shove)
-            sensing._log_imu_row(ControlMode.COMPRESSIONS, accel, tilt_deg, kneel_failing, 0.0, shove, shoving,
-                                 quaternion)
+            sensing._log_imu_row(ControlMode.COMPRESSIONS, limits, accel, quaternion, 0.0, tilt_deg, shove)
             reads += 1
-            kneel_failed_reads += kneel_failing
+            tilt_failed_reads += tilt_failing
             if tilt_deg is not None:
                 max_tilt = max(max_tilt, tilt_deg)
             if shove is not None:
@@ -190,12 +191,12 @@ def main() -> None:
 
             # What changed this read, noted at the end of the line
             notes: list[str] = []
-            if tilt_deg is not None and kneel_failing != was_failing:
-                if kneel_failing:
-                    notes.append("kneel failure")
+            if tilt_deg is not None and tilt_failing != was_failing:
+                if tilt_failing:
+                    notes.append("tilt check failed")
                 elif was_failing:
-                    notes.append("kneel passing again")
-                was_failing = kneel_failing
+                    notes.append("tilt check passing again")
+                was_failing = tilt_failing
             if shoving and shove is not None:
                 if not shove_active:
                     shove_active = True
@@ -206,18 +207,18 @@ def main() -> None:
                 shove_last_seen = tick_start
                 shove_peak = [shove[axis] if abs(shove[axis]) > abs(shove_peak[axis]) else shove_peak[axis]
                               for axis in range(2)]
-            elif shove_active and tick_start - shove_last_seen >= sensing.SHOVE_MERGE_SEC:
+            elif shove_active and tick_start - shove_last_seen >= SHOVE_MERGE_SEC:
                 shove_active = False
                 notes.append(f"shove over: past the limits for {shove_last_seen - shove_start:.2f} s, peak "
                              f"{shove_peak[0]:+.2f} along device_x, {shove_peak[1]:+.2f} along device_z")
 
             if tick_start >= next_print or notes:
                 device = sensing._to_device_axes(accel)
-                kneel_verdict: str = "wait" if tilt_deg is None else ("FAIL" if kneel_failing else "pass")
+                tilt_verdict: str = "wait" if tilt_deg is None else ("FAIL" if tilt_failing else "pass")
                 shove_verdict: str = "wait" if shove is None else ("SHOVE" if shoving else "pass")
                 print(f"{tick_start - start:6.2f}s  {quaternion[0]:+6.3f} {quaternion[1]:+6.3f} {quaternion[2]:+6.3f} "
                       f"{quaternion[3]:+6.3f}  {device[0]:+6.2f} {device[1]:+6.2f} {device[2]:+6.2f}  "
-                      f"{tilt_text(tilt_deg)}  {kneel_verdict:<5}  "
+                      f"{tilt_text(tilt_deg)}  {tilt_verdict:<5}  "
                       f"{pair_text(shove)}  {shove_verdict:<5}" + (f"  <- {'; '.join(notes)}" if notes else ""))
                 next_print = tick_start + PRINT_SEC
 
@@ -229,7 +230,7 @@ def main() -> None:
 
     elapsed: float = time.monotonic() - start
     print(f"\nStopped after {elapsed:.1f} s, {reads} reads ({reads / elapsed if elapsed > 0 else 0:.0f} a second).")
-    print(f"  Tilt:  largest {max_tilt:.2f} deg. {kneel_failed_reads} reads failed the kneel check")
+    print(f"  Tilt:  largest {max_tilt:.2f} deg. {tilt_failed_reads} reads failed the tilt check")
     print(f"  Shove: largest {max_shove[0]:.2f} m/s^2 along device_x, {max_shove[1]:.2f} m/s^2 along device_z. "
           f"{shoves} shove{'' if shoves == 1 else 's'} past the limits")
     if log_path is not None:

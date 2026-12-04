@@ -75,7 +75,10 @@ async def run(speed_in_per_s: float, lower_in: float, travel_in: float, lasers_o
     await loop.run_in_executor(None, input, f"Press Enter to lower {lower_in} in...")
     press = loop.run_in_executor(None, input, "Lowering. Press Enter to start cycling.\n")
 
-    start_rev: float = (await controller.query()).values[moteus.Register.POSITION]
+    start_result = await controller.query()
+    if start_result is None:
+        raise RuntimeError("No reply from the controller")
+    start_rev: float = start_result.values[moteus.Register.POSITION]
     lower_rev: float = lower_in * BLDC_ROTATIONS_PER_IN
     travel_rev: float = travel_in * BLDC_ROTATIONS_PER_IN
     speed_rev_s: float = abs(speed_in_per_s * BLDC_ROTATIONS_PER_IN)  # magnitude, direction comes from lower_rev/travel_rev
@@ -130,6 +133,8 @@ async def run(speed_in_per_s: float, lower_in: float, travel_in: float, lasers_o
                     query=True,
                 ), timeout=REPLY_TIMEOUT_S)
             except asyncio.TimeoutError:
+                result = None
+            if result is None:
                 missed += 1
                 print(f"[{stage}] no reply from controller ({missed} missed so far)")
                 continue

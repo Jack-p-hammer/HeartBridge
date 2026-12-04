@@ -3,6 +3,7 @@
 # External imports
 import time
 import sys
+import os
 import logging
 import threading
 from typing import TextIO
@@ -44,7 +45,6 @@ ERROR_STATE_MAP = {
     ErrorCode.ERROR_INIT_FAILURE:           CPRState.ABORT,
     ErrorCode.ERROR_SENSOR_FAILURE:         CPRState.ABORT,
     ErrorCode.ERROR_IMU_KNEEL_FAILURE:      CPRState.KNEEL_FAILURE,
-    ErrorCode.ERROR_IMU_SHOVE:              CPRState.KNEEL_FAILURE,  # moved off position, so the same pause and realign
     ErrorCode.ERROR_ZEROING_FAILURE:        CPRState.ABORT,
     ErrorCode.ERROR_LOW_BATTERY:            CPRState.ABORT,
     ErrorCode.ERROR_MOTOR_FAILURE:          CPRState.ABORT,
@@ -86,9 +86,19 @@ def request_log_fsync() -> None:
         return
     if _log_fsync_thread is not None and _log_fsync_thread.is_alive():
         return
-    _log_fsync_thread = threading.Thread(target=sensing._fsync_quietly, args=(_log_stream.fileno(),), daemon=True,
-                                         name="log-fsync")
+    _log_fsync_thread = threading.Thread(target=_fsync_log_quietly, daemon=True, name="log-fsync")
     _log_fsync_thread.start()
+
+
+def _fsync_log_quietly() -> None:
+    """os.fsync() LOG_FILE, for request_log_fsync()'s thread and the fatal exit. Errors are ignored: there's nowhere
+    left to log them."""
+    if _log_stream is None:
+        return
+    try:
+        os.fsync(_log_stream.fileno())
+    except (OSError, ValueError):
+        pass
 
 
 def main():
@@ -360,17 +370,16 @@ def main():
             case(CPRState.KNEEL_FAILURE):
                 # Setup
                 if state != prev_state:
-                    logging.warning("Kneel failure tripped (the kneel check or a shove, see the error above)")
+                    logging.warning("Kneel failure tripped (see the failed IMU check above)")
                     # Bank the interrupted run into the CPR timer, like a pause, if compressions were running
                     if compression_start is not None:
                         cpr_elapsed_sec += time.monotonic() - compression_start
                         compression_start = None
                         logging.info(f"CPR stopped by kneel failure at {cpr_elapsed_sec:.1f} s total")
 
-                    # The kneel failure or shove that got here can still be showing, so neither re-routes here
+                    # The kneel failure that got here can still be showing, so it doesn't re-route here
                     error = actuation.pause_compressions()
-                    if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE,
-                                     ErrorCode.ERROR_IMU_SHOVE): continue
+                    if error not in (ErrorCode.NORMAL_OPERATION, ErrorCode.ERROR_IMU_KNEEL_FAILURE): continue
 
                     error = HMI.set_image_audio(HMI.Image.KNEEL_FAILURE, HMI.AudioPrompt.KNEEL_FAILURE)
                     if error != ErrorCode.NORMAL_OPERATION: continue
@@ -442,8 +451,7 @@ def main():
     # Flush the IMU log to the SD card (also registered with atexit by sensing.py, but not relied on)
     sensing.close_imu_log()
     # Same for the main log, done here rather than in the background so it finishes before exiting
-    if _log_stream is not None:
-        sensing._fsync_quietly(_log_stream.fileno())
+    _fsync_log_quietly()
     sys.exit(1)
 
 

@@ -38,7 +38,10 @@ async def run(screw_turns: float, speed_rev_s: float) -> None:
     await loop.run_in_executor(None, input, "Press Enter to start spinning...")
     stop_pressed = loop.run_in_executor(None, input, "Spinning. Press Enter to stop early.\n")
 
-    start: float = (await controller.query()).values[moteus.Register.POSITION]
+    start_result = await controller.query()
+    if start_result is None:
+        raise RuntimeError("No reply from the controller")
+    start: float = start_result.values[moteus.Register.POSITION]
     leg_s: float = abs(turns) / speed_rev_s  # time for one direction
     direction: float = 1.0 if turns >= 0 else -1.0
     t0: float = time.monotonic()
@@ -60,6 +63,9 @@ async def run(screw_turns: float, speed_rev_s: float) -> None:
             result = await controller.set_position(
                 position=target, velocity=velocity, maximum_torque=MAX_TORQUE_NM, query=True,
             )
+            if result is None:
+                print("No reply from the controller -- stopping.")
+                break
 
             # Fault register holds a limit code (96-103) while running; only mode 1 is a real fault
             mode = result.values[moteus.Register.MODE]

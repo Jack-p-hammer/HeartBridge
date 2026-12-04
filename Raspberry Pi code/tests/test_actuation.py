@@ -461,12 +461,12 @@ def test_zeroing_waits_for_plunger_at_descent_start(hardware, monkeypatch, toler
         _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M + offset_m)
         assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
         assert actuation.zeroing_stage == actuation.ZeroingStage.PLUNGER_READY
-        assert sensing._contact_detection_active is False
+        assert sensing._descent_start_time is None
 
     _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M - 0.5 * tolerance_m)
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
     assert actuation.zeroing_stage == actuation.ZeroingStage.DESCENT
-    assert sensing._contact_detection_active is True
+    assert sensing._descent_start_time is not None
 
 
 @pytest.mark.parametrize("velocity_mps", [0.005, 0.02, 0.05])
@@ -633,12 +633,12 @@ def test_zeroing_stages_each_time_out_on_their_own_timeout(hardware, monkeypatch
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
 
-    actuation.zeroing_start_time = time.monotonic() - timeout_sec + 0.5
+    setattr(actuation, "zeroing_start_time", time.monotonic() - timeout_sec + 0.5)
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
     assert actuation.zeroing_stage == stage
     assert not halts
 
-    actuation.zeroing_start_time = time.monotonic() - timeout_sec - 0.05
+    setattr(actuation, "zeroing_start_time", time.monotonic() - timeout_sec - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
     assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
@@ -690,10 +690,12 @@ def test_zeroing_finds_chest_by_motor_current_spike(hardware, monkeypatch, stepp
 def test_zeroing_restart_clears_earlier_contact(hardware, monkeypatch):
     """A new zeroing (e.g. after a kneel failure) forgets the last one's contact and starts from the first stage."""
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
-    monkeypatch.setattr(sensing, "_contact_detected", True)
+    sensing.init_contact_detection()
+    monkeypatch.setattr(sensing, "_contact_baseline_a", 1.0)  # the earlier descent got as far as its baseline
 
     actuation.init_zeroing()
 
+    assert sensing._descent_start_time is None and sensing._contact_baseline_a is None
     assert sensing._chest_contact_detected() is False
     assert actuation.zeroing_stage == actuation.ZeroingStage.CARRIAGE
 
@@ -937,7 +939,7 @@ def test_init_zeroing_starts_a_new_tilt_baseline(hardware, monkeypatch):
     import actuation
     import sensing
     resets: list[bool] = []
-    monkeypatch.setattr(sensing, "reset_tilt_baseline", lambda: resets.append(True))
+    monkeypatch.setattr(sensing, "reset_kneel_failure_checks", lambda: resets.append(True))
     actuation.init_motor()
 
     actuation.init_zeroing()
@@ -1306,22 +1308,22 @@ def test_compressions_propagates_imu_kneel_failure(hardware, monkeypatch, instan
     assert actuation.compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
 
-def test_compressions_and_pause_pass_a_shove_through(hardware, monkeypatch):
-    """ERROR_IMU_SHOVE passes through as-is like a kneel failure, for main.py to send to KNEEL_FAILURE, instead of
-    becoming ERROR_SENSOR_FAILURE (ABORT)."""
+def test_compressions_and_pause_pass_a_kneel_failure_through(hardware, monkeypatch):
+    """ERROR_IMU_KNEEL_FAILURE passes through as-is, for main.py to send to KNEEL_FAILURE, instead of becoming
+    ERROR_SENSOR_FAILURE (ABORT)."""
     import actuation
     import sensing
     actuation.init_motor()
     init_sensing(sensing, actuation.get_motor_controller(), hardware)
-    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_KNEEL_FAILURE)
 
-    assert actuation.compressions() == ErrorCode.ERROR_IMU_SHOVE
-    assert actuation.compressions_streamed_deprecated() == ErrorCode.ERROR_IMU_SHOVE
-    assert actuation.pause_compressions() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    assert actuation.compressions_streamed_deprecated() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    assert actuation.pause_compressions() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
 
 
 @pytest.mark.parametrize("stage_name", ["CARRIAGE", "PLUNGER_READY", "DESCENT"])
-def test_zeroing_passes_a_shove_through_and_stops_each_stage(hardware, monkeypatch, instant_tilt, stage_name):
+def test_zeroing_passes_a_kneel_failure_through_and_stops_each_stage(hardware, monkeypatch, instant_tilt, stage_name):
     import stepper
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=True)
     stage = actuation.ZeroingStage[stage_name]
@@ -1329,9 +1331,9 @@ def test_zeroing_passes_a_shove_through_and_stops_each_stage(hardware, monkeypat
     halts: list[bool] = []
     real_halt = stepper.halt
     monkeypatch.setattr(stepper, "halt", lambda: halts.append(True) or real_halt())
-    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_SHOVE)
+    monkeypatch.setattr(sensing, "read_sensors", lambda control_mode: ErrorCode.ERROR_IMU_KNEEL_FAILURE)
 
-    assert actuation.zeroing() == ErrorCode.ERROR_IMU_SHOVE
+    assert actuation.zeroing() == ErrorCode.ERROR_IMU_KNEEL_FAILURE
     assert bool(halts) == (stage == actuation.ZeroingStage.CARRIAGE)
     assert _is_hold_target(actuation.get_motor_controller()._target) == (stage == actuation.ZeroingStage.DESCENT)
 
@@ -1492,7 +1494,7 @@ def test_zeroing_stage_change_restarts_stage_timeout(hardware, monkeypatch):
     import time
     from moteus_thread import BALL_SCREW_TOP_CLEARANCE_M
     actuation, sensing = _zeroing_rig(hardware, monkeypatch, stepper_zeroing=False)
-    actuation.zeroing_start_time = time.monotonic() - actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC + 0.5
+    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation.ZEROING_PLUNGER_READY_TIMEOUT_SEC + 0.5)
     _plunger_at(hardware, sensing, BALL_SCREW_TOP_CLEARANCE_M)
 
     before = time.monotonic()
@@ -1525,7 +1527,7 @@ def test_zeroing_stop_outside_descent_keeps_plunger_at_descent_start(hardware, m
     _plunger_at(hardware, sensing, 0.0)  # far from the descent start, so PLUNGER_READY doesn't finish
     assert actuation.zeroing() == ErrorCode.NORMAL_OPERATION
 
-    actuation.zeroing_start_time = time.monotonic() - actuation._zeroing_stage_timeout_sec(stage) - 0.05
+    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation._zeroing_stage_timeout_sec(stage) - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     expected_hold = sensing.get_rotary_absolute_zero_position() + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M
     assert actuation.get_motor_controller()._target.position == pytest.approx(expected_hold)
@@ -1541,7 +1543,7 @@ def test_zeroing_carriage_stop_ends_where_queued_steps_end(hardware, monkeypatch
     queued_end_steps = stepper.queued_end_steps()
     assert queued_end_steps > stepper.position_steps
 
-    actuation.zeroing_start_time = time.monotonic() - actuation.ZEROING_TIMEOUT_SEC - 0.05
+    setattr(actuation, "zeroing_start_time", time.monotonic() - actuation.ZEROING_TIMEOUT_SEC - 0.05)
     assert actuation.zeroing() == ErrorCode.ERROR_ZEROING_FAILURE
     assert stepper.target_steps == queued_end_steps
 

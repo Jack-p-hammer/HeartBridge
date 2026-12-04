@@ -55,15 +55,10 @@ BALL_SCREW_TOP_CLEARANCE_M: float = 0.01  # meters below the top of travel the p
 BALL_SCREW_TRAVEL_M: float = 0.12  # meters, total usable ball screw travel down from the startup (absolute zero) position
 
 MAX_PLUNGER_FORCE_N: float = 500.0
-
-
-def plunger_force_to_motor_torque_nm(force_n: float) -> float:
-    """Motor torque, in newton meters, that pushes the plunger with the given force. Assumes an ideal ball screw
-    (F = 2*pi*T / lead); real losses only lower the force, so a torque limit from this is conservative"""
-    return force_n * BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
-
-
-TORQUE_LIMIT_NM: float = plunger_force_to_motor_torque_nm(MAX_PLUNGER_FORCE_N)
+# Motor torque, in newton meters, per newton of plunger force. Assumes an ideal ball screw (F = 2*pi*T / lead); real
+# losses only lower the force, so a torque limit from this is conservative
+MOTOR_TORQUE_NM_PER_N: float = BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
+TORQUE_LIMIT_NM: float = MAX_PLUNGER_FORCE_N * MOTOR_TORQUE_NM_PER_N
 
 # ZEROING_DESCENT's speed and force cap live in actuation.py and are passed in with each command (actuation imports
 # this module, so this one can't import them back)
@@ -378,7 +373,7 @@ class MoteusThread:
                 kd_scale: float = 1.0
                 feedforward_torque: float = 0.0
                 velocity_limit: float = math.nan
-                maximum_torque: float = plunger_force_to_motor_torque_nm(zeroingDescentMaxForce)
+                maximum_torque: float = zeroingDescentMaxForce * MOTOR_TORQUE_NM_PER_N
             case ControlMode.COMPRESSIONS:
                 # Target the stroke's extreme with velocity 0 there; the moteus speeds up, cruises and slows down within
                 # the speed and accel caps, so the stroke is smooth between main loop ticks and survives a lost frame.

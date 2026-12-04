@@ -12,8 +12,7 @@ class ErrorCode(Enum):
     WARNING_PYGAME_PUMP_FAILURE = auto()
     ERROR_PI_DAEMON_FAILURE = auto()
     ERROR_SENSOR_FAILURE = auto()
-    ERROR_IMU_KNEEL_FAILURE = auto()
-    ERROR_IMU_SHOVE = auto()  # the frame was pushed along the floor. main.py handles it like a kneel failure
+    ERROR_IMU_KNEEL_FAILURE = auto()  # the frame moved under the rescuers kneeling on it, see sensing.check_sensor_error()
     ERROR_MOTOR_FAILURE = auto()
     ERROR_ZEROING_FAILURE = auto()
     ERROR_LOW_BATTERY = auto()

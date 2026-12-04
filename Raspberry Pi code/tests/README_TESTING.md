@@ -82,18 +82,18 @@ Format: `case -> result`.
   KNEEL_CHECK_ENABLED on, NORMAL_OPERATION while it's only logging. invalid mode, or rotary/IMU raises mid-operation
   -> ERROR_SENSOR_FAILURE. ToF/ADC failing -> ignored, ADC never read.
 - IMU log (CSVs in pytest's tmp_path, never Logs/): header of
-  IMU_LOG_COLUMNS, then one row per read_sensors() call with its mode, kneel
+  IMU_LOG_COLUMNS, then one row per read_sensors() call with its mode, tilt
   check verdict, accel, game rotation vector, plunger travel from the startup position and motor
-  current (blank if the controller has none). the kneel check's own verdict is
+  current (blank if the controller has none). the tilt check's own verdict is
   logged even when chest contact makes the read return ZEROING_FINISHED. no
   path -> no log. a write that fails -> logged, logging stops, read_sensors()
   result unchanged. a log that can't be opened -> logged, init still
   NORMAL_OPERATION. a repeat init_sensors() starts a new file. close_imu_log()
   safe to repeat. saved to disk (fsync) on the first row, every mode change,
   every new kneel failure, and every IMU_LOG_FSYNC_SEC.
-- kneel check logging: a stretch of failures is one log line (a warning
+- tilt check logging: a stretch of failures is one log line (a warning
   while only logging, an error enforced), and passing again is one more.
-  after reset_tilt_baseline(), the next failure is logged again.
+  after reset_kneel_failure_checks(), the next failure is logged again.
 - tilt detection: up from the game rotation vector, no turn -> the IMU's z,
   the test mount level -> the IMU's y; the heading (15, -40, 170 degrees) or
   the quaternion's sign -> same up. angle between two vectors: 0, 90 and 180
@@ -114,22 +114,22 @@ Format: `case -> result`.
   (one read ~10 degrees) with a level quaternion -> no tilt.
 - shove (reads every 20 ms through imu_read() then _shove_mps2()): none
   ("wait" in the log, blank columns) until the tilt baseline is taken, and none
-  again after reset_tilt_baseline(). a still frame -> 0. a push toward end A
+  again after reset_kneel_failure_checks(). a still frame -> 0. a push toward end A
   reads + past the limit, its stop - past it, still again -> 0. an 8 degree lean
   over a second stays under 0.8 m/s^2. a shove (accelerometer pushed,
   quaternion level) doesn't move the tilt. after a 2 s wait with no reads, the
-  shove's gravity average carries on (MOTION_MAX_STEP_SEC). each limit trips both ways along both
+  shove's gravity average carries on (SHOVE_MAX_STEP_SEC). each limit trips both ways along both
   axes, NaN trips, under it passes, SensorLimits without shove limits never
   trips. through read_sensors() (patched sensing.time.monotonic): a push and
-  its stop are one "shove detected" and one "shove over" log line, rows past
-  the limit are "fail" in shove_check, the kneel check never fails, and reads
+  its stop log each shove check change once ("failing", then "passing again"), rows past
+  the limit are "fail" in shove_check, the tilt check never fails, and reads
   still return NORMAL_OPERATION (KNEEL_CHECK_ENABLED off). KNEEL_CHECK_ENABLED
-  on (patched _shove_mps2) -> ERROR_IMU_SHOVE in zeroing, compressions and
-  pause, kneel_enforced 1 in the log; off -> NORMAL_OPERATION, kneel_enforced
-  0. a kneel failure on the same read ->
-  ERROR_IMU_KNEEL_FAILURE. chest contact while zeroing -> ZEROING_FINISHED.
-  enforced, a shove is one ERROR log line. init warns while the checks are off.
-  reset_tilt_baseline() -> the next read is the new baseline.
+  on (patched _shove_mps2) -> ERROR_IMU_KNEEL_FAILURE in zeroing, compressions
+  and pause, kneel_enforced 1 in the log; off -> NORMAL_OPERATION,
+  kneel_enforced 0. a tilt check failure on the same read -> ERROR_IMU_KNEEL_FAILURE,
+  with both checks' failures logged. chest contact while zeroing -> ZEROING_FINISHED.
+  enforced, a stretch of shove check failures is one ERROR log line. init warns while the checks are off.
+  reset_kneel_failure_checks() -> the next read is the new baseline.
 - zero_position(): zeroing finished -> rotary position captured, absolute
   zero kept, NORMAL_OPERATION. no chest contact -> ERROR_SENSOR_FAILURE.
 - zero_rotary_encoder(): read raises -> ERROR_SENSOR_FAILURE, never raises.
@@ -139,10 +139,11 @@ Format: `case -> result`.
   even large ones. baseline = average |q current| over its window (either
   sign). contact = ZEROING_SPIKE_SAMPLES in a row strictly over baseline +
   ZEROING_CURRENT_THRESHOLD_A; one fewer, or a sample at the threshold,
-  restarts the count. every sample since the last read is checked, so a spike
-  that's over by the read still counts. replies from before the descent
-  started don't count. no baseline samples -> never contact. contact latches
-  (read_sensors() and zero_position() still see it) until detection restarts.
+  restarts the count. every kept sample is checked, so a spike that's over by
+  the read still counts. replies from before the descent started don't count.
+  no baseline samples -> never contact. contact stays reported while its
+  samples are kept (read_sensors() and zero_position() still see it) until
+  detection restarts.
 - battery_check(): healthy/low/unreadable voltage -> NORMAL_OPERATION /
   ERROR_LOW_BATTERY / ERROR_MOTOR_FAILURE.
 - check_lead_screw_position(): encoders within tolerance of the command, or
@@ -206,7 +207,7 @@ Format: `case -> result`.
   failure -> NORMAL_OPERATION / ERROR_SENSOR_FAILURE / ERROR_MOTOR_FAILURE.
   IMU kneel failure (tipped past the limit, KNEEL_CHECK_ENABLED on) -> passed through unchanged, not
   ERROR_SENSOR_FAILURE.
-  ERROR_IMU_SHOVE from read_sensors() -> passed through unchanged by
+  ERROR_IMU_KNEEL_FAILURE from read_sensors() -> passed through unchanged by
   compressions(), the deprecated streamed one and pause_compressions(), and by
   zeroing() in each stage, which stops that stage's motion.
   pigpio failure in the stepper update -> ERROR_MOTOR_FAILURE.
@@ -216,8 +217,8 @@ Format: `case -> result`.
 - retract_carriage(): pigpio failure -> ERROR_MOTOR_FAILURE, never raises.
 
 ### Main-state tests
-- ERROR_STATE_MAP: each recoverable error -> ABORT, except IMU kneel and
-  shove -> KNEEL_FAILURE. FATAL_ERRORS = {EXIT_UNKNOWN, ERROR_PYGAME_INIT_FAILURE,
+- ERROR_STATE_MAP: each recoverable error -> ABORT, except IMU kneel
+  failure -> KNEEL_FAILURE. FATAL_ERRORS = {EXIT_UNKNOWN, ERROR_PYGAME_INIT_FAILURE,
   ERROR_PI_DAEMON_FAILURE, ERROR_UNKNOWN_IMAGE}, disjoint from
   ERROR_STATE_MAP.
 - Fatal fast exit: HMI init failure / unknown image / pigpio daemon failure
@@ -233,14 +234,14 @@ Format: `case -> result`.
   COMPRESSION_PREP. Next -> KNEEL_FAILURE to ALIGNMENT.
 - Error routing: battery failure in STARTUP; zeroing or sensor failure in
   ZEROING; sensor failure in COMPRESSION/PAUSE -> ABORT. clear_screen()
-  failure in WAIT -> ABORT. IMU kneel in ZEROING/COMPRESSION/PAUSE ->
-  KNEEL_FAILURE. a shove in ZEROING/COMPRESSION -> KNEEL_FAILURE, not ABORT.
+  failure in WAIT -> ABORT. IMU kneel failure in ZEROING/COMPRESSION/PAUSE ->
+  KNEEL_FAILURE.
 - PAUSE: pause_compressions() once in setup, abort_compressions() never
   (plunger holds at the zeroed position, not the top of the ball screw).
 - COMPRESSION: every entry, including a resume from PAUSE, calls
   init_compressions() (waveform restarts at the top of the stroke).
 - WAIT: clear_screen() on every entry, at power-up and after a reset.
-- KNEEL_FAILURE setup: repeated IMU kneel or shove from pause_compressions()
+- KNEEL_FAILURE setup: repeated IMU kneel failure from pause_compressions()
   -> screen still shown, no loop, Next -> ALIGNMENT. any other error -> ABORT.
 - KNEEL_FAILURE loop: no Next press -> stays put, no ALIGNMENT transition,
   pause_compressions() not called again (only user acknowledgement is

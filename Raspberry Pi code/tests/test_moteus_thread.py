@@ -66,7 +66,7 @@ def test_torque_limit_is_the_ideal_ball_screw_conversion(hardware: HardwareHarne
     import moteus_thread as mt
     force_n: float = 2 * math.pi * mt.TORQUE_LIMIT_NM * abs(mt.BLDC_GEAR_RATIO) / mt.BALL_SCREW_LEAD_M
     assert force_n == pytest.approx(mt.MAX_PLUNGER_FORCE_N)
-    assert mt.plunger_force_to_motor_torque_nm(mt.MAX_PLUNGER_FORCE_N) == mt.TORQUE_LIMIT_NM
+    assert mt.MAX_PLUNGER_FORCE_N * mt.MOTOR_TORQUE_NM_PER_N == mt.TORQUE_LIMIT_NM
     assert mt.BLDC_ROTATIONS_PER_M == mt.BLDC_GEAR_RATIO / mt.BALL_SCREW_LEAD_M
 
 

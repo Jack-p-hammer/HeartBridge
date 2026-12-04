@@ -769,9 +769,9 @@ LEVEL_QUATERNION = quaternion_for_up(LEVEL_ACCEL)
 
 @pytest.fixture
 def instant_tilt(hardware, monkeypatch):
-    """The tilt baseline is the first read after init_sensors() or reset_tilt_baseline(), so a level read then a tipped
-    one trips the kneel check. The shove's gravity average is one read too, so there's never a shove (tests that need
-    one patch sensing._shove_mps2)."""
+    """The tilt baseline is the first read after init_sensors() or reset_kneel_failure_checks(), so a level read then a
+    tipped one trips the tilt check. The shove's gravity average is one read too, so there's never a shove (tests that
+    need one patch sensing._shove_mps2)."""
     import sensing
     monkeypatch.setattr(sensing, "TILT_BASELINE_SEC", 0.0)
     monkeypatch.setattr(sensing, "SHOVE_GRAVITY_SEC", 0.0)
@@ -826,7 +826,6 @@ def install_fake_main_modules(monkeypatch) -> dict:
         init_sensors=lambda motor_controller, pi, imu_log_path=None: ErrorCode.NORMAL_OPERATION,
         close_imu_log=lambda: None,
         IMU_LOG_FSYNC_SEC=5.0,
-        _fsync_quietly=lambda fd: None,
         zero_position=lambda: ErrorCode.NORMAL_OPERATION,
         battery_check=lambda: ErrorCode.NORMAL_OPERATION,
     )

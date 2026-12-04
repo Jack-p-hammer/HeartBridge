@@ -2,8 +2,8 @@
 """Plot and summarize an IMU log written by src/sensing.py (Logs/imu_<timestamp>.csv, one per run of src/main.py).
 
 Every IMU read during zeroing, compressions and pause is one row (see sensing.IMU_LOG_COLUMNS). This prints a summary
-(rate, gaps, repeated samples, kneel check failures and shoves, and tilt, shove and accelerometer statistics per mode,
-for choosing the kneel and shove checks' limits) and plots against time: the accelerometer along each device axis, the
+(rate, gaps, repeated samples, tilt check failures and shoves, and tilt, shove and accelerometer statistics per mode,
+for choosing the tilt and shove checks' limits) and plots against time: the accelerometer along each device axis, the
 tilt since the frame was placed, the shove, and the plunger position. Logs from before the tilt check (no dev_* or
 tilt_* columns) plot the IMU's own axes instead, and logs from before the shove check have no shove. Logs from when tilt
 was logged along device_x and device_z (tilt_x_deg, tilt_z_deg) show the two combined into one angle.
@@ -37,11 +37,11 @@ LOOP_TICK_SEC: float = 0.02  # main.py's tick. While logging, rows come one per 
 GAP_SEC: float = 2 * LOOP_TICK_SEC  # a longer wait between rows in the same segment counts as a gap
 SEGMENT_BREAK_SEC: float = 0.5  # a longer wait between rows starts a new segment (and breaks the plotted line)
 LABEL_MIN_FRACTION: float = 0.04  # mode names are only drawn over segments at least this wide a fraction of the plot
-SHOVE_MERGE_SEC: float = 0.3  # sensing.SHOVE_MERGE_SEC: failing stretches closer than this are one shove (push and stop)
+SHOVE_MERGE_SEC: float = 0.3  # failing stretches closer than this are one shove (push and stop)
 
 # Reference data-viz palette, light mode. x, y and z are categorical slots 1-3, which validate as a set; each panel
 # also names its axis, so identity never rests on color alone. Color follows the axis: the shove along device_x has
-# device_x's color. The tilt is in no one direction, so like the plunger position it's drawn in ink. Kneel failures use
+# device_x's color. The tilt is in no one direction, so like the plunger position it's drawn in ink. Tilt check failures use
 # the status "critical" color and shoves "warning", each in its own labeled lane
 AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894",
                                "dev_x": "#257de0", "dev_y": "#f47230", "dev_z": "#00b894",
@@ -49,7 +49,7 @@ AXIS_COLORS: dict[str, str] = {"ax": "#257de0", "ay": "#f47230", "az": "#00b894"
 LIMIT_COLOR: str = "#898989"  # the --tilt-limit and --shove-limit reference lines
 MOTOR_COLOR: str = "#191919"
 TILT_COLOR: str = "#191919"
-KNEEL_FAIL_COLOR: str = "#dc3c3d"
+TILT_FAIL_COLOR: str = "#dc3c3d"
 SHOVE_COLOR: str = "#fbb315"
 TEXT_PRIMARY: str = "#191919"
 TEXT_SECONDARY: str = "#666666"
@@ -63,8 +63,8 @@ class Row:
     t: float  # seconds since the first row in the file
     t_unix: float
     mode: str
-    kneel_fail: bool
-    kneel_wait: bool  # no tilt yet, the baseline was being taken
+    tilt_fail: bool
+    tilt_wait: bool  # no tilt yet, the baseline was being taken
     kneel_enforced: bool
     ax: float
     ay: float
@@ -137,6 +137,7 @@ def load(path: Path) -> tuple[list[Row], int, int, bool]:
             record["dev_y"], record["dev_z"] = record.get("dev_z"), _negated(record.get("dev_y"))
             record["tilt_z_deg"] = _negated(record.get("tilt_y_deg"))
             record["shove_z_mps2"] = _negated(record.get("shove_y_mps2"))
+        tilt_check = record.get("tilt_check", record.get("kneel_check"))  # older logs named it kneel_check
         try:
             t_mono = float(record["t_mono"])
             if t0 is None:
@@ -145,8 +146,8 @@ def load(path: Path) -> tuple[list[Row], int, int, bool]:
                 t=t_mono - t0,
                 t_unix=float(record["t_unix"]),
                 mode=record["mode"],
-                kneel_fail=record["kneel_check"] == "fail",
-                kneel_wait=record["kneel_check"] == "wait",
+                tilt_fail=tilt_check == "fail",
+                tilt_wait=tilt_check == "wait",
                 kneel_enforced=record["kneel_enforced"] == "1",
                 ax=float(record["ax"]),
                 ay=float(record["ay"]),
@@ -177,8 +178,8 @@ def split_segments(rows: list[Row]) -> list[list[Row]]:
     return segments
 
 
-def fail_spans(segment: list[Row], field: str = "kneel_fail") -> list[tuple[float, float]]:
-    """(start, end) times of each stretch of rows with field (kneel_fail or shove_fail) set in a segment. A single
+def fail_spans(segment: list[Row], field: str = "tilt_fail") -> list[tuple[float, float]]:
+    """(start, end) times of each stretch of rows with field (tilt_fail or shove_fail) set in a segment. A single
     failing row spans one tick."""
     spans: list[tuple[float, float]] = []
     start: float | None = None
@@ -194,8 +195,8 @@ def fail_spans(segment: list[Row], field: str = "kneel_fail") -> list[tuple[floa
 
 
 def shove_spans(segments: list[list[Row]]) -> list[tuple[float, float]]:
-    """(start, end) times of each shove: failing stretches less than SHOVE_MERGE_SEC apart are one shove, as in
-    sensing.py's log, since a push and its stop read opposite ways with a pass or two between."""
+    """(start, end) times of each shove: failing stretches less than SHOVE_MERGE_SEC apart are one shove, since a push
+    and its stop read opposite ways with a pass or two between."""
     shoves: list[tuple[float, float]] = []
     for segment in segments:
         for start, end in fail_spans(segment, "shove_fail"):
@@ -229,8 +230,8 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
     repeats = sum(
         (a.ax, a.ay, a.az) == (b.ax, b.ay, b.az) for segment in segments for a, b in zip(segment, segment[1:])
     )
-    fail_rows = sum(row.kneel_fail for row in rows)
-    kneel_spans = [span for segment in segments for span in fail_spans(segment)]
+    fail_rows = sum(row.tilt_fail for row in rows)
+    tilt_spans = [span for segment in segments for span in fail_spans(segment)]
     enforced = {row.kneel_enforced for row in rows}
 
     lines = [
@@ -249,10 +250,10 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
                      + (f", longest {1000 * max(gaps):.0f} ms" if gaps else ""))
         lines.append(f"  repeats      {repeats} rows ({100 * repeats / len(intervals):.1f}%) identical to the row "
                      f"before (usually the IMU hadn't reported a new sample yet)")
-    wait_rows = sum(row.kneel_wait for row in rows)
-    lines.append(f"  kneel check  {'enforced' if enforced == {True} else 'log only' if enforced == {False} else 'mixed'}"
-                 f", {fail_rows} failing rows in {len(kneel_spans)} stretch{'' if len(kneel_spans) == 1 else 'es'}"
-                 + (f", first at {kneel_spans[0][0]:.2f} s" if kneel_spans else "")
+    wait_rows = sum(row.tilt_wait for row in rows)
+    lines.append(f"  tilt check   {'enforced' if enforced == {True} else 'log only' if enforced == {False} else 'mixed'}"
+                 f", {fail_rows} failing rows in {len(tilt_spans)} stretch{'' if len(tilt_spans) == 1 else 'es'}"
+                 + (f", first at {tilt_spans[0][0]:.2f} s" if tilt_spans else "")
                  + (f". {wait_rows} rows taking the tilt baseline" if wait_rows else ""))
     if has_shove(rows):
         shoves = shove_spans(segments)
@@ -265,17 +266,17 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
     lines.append("")
     lines.append("  segments")
     for segment in segments:
-        fails = sum(row.kneel_fail for row in segment)
+        fails = sum(row.tilt_fail for row in segment)
         shoving = sum(row.shove_fail for row in segment)
         lines.append(f"    {segment[0].t:8.2f} - {segment[-1].t:8.2f} s  {segment[0].mode:<14} {len(segment):5d} rows"
-                     + (f", {fails} failing kneel check" if fails else "")
+                     + (f", {fails} failing tilt check" if fails else "")
                      + (f", {shoving} past the shove limits" if shoving else ""))
 
     modes: list[str] = list(dict.fromkeys(row.mode for row in rows))
     if any(row.tilt is not None for row in rows):
         lines.append("")
         lines.append("  tilt by mode, degrees since the baseline in any direction: mean ± std  [min, max]")
-        lines.append("  (the kneel check trips when the tilt passes the mode's limit)")
+        lines.append("  (the tilt check trips when the tilt passes the mode's limit)")
         for mode in modes:
             tilts: list[float] = [row.tilt for row in rows if row.mode == mode and row.tilt is not None]
             if tilts:
@@ -287,12 +288,13 @@ def summarize(path: Path, rows: list[Row], skipped: int, nul_bytes: int = 0) -> 
         lines.append("  shove by mode, m/s^2: mean ± std  [min, max]  most |shove|")
         lines.append("  (the shove check trips when the most |shove| passes the mode's limit)")
         for mode in modes:
-            shoved = [row for row in rows if row.mode == mode and row.shove_x is not None and row.shove_z is not None]
+            shoved = [(row.shove_x, row.shove_z) for row in rows
+                      if row.mode == mode and row.shove_x is not None and row.shove_z is not None]
             if not shoved:
                 continue
             lines.append(f"    {mode} ({len(shoved)} rows)")
-            for name, values in (("shove_x", [row.shove_x for row in shoved]),
-                                 ("shove_z", [row.shove_z for row in shoved])):
+            for name, values in (("shove_x", [shove_x for shove_x, _ in shoved]),
+                                 ("shove_z", [shove_z for _, shove_z in shoved])):
                 lines.append(f"      {name} {_stats(values)}  {max(abs(value) for value in values):6.2f}")
 
     device: bool = has_device_axes(rows)
@@ -349,8 +351,8 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
     if has_motor:
         panels.append(("Plunger position\n(m down from start)", [("motor_pos_m", "", MOTOR_COLOR)]))
 
-    # Thin lanes on top for the kneel and shove checks, so their failures never cover data, then one panel per measure
-    lanes: list[tuple[str, str, str]] = [("Kneel check\nfailing", "kneel_fail", KNEEL_FAIL_COLOR)]
+    # Thin lanes on top for the tilt and shove checks, so their failures never cover data, then one panel per measure
+    lanes: list[tuple[str, str, str]] = [("Tilt check\nfailing", "tilt_fail", TILT_FAIL_COLOR)]
     if has_shove(rows):
         lanes.append(("Shove\ndetected", "shove_fail", SHOVE_COLOR))
     fig, axes = plt.subplots(len(lanes) + len(panels), 1, sharex=True,
@@ -413,7 +415,7 @@ def plot(path: Path, rows: list[Row], save: Path | None, tilt_limit: float | Non
     enforced = all(row.kneel_enforced for row in rows)
     handles = [
         Patch(color=LOGGED_WASH, label="Logging (mode names above)"),
-        Patch(color=KNEEL_FAIL_COLOR, label=f"Kneel check failing ({'enforced' if enforced else 'log only'})"),
+        Patch(color=TILT_FAIL_COLOR, label=f"Tilt check failing ({'enforced' if enforced else 'log only'})"),
     ]
     if has_shove(rows):
         shove_enforced = all(row.kneel_enforced for row in rows)

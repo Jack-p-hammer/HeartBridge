@@ -39,12 +39,12 @@ STEPS_PER_M: float = STEPPER_FULL_STEPS_PER_REV * STEPPER_MICROSTEPS * abs(STEPP
 # DIR pin level that drives the carriage down (verified on hardware, includes the gear train's reversal). Flip to reverse
 STEPPER_DIR_DOWN_LEVEL: int = 1
 
-LEAD_SCREW_TRAVEL_M: float = .09-(2*.0254) #(ACTUAL MAX EXTENSION: 0.12)  # meters of usable travel, placeholder
+LEAD_SCREW_TRAVEL_M: float = 0.09 - 2 * 0.0254  # meters of usable travel, placeholder. Actual max extension is 0.12
 
 # --- Motion constants ---
 CHUNK_DURATION_S: float = 0.04  # seconds per queued chunk of steps
 CHUNK_QUEUE_DEPTH: int = 2  # CHUNK_DURATION_S * CHUNK_QUEUE_DEPTH must exceed main.py LOOP_TICK_SEC + jitter
-ZEROING_VELOCITY_MPS: float = 0.0135  #(starting 0.04) meters per second, carriage velocity while lowering during zeroing
+ZEROING_VELOCITY_MPS: float = 0.0135  # meters per second, carriage velocity while lowering during zeroing
 RETRACT_VELOCITY_MPS: float = ZEROING_VELOCITY_MPS  # meters per second, carriage velocity when retracting
 STEPPER_ACCEL_MPS2: float = 0.2  # meters per second^2, ramp limit so the steppers don't stall. TODO: Tune
 STEP_PULSE_HIGH_US: int = 5  # microseconds of STEP high per step, most drivers need 1-2us

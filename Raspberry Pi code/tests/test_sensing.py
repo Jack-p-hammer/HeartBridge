@@ -235,6 +235,7 @@ def _contact_rig(hardware, monkeypatch, settle_s=0.1, baseline_s=0.1, threshold_
     controller = _FakeMotorController()
     init_sensing(sensing, cast("MoteusThread", controller), hardware)
     sensing.init_contact_detection()
+    assert sensing._descent_start_time is not None
     clock = {"t": sensing._descent_start_time - 0.5 * SAMPLE_PERIOD_S}
 
     def add_samples(*currents_a, sign=-1.0):
@@ -309,9 +310,9 @@ def test_chest_contact_ignores_settling_and_compares_to_baseline_average(hardwar
     assert sensing._chest_contact_detected() is True
 
 
-def test_chest_contact_uses_every_sample_since_the_last_read(hardware, monkeypatch):
-    """The main loop reads less often than the moteus replies, so all the samples since the last read are checked,
-    not just the newest: a spike that's over by the time of the read still counts."""
+def test_chest_contact_uses_every_kept_sample(hardware, monkeypatch):
+    """The main loop reads less often than the moteus replies, so every kept sample is checked, not just the newest:
+    a spike that's over by the time of the read still counts."""
     sensing, _, add_samples = _contact_rig(hardware, monkeypatch, threshold_a=0.5, spike_samples=3)
     add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
     add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
@@ -330,7 +331,7 @@ def test_chest_contact_only_counts_samples_after_detection_starts(hardware, monk
                                     stale=False, timestamp=sensing._descent_start_time - t) for t in (0.3, 0.2, 0.1)]
 
     assert sensing._chest_contact_detected() is False
-    assert sensing._baseline_count == 0
+    assert sensing._contact_baseline_a is None
 
 
 def test_chest_contact_never_detected_without_a_baseline(hardware, monkeypatch):
@@ -339,27 +340,29 @@ def test_chest_contact_never_detected_without_a_baseline(hardware, monkeypatch):
     sensing, _, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
     add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
     sensing._chest_contact_detected()
-    sensing._descent_start_time -= 10.0  # the next samples land well after the baseline window
+    # The next samples land well after the baseline window
+    assert sensing._descent_start_time is not None
+    setattr(sensing, "_descent_start_time", sensing._descent_start_time - 10.0)
 
     add_samples(100.0, 100.0)
 
     assert sensing._chest_contact_detected() is False
 
 
-def test_chest_contact_stays_latched_until_detection_restarts(hardware, monkeypatch):
-    """Once seen, contact stays reported (zero_position() reads the sensors again right after zeroing finishes),
-    until the next zeroing starts detection over."""
+def test_chest_contact_stays_reported_until_detection_restarts(hardware, monkeypatch):
+    """Once seen, contact stays reported while its samples are kept (zero_position() reads the sensors again right
+    after zeroing finishes), until the next zeroing starts detection over."""
     sensing, controller, add_samples = _contact_rig(hardware, monkeypatch, spike_samples=1)
     add_samples(*[0.0] * _samples_for(sensing.ZEROING_SETTLE_SEC))
     add_samples(*[1.0] * _samples_for(sensing.ZEROING_BASELINE_SEC))
     add_samples(5.0)
     assert sensing._chest_contact_detected() is True
 
-    controller.states.clear()  # no new samples at all
-    assert sensing._chest_contact_detected() is True
+    assert sensing._chest_contact_detected() is True  # no new samples since
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
     assert sensing.zero_position() == ErrorCode.NORMAL_OPERATION
 
+    controller.states.clear()  # this test's replies are timed ahead of the clock; real ones all predate the next start
     sensing.init_contact_detection()
     assert sensing._chest_contact_detected() is False
 
@@ -534,7 +537,7 @@ def test_angle_between_two_vectors(hardware, a, b, expected):
 
 
 def test_angle_with_nan_is_nan(hardware):
-    """So a bad read fails the kneel check, which treats NaN as past the limit."""
+    """So a bad read fails the tilt check, which treats NaN as past the limit."""
     import sensing
     assert math.isnan(sensing._angle_deg((float("nan"), 0.0, 1.0), (0.0, 0.0, 1.0)))
 
@@ -579,7 +582,7 @@ def test_heading_drift_doesnt_change_the_tilt(instant_tilt, heading_deg):
     _tilt_baseline_from(sensing, tilted_quaternion(12.0))  # placed leaning 12 degrees toward end A
     still = sensing._update_tilt(tilted_quaternion(12.0, heading_deg=heading_deg), READ_SEC)
     further = sensing._update_tilt(tilted_quaternion(18.0, heading_deg=heading_deg), 2 * READ_SEC)
-    sensing.reset_tilt_baseline()
+    sensing.reset_kneel_failure_checks()
     _tilt_baseline_from(sensing)  # placed level this time
     sideways = sensing._update_tilt(tilted_quaternion(0.0, 6.0, heading_deg=heading_deg), READ_SEC)
 
@@ -718,11 +721,11 @@ def test_the_shove_average_carries_on_across_a_wait_between_reads(hardware):
 
     _still(sensing, LEVEL_ACCEL, t + 2.0)  # nothing read for 2 s
 
-    assert len(sensing._shove_window) >= reads_before - round(sensing.MOTION_MAX_STEP_SEC / READ_SEC)
+    assert len(sensing._shove_window) >= reads_before - round(sensing.SHOVE_MAX_STEP_SEC / READ_SEC)
     assert sensing._shove_mps2() == pytest.approx((0.0, 0.0), abs=1e-9)
 
 
-def test_reset_tilt_baseline_starts_over(hardware, instant_tilt):
+def test_reset_kneel_failure_checks_starts_over(hardware, instant_tilt):
     """A new placement (zeroing again after a kneel failure) takes a new baseline."""
     import time
     sensing = instant_tilt
@@ -730,7 +733,7 @@ def test_reset_tilt_baseline_starts_over(hardware, instant_tilt):
     level_baseline(sensing)
     assert _still(sensing, tilted_accel(10.0), time.monotonic()) == pytest.approx(10.0, abs=1e-6)
 
-    sensing.reset_tilt_baseline()
+    sensing.reset_kneel_failure_checks()
 
     assert _still(sensing, tilted_accel(10.0), time.monotonic()) == pytest.approx(0.0, abs=1e-6)
 
@@ -799,7 +802,7 @@ def test_a_shove_reads_the_push_then_the_stop(hardware):
 
 
 def test_a_shove_doesnt_move_the_tilt(hardware):
-    """The game rotation vector keeps a push out, so a shove can't trip the kneel check (to the accelerometer alone it
+    """The game rotation vector keeps a push out, so a shove can't trip the tilt check (to the accelerometer alone it
     looks like a lean)."""
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
@@ -815,7 +818,7 @@ def test_a_shove_doesnt_move_the_tilt(hardware):
 
 
 def test_a_slow_lean_is_not_a_shove(hardware):
-    """Leaning 8 degrees over a second (a knee coming up slowly) is the kneel check's job, not a shove."""
+    """Leaning 8 degrees over a second (a knee coming up slowly) is the tilt check's job, not a shove."""
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
     t = _settled(sensing)
@@ -850,20 +853,21 @@ def test_no_shove_limits_turns_the_shove_check_off(hardware):
     assert not sensing.shove_detected(sensing.SensorLimits(tilt_deg=5.0), (50.0, -50.0))
 
 
-def test_reset_tilt_baseline_waits_again_for_the_shove(hardware):
+def test_reset_kneel_failure_checks_waits_again_for_the_shove(hardware):
     import sensing
     init_sensing(sensing, _fake_controller(), hardware)
     t = _settled(sensing)
     assert sensing._shove_mps2() is not None
 
-    sensing.reset_tilt_baseline()
+    sensing.reset_kneel_failure_checks()
 
     _t, shoves = _feed(sensing, LEVEL_ACCEL, t, READ_SEC)
     assert shoves == [None]
 
 
-def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, monkeypatch, caplog):
-    """A push and its stop are one shove in the log (see SHOVE_MERGE_SEC), and the shove check is log only."""
+def test_read_sensors_logs_shove_check_changes_and_keeps_compressing(hardware, tmp_path, monkeypatch, caplog):
+    """A push and its stop are logged as the shove check's verdict changes (failing, then passing again once the frame
+    is still), and the shove check is log only."""
     import logging
     import time
     import types
@@ -885,15 +889,14 @@ def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, m
     reads(LEVEL_ACCEL, sensing.TILT_BASELINE_SEC + sensing.SHOVE_GRAVITY_SEC + 0.1)
     reads(_pushed(push_x=3.0), 0.16)
     reads(_pushed(push_x=-3.0), 0.16)
-    reads(LEVEL_ACCEL, sensing.SHOVE_MERGE_SEC + 0.1)
+    reads(LEVEL_ACCEL, 0.3)
     sensing.close_imu_log()
 
-    messages = [record.getMessage() for record in caplog.records
-                if record.getMessage().startswith(("IMU shove detected", "IMU shove over"))]
-    assert len(messages) == 2
-    assert messages[0].startswith("IMU shove detected (log only")
-    assert messages[1].startswith("IMU shove over")
-    assert "peak -" in messages[1] or "peak +" in messages[1]
+    messages = [record.getMessage() for record in caplog.records if "IMU shove check" in record.getMessage()]
+    assert messages[0].startswith("IMU shove check failing (log only")
+    assert messages[-1].startswith("IMU shove check passing again")
+    # Each change is logged once, so failing and passing again alternate
+    assert all(("failing" in earlier) != ("failing" in later) for earlier, later in zip(messages, messages[1:]))
 
     header, *rows = _read_imu_log(tmp_path / "imu.csv")
     values = [dict(zip(header, row)) for row in rows]
@@ -903,17 +906,18 @@ def test_read_sensors_logs_one_shove_and_keeps_compressing(hardware, tmp_path, m
     assert failing and all(abs(float(row["shove_x_mps2"])) > sensing.compression_limits.shove_x_mps2
                            for row in failing)
     assert all(row["kneel_enforced"] == "0" for row in values)
-    assert all(row["kneel_check"] in ("wait", "pass") for row in values)  # the push didn't look like a lean
+    assert all(row["tilt_check"] in ("wait", "pass") for row in values)  # the push didn't look like a lean
 
 
 SHOVE = (-5.0, 0.0)  # a hard shove away from end A, for a patched _shove_mps2()
 
 
-@pytest.mark.parametrize("enforced, expected", [(True, ErrorCode.ERROR_IMU_SHOVE), (False, ErrorCode.NORMAL_OPERATION)])
+@pytest.mark.parametrize("enforced, expected", [(True, ErrorCode.ERROR_IMU_KNEEL_FAILURE),
+                                                (False, ErrorCode.NORMAL_OPERATION)])
 @pytest.mark.parametrize("control_mode", [ControlMode.ZEROING, ControlMode.COMPRESSIONS, ControlMode.PAUSE_RETRACT])
 def test_read_sensors_reports_a_shove_only_with_the_checks_on(hardware, tmp_path, monkeypatch, instant_tilt,
                                                               enforced, expected, control_mode):
-    """With KNEEL_CHECK_ENABLED, a shove is returned for main.py to handle like a kneel failure. Off, it's only logged."""
+    """With KNEEL_CHECK_ENABLED, a shove is a kneel failure. Off, it's only logged."""
     sensing = instant_tilt
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", enforced)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
@@ -929,16 +933,19 @@ def test_read_sensors_reports_a_shove_only_with_the_checks_on(hardware, tmp_path
     assert values["kneel_enforced"] == ("1" if enforced else "0")
 
 
-def test_a_kneel_failure_is_reported_over_a_shove_on_the_same_read(hardware, monkeypatch, instant_tilt):
-    """Both end up in the KNEEL_FAILURE state, and the kneel failure is the one the error code names."""
+def test_a_tilt_and_a_shove_on_the_same_read_log_both_checks(hardware, monkeypatch, caplog, instant_tilt):
+    """Both are one kneel failure, so the log is what names the source: each failed check gets its own line."""
     sensing = instant_tilt
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # level baseline
     monkeypatch.setattr(sensing, "_shove_mps2", lambda: SHOVE)
     hardware.imu.acceleration = tilted_accel(10.0)
+    caplog.clear()
 
     assert sensing.read_sensors(ControlMode.COMPRESSIONS) == ErrorCode.ERROR_IMU_KNEEL_FAILURE
+    assert "IMU tilt check failed" in caplog.text
+    assert "IMU shove check failed" in caplog.text
 
 
 def test_chest_contact_outranks_a_shove_while_zeroing(hardware, monkeypatch, instant_tilt):
@@ -952,7 +959,8 @@ def test_chest_contact_outranks_a_shove_while_zeroing(hardware, monkeypatch, ins
     assert sensing.read_sensors(ControlMode.ZEROING) == ErrorCode.ZEROING_FINISHED
 
 
-def test_enforced_shove_check_logs_each_shove_as_an_error(hardware, monkeypatch, caplog, instant_tilt):
+def test_enforced_shove_check_logs_a_failure_once(hardware, monkeypatch, caplog, instant_tilt):
+    """Like the tilt check, a stretch of failing reads is one log line, an error since it stops compressions."""
     import logging
     sensing = instant_tilt
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
@@ -964,8 +972,8 @@ def test_enforced_shove_check_logs_each_shove_as_an_error(hardware, monkeypatch,
     for _ in range(3):
         sensing.read_sensors(ControlMode.COMPRESSIONS)
 
-    shoves = [record for record in caplog.records if record.getMessage().startswith("IMU shove detected")]
-    assert len(shoves) == 1  # one shove, however many reads it lasts
+    shoves = [record for record in caplog.records if record.getMessage().startswith("IMU shove check failed")]
+    assert len(shoves) == 1  # one line, however many reads it lasts
     assert shoves[0].levelno == logging.ERROR and "log only" not in shoves[0].getMessage()
 
 
@@ -975,10 +983,10 @@ def test_init_sensors_warns_while_the_checks_are_off(hardware, monkeypatch, capl
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", enforced)
 
     assert init_sensing(sensing, _fake_controller(), hardware) == ErrorCode.NORMAL_OPERATION
-    assert ("IMU kneel and shove checks are OFF" in caplog.text) == (not enforced)
+    assert ("IMU kneel failure checks are OFF" in caplog.text) == (not enforced)
 
 
-# -------------------- IMU log and the log-only kneel check --------------------
+# -------------------- IMU log and the log-only tilt check --------------------
 
 def _read_imu_log(path) -> list[list[str]]:
     """The IMU log's rows, header first."""
@@ -1003,7 +1011,7 @@ def test_imu_log_writes_header_then_one_row_per_read(hardware, tmp_path):
     assert all(len(row) == len(header) for row in rows)
     values = [dict(zip(header, row)) for row in rows]
     assert [row["mode"] for row in values] == ["ZEROING", "COMPRESSIONS", "PAUSE_RETRACT"]
-    assert all(row["kneel_check"] == "wait" and row["shove_check"] == "wait" for row in values)
+    assert all(row["tilt_check"] == "wait" and row["shove_check"] == "wait" for row in values)
     assert all(row["tilt_deg"] == "" for row in values)
     assert all(row["shove_x_mps2"] == "" and row["shove_z_mps2"] == "" for row in values)
     assert (float(values[0]["ax"]), float(values[0]["ay"]), float(values[0]["az"])) == pytest.approx((0.0, 0.0, 9.5))
@@ -1048,7 +1056,7 @@ def test_imu_log_has_motor_current_from_a_real_motor_controller(hardware, tmp_pa
     float(dict(zip(header, row))["motor_iq_a"])  # a number, not blank
 
 
-def test_log_only_kneel_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch,
+def test_log_only_tilt_check_records_failure_but_returns_normal_operation(hardware, tmp_path, monkeypatch,
                                                                            instant_tilt):
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", False)
@@ -1060,14 +1068,14 @@ def test_log_only_kneel_check_records_failure_but_returns_normal_operation(hardw
     sensing.close_imu_log()
 
     header, baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
-    assert dict(zip(header, baseline_row))["kneel_check"] == "pass"
+    assert dict(zip(header, baseline_row))["tilt_check"] == "pass"
     values = dict(zip(header, row))
-    assert values["kneel_check"] == "fail"
+    assert values["tilt_check"] == "fail"
     assert values["kneel_enforced"] == "0"
     assert float(values["tilt_deg"]) == pytest.approx((10.0 ** 2 + 3.0 ** 2) ** 0.5, abs=1e-3)
 
 
-def test_enforced_kneel_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch,
+def test_enforced_tilt_check_records_failure_and_returns_kneel_failure(hardware, tmp_path, monkeypatch,
                                                                          instant_tilt):
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
@@ -1080,12 +1088,12 @@ def test_enforced_kneel_check_records_failure_and_returns_kneel_failure(hardware
 
     header, _baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
     values = dict(zip(header, row))
-    assert values["kneel_check"] == "fail"
+    assert values["tilt_check"] == "fail"
     assert values["kneel_enforced"] == "1"
 
 
 def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path, monkeypatch, instant_tilt):
-    """A zeroing read with chest contact returns ZEROING_FINISHED, but the log still has the kneel check failing."""
+    """A zeroing read with chest contact returns ZEROING_FINISHED, but the log still has the tilt check failing."""
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
     init_sensing(sensing, _fake_controller(), hardware, tmp_path / "imu.csv")
@@ -1097,10 +1105,10 @@ def test_imu_log_keeps_kneel_failure_when_chest_contact_wins(hardware, tmp_path,
     sensing.close_imu_log()
 
     header, _baseline_row, row = _read_imu_log(tmp_path / "imu.csv")
-    assert dict(zip(header, row))["kneel_check"] == "fail"
+    assert dict(zip(header, row))["tilt_check"] == "fail"
 
 
-def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplog, instant_tilt):
+def test_log_only_tilt_check_logs_each_change_once(hardware, monkeypatch, caplog, instant_tilt):
     """While only logging, a stretch of failing reads is one log line, not one per read."""
     import logging
     import sensing
@@ -1115,14 +1123,14 @@ def test_log_only_kneel_check_logs_each_change_once(hardware, monkeypatch, caplo
         for _ in range(reads):
             sensing.read_sensors(ControlMode.COMPRESSIONS)
 
-    messages = [record.getMessage() for record in caplog.records if "IMU kneel check" in record.getMessage()]
+    messages = [record.getMessage() for record in caplog.records if "IMU tilt check" in record.getMessage()]
     assert len(messages) == 3
-    assert messages[0].startswith("IMU kneel check failing (log only")
-    assert messages[1].startswith("IMU kneel check passing again")
-    assert messages[2].startswith("IMU kneel check failing (log only")
+    assert messages[0].startswith("IMU tilt check failing (log only")
+    assert messages[1].startswith("IMU tilt check passing again")
+    assert messages[2].startswith("IMU tilt check failing (log only")
 
 
-def test_enforced_kneel_check_logs_a_failure_once(hardware, monkeypatch, caplog, instant_tilt):
+def test_enforced_tilt_check_logs_a_failure_once(hardware, monkeypatch, caplog, instant_tilt):
     """Enforced too, a stretch of failing reads is one log line, an error since it stops compressions."""
     import logging
     import sensing
@@ -1134,13 +1142,13 @@ def test_enforced_kneel_check_logs_a_failure_once(hardware, monkeypatch, caplog,
     for _ in range(3):
         sensing.read_sensors(ControlMode.COMPRESSIONS)
 
-    failures = [record for record in caplog.records if record.getMessage().startswith("IMU kneel check failed")]
+    failures = [record for record in caplog.records if record.getMessage().startswith("IMU tilt check failed")]
     assert len(failures) == 1
     assert failures[0].levelno == logging.ERROR
 
 
 def test_kneel_failure_after_a_new_placement_is_logged_again(hardware, monkeypatch, caplog, instant_tilt):
-    """Zeroing again (reset_tilt_baseline()) starts over, so the next failure is logged even though the last read
+    """Zeroing again (reset_kneel_failure_checks()) starts over, so the next failure is logged even though the last read
     before it was failing, and the new baseline isn't logged as passing again."""
     import sensing
     monkeypatch.setattr(sensing, "KNEEL_CHECK_ENABLED", True)
@@ -1149,12 +1157,12 @@ def test_kneel_failure_after_a_new_placement_is_logged_again(hardware, monkeypat
     hardware.imu.acceleration = tilted_accel(10.0)
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # kneel failure
 
-    sensing.reset_tilt_baseline()
+    sensing.reset_kneel_failure_checks()
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # the new baseline, placed tipped
     hardware.imu.acceleration = LEVEL_ACCEL
     sensing.read_sensors(ControlMode.COMPRESSIONS)  # 10 degrees from it
 
-    assert sum(record.getMessage().startswith("IMU kneel check failed") for record in caplog.records) == 2
+    assert sum(record.getMessage().startswith("IMU tilt check failed") for record in caplog.records) == 2
     assert "passing again" not in caplog.text
 
 
@@ -1169,7 +1177,7 @@ def test_imu_log_saved_to_disk_on_mode_change_and_new_kneel_failure(hardware, tm
         (LEVEL_ACCEL, ControlMode.ZEROING),             # first row, the baseline: save
         (LEVEL_ACCEL, ControlMode.ZEROING),
         (LEVEL_ACCEL, ControlMode.COMPRESSIONS),        # mode change: save
-        (tilted_accel(10.0), ControlMode.COMPRESSIONS),  # kneel check starts failing: save
+        (tilted_accel(10.0), ControlMode.COMPRESSIONS),  # tilt check starts failing: save
         (tilted_accel(10.0), ControlMode.COMPRESSIONS),
     ]
     for acceleration, control_mode in reads:

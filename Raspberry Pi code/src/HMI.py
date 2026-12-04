@@ -1,4 +1,4 @@
-# hmi.py
+# HMI.py
 """Human-Machine Interface (HMI): screen, audio prompts, buttons/LEDs, and alignment lasers."""
 # External imports
 import pigpio
@@ -52,7 +52,6 @@ class Image(Enum):
     UNFOLD_2 = IMAGES / "unfold_2.jpg"
     UNFOLD_3 = IMAGES / "unfold_3.jpg"
     UNFOLD_4 = IMAGES / "unfold_4.jpg"
-    CUT_CLOTHES = IMAGES / "cutClothing.jpg"
     ALIGNMENT = IMAGES / "alignment.jpg"
     KNEELING = IMAGES / "zeroingPrep.jpg"
     ZEROING = IMAGES / "zeroing.jpg"          
@@ -67,7 +66,6 @@ class AudioPrompt(Enum):
     # Values are the audio file paths; an empty string (not an empty Path, which is ".") means no audio
     STARTUP = AUDIO / "startup.wav"
     UNFOLD = AUDIO / "unfoldExpose.wav"
-    CUT_CLOTHES = AUDIO / "cutClothing.wav"
     ALIGNMENT = AUDIO / "alignment.wav"
     KNEELING = AUDIO / "zeroingPrep.wav"
     ZEROING = AUDIO / "zeroing.wav"
@@ -232,7 +230,7 @@ def init_HMI(pi_instance: pigpio.pi) -> ErrorCode:
     
     try:            
         # Laser PWM starts off
-        error_num = _pi.hardware_PWM(LASER_PIN, 0, 0*LASER_PWM_SCALE)
+        error_num = _pi.hardware_PWM(LASER_PIN, 0, 0)
         if error_num < 0:
             logging.error(f"Failed to initialize laser PWM: {error_num}")
             return ErrorCode.ERROR_INIT_FAILURE
@@ -252,8 +250,8 @@ def pump_events() -> ErrorCode:
     try:
         pygame.event.pump()
     except Exception as e:
-        # Only fails if pygame is uninitialized, i.e. before init_HMI()
-        logging.warning(f"Pygame event pump failed: {e}\n\tThis should happen once and only once, before init_HMI() is called.")
+        # Only fails if pygame is uninitialized, i.e. on INIT_STARTUP's tick, before init_HMI()
+        logging.warning(f"Pygame event pump failed (expected once, before init_HMI()): {e}")
         return ErrorCode.WARNING_PYGAME_PUMP_FAILURE
     return ErrorCode.NORMAL_OPERATION
 
@@ -459,7 +457,6 @@ def set_image_audio(image: Image, prompt: AudioPrompt, repeat_delay: float = DEF
         prompt (AudioPrompt): Audio prompt enum for current state
         repeat_delay (float): Silence in seconds between repeats (see set_audio())
 
-    
     Returns:
         ErrorCode: NORMAL_OPERATION if successful, ERROR_UNKNOWN_IMAGE or ERROR_PYGAME_FAILURE if failed
     """
@@ -467,7 +464,6 @@ def set_image_audio(image: Image, prompt: AudioPrompt, repeat_delay: float = DEF
     if error != ErrorCode.NORMAL_OPERATION:
         return error
     return set_audio(prompt, repeat_delay)
-    
 
 
 def enable_lasers() -> ErrorCode:
@@ -498,7 +494,7 @@ def disable_lasers() -> ErrorCode:
     global _pi
 
     try:
-        error_num = _pi.hardware_PWM(LASER_PIN, 0, 0*LASER_PWM_SCALE)
+        error_num = _pi.hardware_PWM(LASER_PIN, 0, 0)
         if error_num < 0:
             logging.error(f"Failed to disable lasers: {error_num}")
             return ErrorCode.ERROR_PI_DAEMON_FAILURE

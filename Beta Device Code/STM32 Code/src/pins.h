@@ -34,6 +34,13 @@ constexpr PinName LASER_PWM_PIN = PB_14_ALT1;
 constexpr uint32_t STATUS_LED_PIN = PB0;  // green, high = on
 constexpr uint32_t FAULT_LED_PIN = PB1;   // red, high = on
 
+// --- RRC PMM35 battery module, SMBus on the main board's J11, see pmm.cpp ---
+// I2C1, after the rework (J11 pins 2/3 to J2 pins 48/47). Today's board has J11 on the IMUs' I2C3: pass that bus to
+// pmm::init() instead
+constexpr uint32_t PMM_SDA_PIN = PB7;   // I2C1_SDA, J2 pin 48
+constexpr uint32_t PMM_SCL_PIN = PA15;  // I2C1_SCL, J2 pin 47
+constexpr uint32_t PMM_RST_PIN = PC11;  // J2 pin 24 to J11 pin 4. Leave high-impedance: low resets the PMM
+
 // --- Hinge limit switches (main board J7 Knee, J9 Hip, J8 Pad), switches to GND. See sensing::check_hinges() ---
 // TODO: Not fitted yet. They'll confirm each hinge of the frame closed when it was unfolded
 constexpr uint32_t HINGE_SWITCH_PINS[] = {
@@ -44,5 +51,4 @@ constexpr uint32_t HINGE_SWITCH_PINS[] = {
 
 // --- Not used yet ---
 // PE4: PGOOD from the main board's 5 V buck (U4), input
-// PC11: PMM_RST, and I2C3 (above) as SMBus, for the RRC PMM35 battery module on J11. TODO: Not implemented
 // PA1: Force_AIn and PB15: Chest_Switch, not connected on the main board

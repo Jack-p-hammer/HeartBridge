@@ -26,6 +26,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 | `src/actuation.*` | `actuation.py` | Zeroing, compressions, pause, abort, retraction. |
 | `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check. |
 | `src/motor.*` | `moteus_thread.py` | The moteus over FDCAN1. The command loop is `motor::update()`, since there are no threads. |
+| `src/pmm.*` | | The RRC PMM35 battery module over SMBus: the "connected to wall" flag, and the battery's charge, voltage and current. |
 | `src/HMI.*` | `HMI.py` | Screens' images and audio, buttons, lasers. |
 | `src/screens.*` | (pygame) | The RS485 link to the screens: a command queue with replies, retries and errors. |
 | `src/Enums/` | `Enums/` | `ErrorCode`, `CPRState`, `ControlMode`, with names for the prints. |
@@ -48,5 +49,5 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 - **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
 - **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
 - **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
-- **RRC PMM35** (SMBus on J11): not implemented. The battery is read from the moteus.
+- **RRC PMM35** (SMBus on J11): `src/pmm.*` is written but not called yet, so the battery is still read from the moteus. `pmm::init()` and `pmm::update()` go in `main.cpp`. It's meant for J11 on its own bus (I2C1, PB7/PA15), which needs the main board rework; on today's board J11 shares the IMUs' I2C3, which would then have to run at 100 kHz.
 - **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.

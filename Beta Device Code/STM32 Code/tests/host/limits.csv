@@ -1,0 +1,59 @@
+# Limits for run_bench.py. A METRIC passes when min <= value <= max; leave min or max empty for no bound.
+# Values can be decimal or 0x hex. Metrics not listed here are recorded in the results but not judged.
+# Unity's asserts on the board check the hard facts; these limits judge the numbers, so tune them here without
+# reflashing. Datasheet figures are from the STM32G431xx datasheet (DS12589) unless the note says otherwise.
+test,metric,min,max,unit,note
+test_00_identity,dev_id,0x468,0x468,hex,STM32G431/G441 (DBGMCU_IDCODE)
+test_00_identity,flash_kb,128,128,KB,STM32G431VB
+test_00_identity,package,2,2,code,LQFP100 (LL_UTILS_PACKAGETYPE_LQFP100)
+test_00_identity,rdp,0xAA,0xAA,hex,readout protection level 0
+test_00_identity,nswboot0,1,1,bit,BOOT0 comes from the BOOT0 button
+test_00_identity,iwdg_sw,1,1,bit,the watchdog only starts if firmware starts it
+test_00_identity,sysclk_hz,170000000,170000000,Hz,PLL at 170 MHz from the 8 MHz crystal (src/system_clock.cpp)
+test_01_clocks,sysclk_hz,170000000,170000000,Hz,
+test_01_clocks,pclk1_hz,170000000,170000000,Hz,FDCAN's clock: motor.cpp's bit timing assumes it
+test_01_clocks,pclk2_hz,170000000,170000000,Hz,
+test_01_clocks,hse_startup_us,,10000,us,"8 MHz crystals typically start in 1-5 ms; slower means low drive margin (ST AN2867)"
+test_01_clocks,hse_div32_hz,249975,250025,Hz,exactly 250 kHz unless the PLL multipliers are wrong (+/-100 ppm for measurement)
+test_01_clocks,hsi16_hz,15760000,16240000,Hz,"factory-trimmed HSI, about +/-1% at room temperature; off by more means the crystal or the HSI is wrong"
+test_01_clocks,lsi_hz,29500,34000,Hz,LSI datasheet range
+test_02_power_adc,vdda_v,3.20,3.40,V,the 3.3 V rail through FB1
+test_02_power_adc,vbat_v,3.10,3.50,V,VBAT (pin 6) is on the same 3.3 V rail
+test_02_power_adc,vbat_vs_vdda_pct,,3,%,two ADC paths to the same rail should agree
+test_02_power_adc,vrefint_noise_lsb,,4,LSB,standard deviation of 256 VREFINT readings
+test_02_power_adc,die_temp_c,5,70,C,a board on a bench
+test_03_memory,ram_tested_bytes,16384,,bytes,most of the 32 KB is free in this test
+test_03_memory,ram_data_bus_errors,0,0,count,
+test_03_memory,ram_address_errors,0,0,count,
+test_03_memory,ram_march_errors,0,0,count,
+test_04_faults,lsi_hz,29500,34000,Hz,LSI datasheet range
+test_04_faults,iwdg_timeout_ms,85,115,ms,100 ms at 32 kHz; the LSI's range gives about 94-108 ms
+test_04_faults,iwdg_timeout_error_pct,-5,5,%,measured timeout vs the one worked out from the measured LSI
+test_04_faults,fault_bfar,0x60000000,0x60000000,hex,the reserved address the test reads
+test_05_pins,pins_tested,73,73,count,
+test_05_pins,pins_stuck_low,0,0,count,
+test_05_pins,pins_stuck_high,0,0,count,
+test_05_pins,shorted_pairs_low,0,0,count,
+test_05_pins,shorted_pairs_high,0,0,count,
+test_05_pins,status_led_ok,1,1,bit,
+test_05_pins,fault_led_ok,1,1,bit,
+test_06_fdcan,classic_frames_ok,3000,3000,count,
+test_06_fdcan,fd_frames_ok,3000,3000,count,
+test_06_fdcan,fd_brs_frames_ok,3000,3000,count,
+test_06_fdcan,brs_speedup,3,,x,"64 data bytes at 5 Mbps instead of 1 Mbps: about 4x, the arbitration phase stays at 1 Mbps"
+test_06_fdcan,tx_error_count,0,0,count,
+test_06_fdcan,rx_error_count,0,0,count,
+test_06_fdcan,bus_off,0,0,bit,
+test_07_pwm,pwm25_frequency_hz,24750,25250,Hz,HMI.cpp's 25 kHz
+test_07_pwm,pwm50_frequency_hz,24750,25250,Hz,
+test_07_pwm,pwm75_frequency_hz,24750,25250,Hz,
+test_07_pwm,pwm25_duty_pct,23,27,%,
+test_07_pwm,pwm50_duty_pct,48,52,%,
+test_07_pwm,pwm75_duty_pct,73,77,%,
+test_07_pwm,pwm100_steady_high,1,1,bit,HMI.cpp runs the lasers at 100%
+test_07_pwm,disabled_steady_low,1,1,bit,HMI::disable_lasers()
+test_08_usb_cdc,usb_bytes_echoed,65536,65536,bytes,
+test_08_usb_cdc,usb_echo_bytes_ok,65536,65536,bytes,checked by run_bench.py
+test_08_usb_cdc,usb_echo_kib_per_s,50,,KiB/s,"USB full speed; record the first boards' values, then tighten"
+test_08_usb_cdc,crs_sync_ok,1,1,bit,HSI48 trimmed from the host's start-of-frame packets
+test_08_usb_cdc,crs_sync_errors,0,0,bit,

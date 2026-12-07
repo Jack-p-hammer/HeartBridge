@@ -1,0 +1,2 @@
+time,commit,board_uid,test,kind,name,value,unit,min,max,result,detail
+2026-12-07T17:11:34,a876bac-dirty,unknown-board,test_00_identity,error,build_flash,,,,,ERROR,see 20261207-171134_test_00_identity.log

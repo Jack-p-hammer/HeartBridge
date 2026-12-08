@@ -3,5 +3,3 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
-# run_bench.py's raw serial logs. The results CSVs next to them are the boards' test records: commit those
-tests/host/results/logs/

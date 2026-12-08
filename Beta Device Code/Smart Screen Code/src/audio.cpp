@@ -114,9 +114,16 @@ Status _read_wav_header(FILE* file, WavFormat* format) {
                 ESP_LOGE(TAG, "No format before the samples in the .wav");
                 return Status::AUDIO;
             }
+            // The samples, but no more than the file holds, in case the header's size is wrong
             format->data_start = ftell(file);
+            if (format->data_start < 0 || fseek(file, 0, SEEK_END) != 0) {
+                return Status::AUDIO;
+            }
+            const long file_bytes = ftell(file);
+            const uint32_t available = file_bytes > format->data_start ? file_bytes - format->data_start : 0;
+            const uint32_t data_bytes = size < available ? size : available;
             const uint32_t frame_bytes = format->channels * 2;
-            format->data_bytes = size - size % frame_bytes;
+            format->data_bytes = data_bytes - data_bytes % frame_bytes;
             if (format->data_bytes == 0) {
                 ESP_LOGE(TAG, "No samples in the .wav");
                 return Status::AUDIO;

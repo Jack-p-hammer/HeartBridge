@@ -10,6 +10,7 @@ It's a PlatformIO project (Arduino framework, stm32duino core):
 pio run                       # build
 pio run -t upload             # flash over the ST-LINK on the MCU board's DEBUG1 connector
 pio device monitor            # console, over the ST-LINK's virtual COM port at 115200
+pio test -e native            # unit tests on this computer, on fake hardware, see tests/native/README.md
 python tests/host/run_bench.py --tier 0   # real-hardware tests over the ST-LINK, see tests/README_TESTING.md
 ```
 
@@ -34,7 +35,8 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 | `src/pins.h` | the `*_PIN` constants | Every pin, see [PINOUT.md](PINOUT.md). |
 | `src/debug_print.h` | `logging` | `LOG_DEBUG()` ... `LOG_CRITICAL()`. |
 | `src/system_clock.cpp` | | 170 MHz from the 8 MHz crystal, with FDCAN clocked from PCLK1. |
-| `tests/` | `PCB validation/` | Real-hardware tests, flashed and run over the ST-LINK by `tests/host/run_bench.py`, in tiers from the bare MCU board to the full system. See [tests/README_TESTING.md](tests/README_TESTING.md). |
+| `tests/native/` | `tests/` | Unit tests: the port of the Pi's pytest suite, run on this computer against fake hardware with `pio test -e native` (needs a host GCC). See [tests/native/README.md](tests/native/README.md). |
+| `tests/real_hw/`, `tests/host/` | `PCB validation/` | Real-hardware tests, flashed and run over the ST-LINK by `tests/host/run_bench.py`, in tiers from the bare MCU board to the full system. See [tests/README_TESTING.md](tests/README_TESTING.md). |
 | `lib/bench/` | | Shared by the tests: console lines for `run_bench.py`, timing, the board's ID, and HardFault and `Error_Handler()` reports instead of endless loops. |
 
 ## Differences from the Pi code

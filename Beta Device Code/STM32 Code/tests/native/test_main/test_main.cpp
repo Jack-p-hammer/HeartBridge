@@ -1,0 +1,865 @@
+// test_main: main.cpp, the CPR machine's state machine, on whole-module fakes of actuation, HMI, sensing and motor
+// (with_main.h). Ported from the Pi's test_main.py. Dropped with the hardware: the pigpio daemon, pygame's event pump,
+// and the log files (the beta device only prints). The fake clock moves 1 ms per pass of main's loop, so a tick is
+// 20 ms
+#include <unity.h>  // first, so PlatformIO finds Unity for this test
+
+#include "with_main.h"
+
+using fake::Result;
+
+namespace {
+
+constexpr uint32_t TICK_MS = 20;
+
+std::optional<ErrorCode> run_ticks(uint32_t ticks) {
+    return run_main_ms(ticks * TICK_MS);
+}
+
+void assert_states(const std::vector<std::string>& expected) {
+    const std::vector<std::string> states = states_entered();
+    std::string actual;
+    for (const std::string& state : states) {
+        actual += state + " ";
+    }
+    TEST_ASSERT_EQUAL_MESSAGE(expected.size(), states.size(), actual.c_str());
+    for (size_t i = 0; i < expected.size(); i++) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(expected[i].c_str(), states[i].c_str(), actual.c_str());
+    }
+}
+
+// The states entered start with these
+void assert_states_start(const std::vector<std::string>& expected) {
+    const std::vector<std::string> states = states_entered();
+    std::string actual;
+    for (const std::string& state : states) {
+        actual += state + " ";
+    }
+    TEST_ASSERT_TRUE_MESSAGE(states.size() >= expected.size(), actual.c_str());
+    for (size_t i = 0; i < expected.size(); i++) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(expected[i].c_str(), states[i].c_str(), actual.c_str());
+    }
+}
+
+std::string last_state() {
+    const std::vector<std::string> states = states_entered();
+    return states.empty() ? "" : states.back();
+}
+
+// Power-up to the start of UNFOLD_CUT_CLOTHES: INIT_STARTUP, WAIT (dual press), STARTUP
+const std::vector<std::string> TO_UNFOLD = {"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES"};
+// Then with Next pressed and zeroing finishing at once, to COMPRESSION
+const std::vector<std::string> TO_COMPRESSION = {"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES",
+                                                 "ALIGNMENT", "KNEELING", "ZEROING", "COMPRESSION"};
+
+// Pressed on its nth read only (counting from 1), otherwise not
+std::function<Result()> pressed_on_read(int n) {
+    auto reads = std::make_shared<int>(0);
+    return [reads, n] { return Result{ErrorCode::NORMAL_OPERATION, ++*reads == n}; };
+}
+
+// Returns error on its nth call only, otherwise success
+std::function<ErrorCode()> error_on_call(int n, ErrorCode error) {
+    auto calls = std::make_shared<int>(0);
+    return [calls, n, error] { return ++*calls == n ? error : ErrorCode::NORMAL_OPERATION; };
+}
+
+bool entered(const std::string& call) {
+    return call_index(call) >= 0;
+}
+
+// The draw_timer() seconds, with "run" where each run of compressions starts
+std::vector<std::string> timer_events() {
+    std::vector<std::string> events;
+    for (const std::string& call : fake::modules.calls) {
+        if (call == "HMI::set_image_audio(COMPRESSION)") {
+            events.push_back("run");
+        } else if (call.rfind("HMI::draw_timer(", 0) == 0) {
+            events.push_back(call.substr(16, call.size() - 17));
+        }
+    }
+    return events;
+}
+
+void assert_events_start(const std::vector<std::string>& expected, const std::vector<std::string>& events) {
+    std::string actual;
+    for (const std::string& event : events) {
+        actual += event + " ";
+    }
+    TEST_ASSERT_TRUE_MESSAGE(events.size() >= expected.size(), actual.c_str());
+    for (size_t i = 0; i < expected.size(); i++) {
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(expected[i].c_str(), events[i].c_str(), actual.c_str());
+    }
+}
+
+}  // namespace
+
+void setUp() {
+    reset_fakes();
+    reset_main_fakes();
+}
+
+void tearDown() {}
+
+// --- Routing tables ---
+
+void test_error_state_map_routes_expected_errors_to_states() {
+    const struct {
+        ErrorCode error;
+        std::optional<CPRState> state;
+    } routes[] = {
+        {ErrorCode::ERROR_INIT_FAILURE, CPRState::ABORT},
+        {ErrorCode::ERROR_SENSOR_FAILURE, CPRState::ABORT},
+        {ErrorCode::ERROR_IMU_KNEEL_FAILURE, CPRState::KNEEL_FAILURE},
+        {ErrorCode::ERROR_ZEROING_FAILURE, CPRState::ABORT},
+        {ErrorCode::ERROR_LOW_BATTERY, CPRState::ABORT},
+        {ErrorCode::ERROR_MOTOR_FAILURE, CPRState::ABORT},
+        {ErrorCode::ERROR_SCREEN_FAILURE, CPRState::ABORT},
+        // Not routed: success, results, and the fatal errors
+        {ErrorCode::NORMAL_OPERATION, std::nullopt},
+        {ErrorCode::ZEROING_FINISHED, std::nullopt},
+        {ErrorCode::EXIT_UNKNOWN, std::nullopt},
+        {ErrorCode::ERROR_UNKNOWN_IMAGE, std::nullopt},
+    };
+    for (const auto& route : routes) {
+        const std::optional<CPRState> routed = _routed_state(route.error);
+        TEST_ASSERT_EQUAL_MESSAGE(route.state.has_value(), routed.has_value(), error_name(route.error));
+        if (route.state) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(state_name(*route.state), state_name(*routed), error_name(route.error));
+        }
+    }
+}
+
+void test_fatal_errors_contains_expected_terminal_codes() {
+    const ErrorCode all[] = {
+#define X(name) ErrorCode::name,
+        ERROR_CODE_LIST(X)
+#undef X
+        ErrorCode::NORMAL_OPERATION,
+    };
+    for (ErrorCode error : all) {
+        const bool fatal = error == ErrorCode::EXIT_UNKNOWN || error == ErrorCode::ERROR_UNKNOWN_IMAGE;
+        TEST_ASSERT_EQUAL_MESSAGE(fatal, _is_fatal(error), error_name(error));
+        // Every error is either fatal or routed somewhere, except the non-errors
+        if (error != ErrorCode::NORMAL_OPERATION && error != ErrorCode::ZEROING_FINISHED) {
+            TEST_ASSERT_TRUE_MESSAGE(fatal || _routed_state(error).has_value(), error_name(error));
+        }
+    }
+}
+
+// --- Start-up ---
+
+void test_main_starts_by_initializing_everything_in_order_then_waits() {
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    TEST_ASSERT_FALSE(run_ticks(5).has_value());
+    const std::vector<std::string> init = {"actuation::init_motor", "HMI::init_HMI", "sensing::init_sensors",
+                                           "sensing::battery_check"};
+    TEST_ASSERT_TRUE(std::vector<std::string>(fake::modules.calls.begin(), fake::modules.calls.begin() + 4) == init);
+    // The buttons' GPIO isn't set up yet in INIT_STARTUP, so they're only touched once WAIT starts
+    TEST_ASSERT_EQUAL_STRING("HMI::disable_next_button", fake::modules.calls[4].c_str());
+    assert_states({"INIT_STARTUP", "WAIT"});
+}
+
+void test_main_routes_each_init_failure_to_abort() {
+    const struct {
+        std::function<ErrorCode()> fake::MainModules::*step;
+        ErrorCode error;
+        int calls_made;  // of the 4 init steps
+    } failures[] = {
+        {&fake::MainModules::init_motor, ErrorCode::ERROR_INIT_FAILURE, 1},
+        {&fake::MainModules::init_HMI, ErrorCode::ERROR_INIT_FAILURE, 2},
+        {&fake::MainModules::init_sensors, ErrorCode::ERROR_INIT_FAILURE, 3},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_LOW_BATTERY, 4},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_MOTOR_FAILURE, 4},
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        const ErrorCode error = failure.error;
+        fake::modules.*(failure.step) = [error] { return error; };
+
+        TEST_ASSERT_FALSE(run_ticks(5).has_value());
+        assert_states({"INIT_STARTUP", "ABORT"});
+        const int init_calls = count_calls("actuation::init_motor") + count_calls("HMI::init_HMI") +
+                               count_calls("sensing::init_sensors") + count_calls("sensing::battery_check");
+        TEST_ASSERT_EQUAL(failure.calls_made, init_calls);
+        TEST_ASSERT_EQUAL(1, count_logs("WARNING", (std::string("Error occurred: ") + error_name(error) +
+                                                    ", forcing state to ABORT").c_str()));
+    }
+}
+
+// --- ABORT ---
+
+void test_main_abort_retracts_shows_abort_and_lights_the_fault_led() {
+    fake::modules.init_sensors = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    run_ticks(5);
+
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::set_image_audio(ABORT)"));
+    TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[FAULT_LED_PIN]);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Abort state tripped"));
+    // Retracting every tick from the one after INIT_STARTUP's failure (which doesn't wait out its tick)
+    TEST_ASSERT_EQUAL(5, count_calls("actuation::retract_plunger"));
+}
+
+void test_main_abort_state_is_terminal() {
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    cascade();  // every button pressed, every read
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };  // home
+
+    TEST_ASSERT_FALSE(run_ticks(100).has_value());
+    assert_states({"INIT_STARTUP", "ABORT"});
+}
+
+void test_main_motor_and_screen_checks_are_skipped_in_init_startup_and_abort() {
+    int checks = 0;
+    fake::modules.check_motor = [&checks] {
+        checks++;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    int screen_checks = 0;
+    fake::modules.check_screens = [&screen_checks] {
+        screen_checks++;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_ticks(6);
+    TEST_ASSERT_EQUAL(5, checks);  // every tick but INIT_STARTUP's
+    TEST_ASSERT_EQUAL(5, screen_checks);
+
+    // Straight to ABORT: never checked
+    setUp();
+    checks = 0;
+    screen_checks = 0;
+    fake::modules.check_motor = [&checks] {
+        checks++;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.check_screens = [&screen_checks] {
+        screen_checks++;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    run_ticks(20);
+    TEST_ASSERT_EQUAL(0, checks);
+    TEST_ASSERT_EQUAL(0, screen_checks);
+}
+
+void test_main_abort_keeps_retracting_every_tick_after_retract_failures() {
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    std::vector<uint32_t> retract_ms;
+    fake::modules.retract_plunger = [&retract_ms] {
+        retract_ms.push_back(fake::now_ms);
+        return Result{ErrorCode::ERROR_MOTOR_FAILURE, false};
+    };
+
+    run_ticks(10);
+    assert_states({"INIT_STARTUP", "ABORT"});
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));  // setup doesn't re-run
+    TEST_ASSERT_EQUAL(10, retract_ms.size());
+    for (size_t i = 1; i < retract_ms.size(); i++) {
+        TEST_ASSERT_EQUAL_UINT32(TICK_MS, retract_ms[i] - retract_ms[i - 1]);  // the tick still waits
+    }
+}
+
+void test_main_abort_setup_fatal_error_exits() {
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.set_image_audio = [](HMI::Image image, HMI::AudioPrompt) {
+        return image == HMI::Image::ABORT ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
+    };
+    const std::optional<ErrorCode> result = run_ticks(10);
+    TEST_ASSERT_TRUE(result.has_value());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_UNKNOWN_IMAGE, *result);
+}
+
+// --- Fatal errors ---
+
+void test_main_exits_on_unknown_image() {
+    cascade(true, false);  // into COMPRESSION, and stays
+    fake::modules.check_screens = [] {
+        return fake::now_ms > 400 ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
+    };
+    const std::optional<ErrorCode> result = run_ticks(50);
+    TEST_ASSERT_TRUE(result.has_value());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_UNKNOWN_IMAGE, *result);
+    TEST_ASSERT_FALSE(entered("HMI::set_image_audio(ABORT)"));  // not routed to ABORT
+}
+
+void test_setup_aborts_the_motor_on_a_fatal_error_then_halts_servicing_it() {
+    fake::modules.check_screens = [] {
+        return fake::now_ms > 100 ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.stop_at_ms = 5000;
+    try {
+        setup();
+    } catch (const StopMainLoop&) {
+    }
+
+    TEST_ASSERT_TRUE(fake::console_begun);
+    TEST_ASSERT_EQUAL(1, count_logs("CRITICAL", "Fatal error: ERROR_UNKNOWN_IMAGE"));
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
+    TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "Motor successfully aborted"));
+    TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[FAULT_LED_PIN]);
+    TEST_ASSERT_EQUAL(LOW, fake::pin_levels[STATUS_LED_PIN]);
+    TEST_ASSERT_EQUAL(OUTPUT, fake::pin_modes[STATUS_LED_PIN]);
+    TEST_ASSERT_EQUAL(OUTPUT, fake::pin_modes[FAULT_LED_PIN]);
+    // Halted servicing the motor until the stop: motor::update() ran the clock all the way
+    TEST_ASSERT_EQUAL_UINT32(5000, fake::now_ms);
+}
+
+void test_setup_reports_a_failed_motor_abort() {
+    fake::modules.check_screens = [] {
+        return fake::now_ms > 100 ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.abort_compressions = [] { return ErrorCode::ERROR_MOTOR_FAILURE; };
+    fake::modules.stop_at_ms = 1000;
+    try {
+        setup();
+    } catch (const StopMainLoop&) {
+    }
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Motor abort failed"));
+}
+
+// --- Failures mid-run ---
+
+void test_main_motor_or_screen_failure_routes_to_abort_from_any_state() {
+    for (int screen = 0; screen < 2; screen++) {
+        setUp();
+        cascade(true, false);  // into COMPRESSION, and stays
+        auto check = [] {
+            return fake::now_ms > 400 ? ErrorCode::ERROR_MOTOR_FAILURE : ErrorCode::NORMAL_OPERATION;
+        };
+        if (screen) {
+            fake::modules.check_screens = [] {
+                return fake::now_ms > 400 ? ErrorCode::ERROR_SCREEN_FAILURE : ErrorCode::NORMAL_OPERATION;
+            };
+        } else {
+            fake::modules.check_motor = check;
+        }
+        TEST_ASSERT_FALSE(run_ticks(30).has_value());
+        std::vector<std::string> expected = TO_COMPRESSION;
+        expected.push_back("ABORT");
+        assert_states(expected);
+    }
+}
+
+// --- WAIT ---
+
+void test_main_wait_clears_screen_and_waits_for_a_dual_press() {
+    fake::modules.both_buttons_pressed = pressed_on_read(10);  // on WAIT's 10th tick
+    run_ticks(15);
+    assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES"});
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::clear_screen"));
+    // Both buttons on every WAIT tick for the dual press (Pause only there)
+    TEST_ASSERT_EQUAL(10, count_calls("HMI::enable_pause_button"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Next and Pause pressed together, starting"));
+}
+
+void test_main_wait_buttons_wait_for_audio() {
+    fake::modules.audio_finished = [] { return false; };  // the last prompt never finishes
+    run_ticks(10);
+    assert_states({"INIT_STARTUP", "WAIT"});
+    TEST_ASSERT_FALSE(entered("HMI::enable_next_button"));
+    TEST_ASSERT_FALSE(entered("HMI::enable_pause_button"));
+}
+
+void test_main_wait_clear_screen_failure_routes_to_abort() {
+    fake::modules.clear_screen = [] { return ErrorCode::ERROR_SCREEN_FAILURE; };
+    run_ticks(5);
+    assert_states({"INIT_STARTUP", "WAIT", "ABORT"});
+}
+
+// --- The flow ---
+
+void test_main_flows_through_every_state_to_compression_and_pause() {
+    cascade();
+    run_ticks(11);
+    assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES", "ALIGNMENT", "KNEELING", "ZEROING",
+                   "COMPRESSION", "PAUSE", "COMPRESSION", "PAUSE"});
+}
+
+void test_main_startup_waits_for_its_audio() {
+    // STARTUP's prompt plays until 500 ms
+    bool startup_playing = false;
+    uint32_t unfold_ms = 0;
+    fake::modules.audio_finished = [&startup_playing] { return !startup_playing || fake::now_ms >= 500; };
+    fake::modules.set_image_audio = [&startup_playing, &unfold_ms](HMI::Image image, HMI::AudioPrompt) {
+        startup_playing = startup_playing || image == HMI::Image::STARTUP;
+        if (image == HMI::Image::UNFOLD_1) {
+            unfold_ms = fake::now_ms;
+        }
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_ticks(40);
+    assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES"});
+    TEST_ASSERT_TRUE(unfold_ms >= 500);
+    TEST_ASSERT_TRUE(unfold_ms < 500 + 2 * TICK_MS);
+}
+
+void test_main_unfold_checks_the_hinges_on_next() {
+    cascade(true, false, ErrorCode::NORMAL_OPERATION);
+    run_ticks(5);
+    TEST_ASSERT_EQUAL(1, count_calls("sensing::check_hinges"));
+    TEST_ASSERT_TRUE(call_index("sensing::check_hinges") < call_index("HMI::set_image_audio(ALIGNMENT)"));
+
+    setUp();
+    cascade(true, false, ErrorCode::NORMAL_OPERATION);
+    fake::modules.check_hinges = [] { return ErrorCode::ERROR_SENSOR_FAILURE; };
+    run_ticks(6);
+    assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES", "ABORT"});
+}
+
+void test_main_unfold_animation_cycles_frames_without_restarting_audio() {
+    // Into UNFOLD_CUT_CLOTHES at the start of the 4th tick, then 4 frames' time
+    run_main_ms(3 * TICK_MS + 4 * 500 + 2 * TICK_MS);
+
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::set_image_audio(UNFOLD_1)"));
+    std::vector<std::string> frames;
+    for (const std::string& call : fake::modules.calls) {
+        if (call.rfind("HMI::set_image(", 0) == 0) {
+            frames.push_back(call);
+        }
+    }
+    const std::vector<std::string> expected = {"HMI::set_image(UNFOLD_2)", "HMI::set_image(UNFOLD_3)",
+                                               "HMI::set_image(UNFOLD_4)", "HMI::set_image(UNFOLD_1)"};
+    TEST_ASSERT_TRUE(frames == expected);
+}
+
+void test_main_alignment_lasers_on_at_entry_and_off_on_next() {
+    cascade(true, false, ErrorCode::NORMAL_OPERATION);
+    run_ticks(8);
+    const int on = call_index("HMI::enable_lasers");
+    const int off = call_index("HMI::disable_lasers");
+    TEST_ASSERT_TRUE(on >= 0 && off > on);
+    TEST_ASSERT_TRUE(on < call_index("HMI::set_image_audio(ALIGNMENT)"));
+    TEST_ASSERT_TRUE(off < call_index("HMI::set_image_audio(KNEELING)"));
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::enable_lasers"));
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::disable_lasers"));
+}
+
+void test_main_buttons_wait_for_audio_before_enabling() {
+    // UNFOLD_CUT_CLOTHES, ALIGNMENT, KNEELING and KNEEL_FAILURE each enable Next only once their prompt has played
+    bool audio_done = true;
+    fake::modules.audio_finished = [&audio_done] { return audio_done; };
+    fake::modules.set_image_audio = [&audio_done](HMI::Image image, HMI::AudioPrompt) {
+        audio_done = image == HMI::Image::STARTUP;  // STARTUP's finishes at once, the rest don't
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    cascade(true, false);
+    run_ticks(30);
+    TEST_ASSERT_EQUAL_STRING("UNFOLD_CUT_CLOTHES", last_state().c_str());
+    const int unfold = call_index("HMI::set_image_audio(UNFOLD_1)");
+    TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_next_button", unfold));
+}
+
+void test_main_every_state_change_disables_both_buttons() {
+    cascade();
+    run_ticks(11);
+    const std::vector<std::string> states = states_entered();
+    TEST_ASSERT_EQUAL(11, states.size());
+    // Every entry but INIT_STARTUP's
+    TEST_ASSERT_EQUAL(10, count_calls("HMI::disable_next_button"));
+    TEST_ASSERT_EQUAL(10, count_calls("HMI::disable_pause_button"));
+}
+
+// --- ZEROING ---
+
+void test_main_zeroing_stays_while_not_finished() {
+    cascade(true, true, ErrorCode::NORMAL_OPERATION);
+    run_ticks(20);
+    TEST_ASSERT_EQUAL_STRING("ZEROING", last_state().c_str());
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::init_zeroing"));
+    TEST_ASSERT_EQUAL(14, count_calls("actuation::zeroing"));  // every tick from the 7th
+    TEST_ASSERT_TRUE(call_index("HMI::set_image_audio(ZEROING)") < call_index("actuation::init_zeroing"));
+}
+
+void test_main_zeroing_finished_zeroes_then_compresses() {
+    cascade(true, false);
+    run_ticks(8);
+    assert_states(TO_COMPRESSION);
+    TEST_ASSERT_EQUAL(1, count_calls("sensing::zero_position"));
+    TEST_ASSERT_TRUE(call_index("sensing::zero_position") < call_index("actuation::init_compressions"));
+}
+
+void test_main_zeroing_failures_route_by_their_error() {
+    const struct {
+        std::function<ErrorCode()> fake::MainModules::*step;
+        ErrorCode error;
+        const char* state;
+    } failures[] = {
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_ZEROING_FAILURE, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
+        {&fake::MainModules::zero_position, ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
+        {&fake::MainModules::init_zeroing, ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        cascade(true, false);
+        const ErrorCode error = failure.error;
+        fake::modules.*(failure.step) = [error] { return error; };
+        run_ticks(8);
+        std::vector<std::string> expected(TO_COMPRESSION.begin(), TO_COMPRESSION.end() - 1);
+        expected.push_back(failure.state);
+        assert_states_start(expected);  // KNEEL_FAILURE moves on to ALIGNMENT with Next held
+    }
+}
+
+// --- COMPRESSION ---
+
+void test_main_compression_to_pause_on_pause_button() {
+    cascade(true, false);
+    fake::modules.pause_button_pressed = pressed_on_read(3);
+    run_ticks(12);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);
+    TEST_ASSERT_EQUAL(3, count_calls("actuation::compressions"));
+}
+
+void test_main_compression_does_not_pause_on_next_alone() {
+    cascade(true, false);
+    run_ticks(30);
+    assert_states(TO_COMPRESSION);
+    TEST_ASSERT_EQUAL(23, count_calls("actuation::compressions"));  // every tick from the 8th
+}
+
+void test_main_compression_pause_has_no_audio_lockout() {
+    // Compression's prompt never finishes, and Pause still works straight away
+    fake::modules.audio_finished = [] { return !entered("HMI::set_image_audio(COMPRESSION)"); };
+    cascade(true, false);
+    fake::modules.pause_button_pressed = pressed_on_read(1);
+    run_ticks(12);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);
+    // Pause turned on at entry, before the prompt starts
+    const int compression = call_index("HMI::set_image_audio(COMPRESSION)");
+    TEST_ASSERT_EQUAL_STRING("HMI::enable_pause_button", fake::modules.calls[compression - 1].c_str());
+}
+
+void test_main_compression_restarts_waveform_on_every_entry() {
+    cascade();
+    run_ticks(15);
+    const std::vector<std::string> states = states_entered();
+    const int entries = static_cast<int>(std::count(states.begin(), states.end(), "COMPRESSION"));
+    TEST_ASSERT_TRUE(entries >= 3);
+    TEST_ASSERT_EQUAL(entries, count_calls("actuation::init_compressions"));
+}
+
+void test_main_compression_failures_route_by_their_error() {
+    const struct {
+        ErrorCode error;
+        const char* state;
+    } failures[] = {
+        {ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
+        {ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
+        {ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        cascade(true, false);
+        fake::modules.compressions = error_on_call(2, failure.error);
+        run_ticks(10);
+        std::vector<std::string> expected = TO_COMPRESSION;
+        expected.push_back(failure.state);
+        assert_states_start(expected);
+    }
+}
+
+// --- PAUSE ---
+
+void test_main_pause_holds_at_zeroed_position_and_resumes_on_pause() {
+    cascade();
+    run_ticks(10);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"PAUSE", "COMPRESSION"});
+    assert_states(expected);
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));
+    TEST_ASSERT_FALSE(entered("actuation::abort_compressions"));
+    TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "Device Paused"));
+}
+
+void test_main_pause_does_not_resume_on_next_alone() {
+    cascade(true, false);
+    fake::modules.pause_button_pressed = pressed_on_read(1);  // pauses, then never again
+    run_ticks(30);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);
+}
+
+void test_main_pause_resume_waits_for_audio() {
+    fake::modules.audio_finished = [] { return !entered("HMI::set_image_audio(PAUSE)"); };
+    cascade();
+    run_ticks(30);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);
+    const int pause = call_index("HMI::set_image_audio(PAUSE)");
+    TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_pause_button", pause));
+}
+
+void test_main_pause_dual_press_resets_to_wait() {
+    cascade();
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    auto retracts = std::make_shared<int>(0);
+    fake::modules.retract_plunger = [retracts] { return Result{ErrorCode::NORMAL_OPERATION, ++*retracts >= 3}; };
+    run_ticks(15);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"PAUSE", "RESET_DEVICE", "WAIT", "STARTUP"});
+    assert_states_start(expected);
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
+    TEST_ASSERT_TRUE(count_calls("actuation::retract_plunger") >= 3);
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Next and Pause pressed together, resetting device"));
+    // Dual press read first: Pause's own reader isn't read on that tick, so letting go can't unpause
+}
+
+void test_main_reset_device_stays_until_the_plunger_is_home() {
+    cascade();
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    run_ticks(30);  // retract_plunger() never home by default
+    TEST_ASSERT_EQUAL_STRING("RESET_DEVICE", last_state().c_str());
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
+}
+
+void test_main_pause_failures_route_by_their_error() {
+    const struct {
+        ErrorCode error;
+        const char* state;
+    } failures[] = {
+        {ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
+        {ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
+        {ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        cascade(true, true);
+        fake::modules.pause_compressions = error_on_call(1, failure.error);
+        run_ticks(12);
+        std::vector<std::string> expected = TO_COMPRESSION;
+        expected.insert(expected.end(), {"PAUSE", failure.state});
+        assert_states_start(expected);
+    }
+}
+
+// --- KNEEL_FAILURE ---
+
+void test_main_kneel_failure_pauses_and_goes_to_alignment_on_next() {
+    cascade(true, false);
+    fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
+    // The kneel failure that got here is still showing when it pauses
+    fake::modules.pause_compressions = [] { return ErrorCode::ERROR_IMU_KNEEL_FAILURE; };
+    run_ticks(11);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"KNEEL_FAILURE", "ALIGNMENT", "KNEELING"});
+    assert_states_start(expected);
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::set_image_audio(KNEEL_FAILURE)"));
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Kneel failure tripped"));
+}
+
+void test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring() {
+    cascade(true, false);
+    auto compressions = std::make_shared<int>(0);
+    fake::modules.compressions = [compressions] {
+        return ++*compressions == 1 ? ErrorCode::ERROR_IMU_KNEEL_FAILURE : ErrorCode::NORMAL_OPERATION;
+    };
+    // Next pressed through to COMPRESSION, then not
+    auto next_reads = std::make_shared<int>(0);
+    fake::modules.next_button_pressed = [next_reads] { return Result{ErrorCode::NORMAL_OPERATION, ++*next_reads <= 3}; };
+    run_ticks(40);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("KNEEL_FAILURE");
+    assert_states(expected);
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));  // only at entry
+}
+
+void test_main_kneel_failure_other_pause_failure_routes_to_abort() {
+    cascade(true, false);
+    fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
+    fake::modules.pause_compressions = [] { return ErrorCode::ERROR_SENSOR_FAILURE; };
+    run_ticks(12);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"KNEEL_FAILURE", "ABORT"});
+    assert_states(expected);
+}
+
+// --- CPR timer ---
+
+void test_main_cpr_timer_holds_while_paused_and_resumes_from_total() {
+    cascade();
+    // Each compressions tick takes a second; a pause takes 5 s, which mustn't count
+    fake::modules.compressions = [] {
+        fake::now_ms += 999;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.pause_compressions = [] {
+        fake::now_ms += 5000;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    // Pressed on the 3rd compressions tick of each run, then on PAUSE's first read to resume
+    auto reads = std::make_shared<int>(0);
+    fake::modules.pause_button_pressed = [reads] {
+        ++*reads;
+        return Result{ErrorCode::NORMAL_OPERATION, *reads % 4 == 3 || *reads % 4 == 0};
+    };
+    run_main_ms(30000);
+
+    // Run 1: 3 ticks (0, 1, 2 s in), banking 3 s. Run 2 picks up from 3 s, not 0 and not 8
+    assert_events_start({"run", "0", "1", "2", "run", "3", "4", "5", "run", "6"}, timer_events());
+}
+
+void test_main_cpr_timer_redraws_only_when_second_changes() {
+    cascade(true, false);
+    run_main_ms(7 * TICK_MS + 2500);  // COMPRESSION from the 8th tick, for about 2.4 s
+    assert_events_start({"run", "0", "1", "2"}, timer_events());
+    TEST_ASSERT_EQUAL(4, timer_events().size());
+}
+
+void test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total() {
+    cascade(true, false);
+    auto compressions = std::make_shared<int>(0);
+    fake::modules.compressions = [compressions] {
+        fake::now_ms += 999;
+        return ++*compressions == 3 ? ErrorCode::ERROR_IMU_KNEEL_FAILURE : ErrorCode::NORMAL_OPERATION;
+    };
+    fake::modules.pause_compressions = [] {
+        fake::now_ms += 5000;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_main_ms(30000);
+
+    // Run 1 draws 0 and 1, then its 3rd tick's kneel failure banks 3 s. Re-aligned and zeroed, run 2 picks up from 3 s
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"KNEEL_FAILURE", "ALIGNMENT", "KNEELING", "ZEROING", "COMPRESSION"});
+    assert_states_start(expected);
+    assert_events_start({"run", "0", "1", "run", "3", "4"}, timer_events());
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "CPR stopped by kneel failure at 3.0 s total"));
+}
+
+void test_main_reset_device_zeroes_cpr_timer() {
+    cascade();
+    fake::modules.compressions = [] {
+        fake::now_ms += 999;
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    // Paused on the 2nd compressions tick, then the dual press resets; home straight away
+    fake::modules.pause_button_pressed = pressed_on_read(2);
+    auto both_reads = std::make_shared<int>(0);
+    fake::modules.both_buttons_pressed = [both_reads] {
+        ++*both_reads;
+        return Result{ErrorCode::NORMAL_OPERATION, *both_reads == 1 || *both_reads == 2 || *both_reads == 3};
+    };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    run_main_ms(20000);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"PAUSE", "RESET_DEVICE", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES", "ALIGNMENT",
+                                     "KNEELING", "ZEROING", "COMPRESSION"});
+    assert_states_start(expected);
+    assert_events_start({"run", "0", "1", "run", "0", "1"}, timer_events());
+}
+
+// --- Loop timing and the status LED ---
+
+void test_main_waits_out_the_rest_of_each_tick() {
+    cascade(true, true, ErrorCode::NORMAL_OPERATION);  // stays zeroing
+    std::vector<uint32_t> zeroing_ms;
+    fake::modules.zeroing = [&zeroing_ms] {
+        zeroing_ms.push_back(fake::now_ms);
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_ticks(15);
+    TEST_ASSERT_TRUE(zeroing_ms.size() > 5);
+    for (size_t i = 1; i < zeroing_ms.size(); i++) {
+        TEST_ASSERT_EQUAL_UINT32(TICK_MS, zeroing_ms[i] - zeroing_ms[i - 1]);
+    }
+}
+
+void test_main_doesnt_wait_after_a_tick_that_overran() {
+    cascade(true, true, ErrorCode::NORMAL_OPERATION);
+    std::vector<uint32_t> zeroing_ms;
+    fake::modules.zeroing = [&zeroing_ms] {
+        zeroing_ms.push_back(fake::now_ms);
+        fake::now_ms += 30;  // a 30 ms zeroing tick
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_main_ms(600);
+    TEST_ASSERT_TRUE(zeroing_ms.size() > 5);
+    for (size_t i = 1; i < zeroing_ms.size(); i++) {
+        TEST_ASSERT_EQUAL_UINT32(30 + 1, zeroing_ms[i] - zeroing_ms[i - 1]);  // the overrun plus one pass, no wait
+    }
+}
+
+void test_main_status_led_blinks_while_the_loop_runs() {
+    run_main_ms(740);  // last pass at 739 ms
+    TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[STATUS_LED_PIN]);
+    run_main_ms(500);  // last pass at 1239 ms
+    TEST_ASSERT_EQUAL(LOW, fake::pin_levels[STATUS_LED_PIN]);
+    run_main_ms(500);
+    TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[STATUS_LED_PIN]);
+}
+
+void test_main_motor_and_screens_are_serviced_on_every_pass() {
+    // The fake motor::update() is the clock, so a tick of 20 ms is 20 passes: one per millisecond of the tick
+    run_ticks(3);
+    TEST_ASSERT_EQUAL_UINT32(3 * TICK_MS, fake::now_ms);
+    TEST_ASSERT_EQUAL_UINT32(20, LOOP_TICK_MS);
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_error_state_map_routes_expected_errors_to_states);
+    RUN_TEST(test_fatal_errors_contains_expected_terminal_codes);
+    RUN_TEST(test_main_starts_by_initializing_everything_in_order_then_waits);
+    RUN_TEST(test_main_routes_each_init_failure_to_abort);
+    RUN_TEST(test_main_abort_retracts_shows_abort_and_lights_the_fault_led);
+    RUN_TEST(test_main_abort_state_is_terminal);
+    RUN_TEST(test_main_motor_and_screen_checks_are_skipped_in_init_startup_and_abort);
+    RUN_TEST(test_main_abort_keeps_retracting_every_tick_after_retract_failures);
+    RUN_TEST(test_main_abort_setup_fatal_error_exits);
+    RUN_TEST(test_main_exits_on_unknown_image);
+    RUN_TEST(test_setup_aborts_the_motor_on_a_fatal_error_then_halts_servicing_it);
+    RUN_TEST(test_setup_reports_a_failed_motor_abort);
+    RUN_TEST(test_main_motor_or_screen_failure_routes_to_abort_from_any_state);
+    RUN_TEST(test_main_wait_clears_screen_and_waits_for_a_dual_press);
+    RUN_TEST(test_main_wait_buttons_wait_for_audio);
+    RUN_TEST(test_main_wait_clear_screen_failure_routes_to_abort);
+    RUN_TEST(test_main_flows_through_every_state_to_compression_and_pause);
+    RUN_TEST(test_main_startup_waits_for_its_audio);
+    RUN_TEST(test_main_unfold_checks_the_hinges_on_next);
+    RUN_TEST(test_main_unfold_animation_cycles_frames_without_restarting_audio);
+    RUN_TEST(test_main_alignment_lasers_on_at_entry_and_off_on_next);
+    RUN_TEST(test_main_buttons_wait_for_audio_before_enabling);
+    RUN_TEST(test_main_every_state_change_disables_both_buttons);
+    RUN_TEST(test_main_zeroing_stays_while_not_finished);
+    RUN_TEST(test_main_zeroing_finished_zeroes_then_compresses);
+    RUN_TEST(test_main_zeroing_failures_route_by_their_error);
+    RUN_TEST(test_main_compression_to_pause_on_pause_button);
+    RUN_TEST(test_main_compression_does_not_pause_on_next_alone);
+    RUN_TEST(test_main_compression_pause_has_no_audio_lockout);
+    RUN_TEST(test_main_compression_restarts_waveform_on_every_entry);
+    RUN_TEST(test_main_compression_failures_route_by_their_error);
+    RUN_TEST(test_main_pause_holds_at_zeroed_position_and_resumes_on_pause);
+    RUN_TEST(test_main_pause_does_not_resume_on_next_alone);
+    RUN_TEST(test_main_pause_resume_waits_for_audio);
+    RUN_TEST(test_main_pause_dual_press_resets_to_wait);
+    RUN_TEST(test_main_reset_device_stays_until_the_plunger_is_home);
+    RUN_TEST(test_main_pause_failures_route_by_their_error);
+    RUN_TEST(test_main_kneel_failure_pauses_and_goes_to_alignment_on_next);
+    RUN_TEST(test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring);
+    RUN_TEST(test_main_kneel_failure_other_pause_failure_routes_to_abort);
+    RUN_TEST(test_main_cpr_timer_holds_while_paused_and_resumes_from_total);
+    RUN_TEST(test_main_cpr_timer_redraws_only_when_second_changes);
+    RUN_TEST(test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total);
+    RUN_TEST(test_main_reset_device_zeroes_cpr_timer);
+    RUN_TEST(test_main_waits_out_the_rest_of_each_tick);
+    RUN_TEST(test_main_doesnt_wait_after_a_tick_that_overran);
+    RUN_TEST(test_main_status_led_blinks_while_the_loop_runs);
+    RUN_TEST(test_main_motor_and_screens_are_serviced_on_every_pass);
+    return UNITY_END();
+}

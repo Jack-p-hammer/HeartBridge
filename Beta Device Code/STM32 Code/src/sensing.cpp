@@ -217,15 +217,15 @@ Vec3 _cross(const Vec3& a, const Vec3& b) {
 }
 
 
-// Check an IMU's IMU_DEVICE_AXES are unit length, perpendicular and right-handed (to within IMU_MOUNT_TOLERANCE), so a
-// mistyped set fails init instead of skewing the shove check
-ErrorCode _check_imu_device_axes(int index) {
-    const Vec3& device_x = IMU_DEVICE_AXES[index][0];
-    const Vec3& device_y = IMU_DEVICE_AXES[index][1];
-    const Vec3& device_z = IMU_DEVICE_AXES[index][2];
+// Check an IMU's device axes (its row of IMU_DEVICE_AXES) are unit length, perpendicular and right-handed (to within
+// IMU_MOUNT_TOLERANCE), so a mistyped set fails init instead of skewing the shove check
+ErrorCode _check_imu_device_axes(const Vec3 (&axes)[3], const char* imu_name) {
+    const Vec3& device_x = axes[0];
+    const Vec3& device_y = axes[1];
+    const Vec3& device_z = axes[2];
     // Written so NaN fails too
     bool unit_length = true;
-    for (const Vec3& axis : IMU_DEVICE_AXES[index]) {
+    for (const Vec3& axis : axes) {
         unit_length = unit_length && fabsf(sqrtf(_dot(axis, axis)) - 1.0f) <= IMU_MOUNT_TOLERANCE;
     }
     const bool perpendicular = fabsf(_dot(device_x, device_y)) <= IMU_MOUNT_TOLERANCE &&
@@ -234,7 +234,7 @@ ErrorCode _check_imu_device_axes(int index) {
     const bool right_handed = _dot(_cross(device_x, device_y), device_z) >= 1.0f - IMU_MOUNT_TOLERANCE;
     if (!(unit_length && perpendicular && right_handed)) {
         LOG_ERROR("IMU %s's IMU_DEVICE_AXES (sensing.cpp) aren't unit length, perpendicular, right-handed axes",
-                  IMU_NAMES[index]);
+                  imu_name);
         return ErrorCode::ERROR_INIT_FAILURE;
     }
     return ErrorCode::NORMAL_OPERATION;
@@ -506,7 +506,7 @@ ErrorCode init_sensors() {
             return error;
         }
         // Device axes, for the shove check
-        error = _check_imu_device_axes(index);
+        error = _check_imu_device_axes(IMU_DEVICE_AXES[index], IMU_NAMES[index]);
         if (error != ErrorCode::NORMAL_OPERATION) {
             return error;
         }

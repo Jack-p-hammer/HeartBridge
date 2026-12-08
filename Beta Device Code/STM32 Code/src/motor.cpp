@@ -75,6 +75,9 @@ bool _awaiting_reply = false;  // a command is out and its reply hasn't come bac
 bool _stop_pending = false;
 const char* _stop_reason = "";  // what the stop is for ("startup", "reset" or "position timeout"), for printing
 int _stop_attempt = 0;  // stop commands sent for the pending stop
+// The latest command sent was a stop, so its reply ends the stop sequence. A reply to a position command sent before
+// the stop was requested doesn't
+bool _stop_in_flight = false;
 
 
 // The check behind get_last_error(): what it reports, and the reason to print when the fault or not-following check
@@ -125,11 +128,11 @@ void _record_reply() {
         _last_following_ms = _state.timestamp_ms;
     }
 
-    if (_stop_pending) {
+    if (_stop_pending && _stop_in_flight) {
         // The reply to a stop: done
         LOG_INFO("Moteus %s stop sent", _stop_reason);
         _stop_pending = false;
-    } else if (_state.mode == MODE_POSITION_TIMEOUT) {
+    } else if (!_stop_pending && _state.mode == MODE_POSITION_TIMEOUT) {
         // The main loop was held up long enough for the watchdog to trip. Clear it with a stop; the next cycle's
         // command takes over. Only sent when the moteus is already ignoring commands, so it never interrupts followed
         // motion
@@ -152,9 +155,11 @@ void _send_command() {
         } else {
             _stop_attempt++;
             _moteus.BeginStop();
+            _stop_in_flight = true;
             return;
         }
     }
+    _stop_in_flight = false;
 
     Moteus::PositionMode::Command command;
     command.position = _target.position;
@@ -287,7 +292,7 @@ void update() {
         _last_error = ErrorCode::ERROR_MOTOR_FAILURE;
         char reason[160];
         const bool failing = _motor_status(reason, sizeof(reason)) != ErrorCode::NORMAL_OPERATION;
-        if (_stop_pending) {
+        if (_stop_in_flight) {
             LOG_WARNING("Moteus %s stop attempt %d/%d failed: no reply", _stop_reason, _stop_attempt, STOP_ATTEMPTS);
         } else if (failing) {
             LOG_ERROR("Moteus command loop failed: no reply within %lu ms", (unsigned long)COMMAND_PERIOD_MS);

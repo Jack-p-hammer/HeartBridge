@@ -1,5 +1,7 @@
 # STM32 real-hardware tests
 
+> The unit tests, the port of the Pi's pytest suite, are separate: they run on this computer against fake hardware, with no board (`pio test -e native`). See [native/README.md](native/README.md). This file is only about the real-hardware tests.
+
 These tests run on the MCU board itself, flashed over the ST-LINK. Each test is a small firmware image that checks one part of the hardware, prints its measurements, and reports pass or fail. There are no fakes here: if a test passes, that part of the board works.
 
 ## Tiers
@@ -57,7 +59,7 @@ For each test, `run_bench.py` builds and flashes it, starts it, asks you any yes
 
 It exits 0 if everything passed, 1 if anything failed.
 
-Tests that don't ask questions also run under plain PlatformIO, without the limits or the record: `pio test -e real_hw_t0`. A bare `pio test` (the default `mcu` env) runs nothing.
+Tests that don't ask questions also run under plain PlatformIO, without the limits or the record: `pio test -e real_hw_t0`. A bare `pio test` (the default `mcu` env) runs nothing. `pio test -e native` runs the unit tests instead (see [native/README.md](native/README.md)).
 
 ## Reading a failure
 
@@ -114,7 +116,7 @@ void loop() {}
 | File | What it does |
 |---|---|
 | `platformio.ini` (`[env:real_hw_t0]`, `[env:real_hw_t0_usb]`, `[env:real_hw]`, `[bench]`) | The test builds. `[bench]` force-includes `lib/bench/bench_error.h`, so the core's `Error_Handler()` (an endless loop, since the core is built with `NDEBUG`) reports and resets instead. |
-| `tests/unity_config.{h,cpp}` | Unity prints to `Serial`, the ST-LINK's virtual COM port. PlatformIO compiles these into every test. |
+| `tests/unity_config.{h,cpp}` | Unity prints to `Serial`, the ST-LINK's virtual COM port. PlatformIO compiles these into every test. In the native unit tests they fall back to Unity's default, stdout. |
 | `lib/bench/` | Shared by every test: the start handshake, `METRIC` and `PROMPT` lines, the cycle counter, the board's ID and reset cause, words kept across a reset, and the HardFault and `Error_Handler()` replacements. |
 | `tests/host/run_bench.py` | Flashes and runs the tests, answers prompts, judges metrics, writes the results. Also checks `test_03`'s flash CRC against the flashed firmware and runs `test_08`'s USB echo. |
 | `tests/host/limits.csv` | Pass ranges for the metrics. |

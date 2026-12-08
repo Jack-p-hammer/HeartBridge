@@ -1,0 +1,125 @@
+# STM32 unit tests (native, on this computer)
+
+These are the port of the Pi's pytest suite (`Raspberry Pi code/tests/`). They run the firmware's logic on this computer, against fake hardware, so they need no board. They are separate from the real-hardware tests in `tests/real_hw/` (see [../README_TESTING.md](../README_TESTING.md)), which run on the MCU board over the ST-LINK.
+
+## How to run them
+
+From `Beta Device Code/STM32 Code/`:
+
+```bash
+pio test -e native                         # every suite
+pio test -e native -f native/test_motor    # one suite
+```
+
+They need a host GCC on the PATH. On Windows that's MinGW-w64 (WinLibs, UCRT), installed at `C:\mingw64` with `C:\mingw64\bin` on the user PATH. Open a new terminal after installing it, so the PATH change is picked up. `gcc --version` should answer.
+
+If Windows reports `An Application Control policy has blocked this file`, Smart App Control is blocking the unsigned test programs. It's turned off on the development PC: Windows Security → App & browser control → Smart App Control.
+
+## How they work
+
+Each suite is one `test_main.cpp` that `#include`s the `src/` files it tests. That makes the modules' file-local state reachable, so a test can set it up and check it the way the Pi's tests reach into module globals.
+
+| Folder | What's in it |
+|---|---|
+| `fakes/` | Header-only stand-ins for the hardware libraries: `Arduino.h` (a fake millisecond clock, pins, PWM, the console), the USART2 registers the screens use, the moteus over FDCAN (`MoteusStm32Fdcan.h`), `Wire.h` (the PMM's SMBus) and the LSM6DSV16X IMUs. All of their state is in `namespace fake`. |
+| `support/native_test.h` | Unity, the fakes, `reset_fakes()`, `count_logs()` and `TEST_ASSERT_ERROR()` (prints the `ErrorCode` names). |
+| `support/with_<module>.h` | The real module on the fakes, with a `reset_<module>()` that puts its state back to power-up, and helpers to run it for some fake milliseconds. They build on each other (`with_actuation.h` includes `with_sensing.h`, which includes `with_motor.h`). |
+| `support/with_main.h` | The real `main.cpp` on whole-module fakes, like the Pi's `install_fake_main_modules()`. The test defines the actuation, HMI, sensing and motor functions itself; each records its call and returns what its `std::function` in `fake::modules` says. |
+
+Some notes:
+
+- **Time** is `fake::now_ms`. Nothing waits for real. Functions that busy-wait (screens' init, the PMM's bus recovery) set `fake::ms_per_millis_call` so each `millis()` call moves the clock on.
+- **The motor** is a fake moteus that replies to each command with the position, velocity and current the test sets. `with_actuation.h`'s `run_plant_ms()` makes it a simple plant: a position target is reached straight away, a velocity moves the plunger, and the current goes up once the plunger is past the chest.
+- **A refused motor command.** Zeroing, abort and retract can't make `motor::set_target()` fail with real inputs. `with_actuation.h` routes actuation's calls through `motor::forced_set_target_error`, the native version of the Pi tests' monkeypatch.
+- **main.cpp's loop never returns.** The fake `motor::update()` is called on every pass and is the clock: 1 ms per pass. `run_main_ms()` stops the loop by throwing once its time is up. Every `run_main_ms()` call starts the state machine again from INIT_STARTUP, so a test steers one run with fakes that change over time or with their call count. The states come from the console's `State: X` lines.
+- **constexpr settings.** Settings that are `constexpr` can't be switched per test (`KNEEL_FAILURE_ENFORCED`, `pmm::WRITE_CONFIG`). The tests cover the value that's built in, and reach the other path through the module's internals where there is one.
+
+## When you change the firmware
+
+- Add or update the tests for any logic you change here, like the Pi's suite.
+- A new hardware call needs its fake in `fakes/`, and reset in `reset_fakes()`.
+- New module state needs resetting in its `reset_<module>()`. Otherwise it leaks from one test into the next.
+
+## Current test inventory
+
+278 tests. Format: `case -> result`. Where a suite matches a Pi test file, it says which.
+
+### test_motor (34), from `test_moteus_thread.py`
+- Timing constants: command period, watchdog and lost-reply gaps fit together. Torque limit = the ideal ball screw conversion of the plunger force limit.
+- init: FDCAN starts at the bit timing -> NORMAL_OPERATION. FDCAN fails to start -> ERROR_INIT_FAILURE. Startup stop sent and its reply waited for. No reply -> carries on.
+- update() before init -> nothing sent.
+- set_target(): passed straight through and resent every cycle. Command contents per mode. No mode commands more than the plunger force limit. Position outside the ball screw travel, invalid mode, DESCENT without a positive speed or with a force cap out of range, COMPRESSIONS without both caps -> rejected, not raised. Gear ratio sign sets the direction.
+- Position-timeout mode -> cleared with a stop. Stuck in position-timeout -> ERROR_MOTOR_FAILURE.
+- Stop sequence: retries then carries on, stops retrying once one succeeds. request_stop_sequence() resets the target then stops next cycle. A request during a reset stop gets its own stop (the bug fix in `motor.cpp`).
+- Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The status check doesn't log. get_last_error() logs the reason.
+- get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
+
+### test_sensing (53), from `test_sensing.py`
+- init_sensors(): both IMUs started, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
+- IMU device axes: bad axes fail the check, sensing's are valid, the real mount turns readings into device axes.
+- read_imu(): acceleration and the latest quaternion. Any read failing -> failure.
+- Tilt maths: up is the world's z in the IMU's axes, independent of heading and quaternion sign. Angle between vectors, NaN -> NaN.
+- Tilt: baseline is the average of the first reads, angle in any direction, heading drift ignored, z-down world works, NaN quaternion -> NaN tilt, tilt_exceeded() thresholds. Measured from where the frame was placed, from the quaternion, not the accelerometer.
+- read_sensors(): NORMAL_OPERATION within limits in every mode. Invalid mode -> rejected. IMU failure mid-operation -> ERROR_SENSOR_FAILURE. Tilt limit in every direction on either IMU -> ERROR_IMU_KNEEL_FAILURE, limits per control mode.
+- Shove: none while the baseline is taken or when still. A shove reads the push then the stop, across the body along device z. A slow lean isn't a shove. A shove doesn't move the tilt. The average carries on across a wait. Limits both ways along both axes.
+- reset_kneel_failure_checks() starts over. Each check change is logged once, and again after a reset. A tilt and a shove on one read log both.
+- Chest contact: not before detection starts or after a reset. Ignores settling, compares to the baseline average, needs spike samples in a row, uses every kept sample, only samples after detection starts. No baseline -> never. Stays reported until detection restarts. read_sensors() reports contact only while zeroing, also over a kneel failure.
+- zero_position(): captures the position. No motor reply -> ERROR_SENSOR_FAILURE.
+- battery_check(), check_hinges() (placeholder) -> NORMAL_OPERATION.
+
+### test_actuation (44), from `test_actuation.py`
+- init_motor(): starts the motor. Failure -> ERROR_INIT_FAILURE. check_motor(): any motor error -> ERROR_MOTOR_FAILURE.
+- init_zeroing() starts PLUNGER_READY and the checks over. init_compressions() returns its start time and restarts the waveform at the down stroke.
+- Zeroing, PLUNGER_READY: holds at the descent start until there, starts the descent within tolerance from either side.
+- Zeroing, DESCENT: constant velocity with a force cap well under the plunger limit. Plunger travel limit -> ERROR_ZEROING_FAILURE and hold. Limits come from the ball screw and compression constants. Chest contact -> ZEROING_FINISHED and hold. End to end on the plant, the chest is found by the current spike. A restart clears earlier contact.
+- Zeroing timeouts: each stage on its own timeout. A stage change restarts the timeout. PLUNGER_READY's timeout matches the hold speed.
+- Zeroing failures: motor error or refused command -> ERROR_MOTOR_FAILURE. Sensor failure -> ERROR_SENSOR_FAILURE. Kneel failure passed through. Each stops every stage.
+- Compressions: constants follow the AHA guidelines. The caps make each stroke take STROKE_SEC. The setpoint flips between stroke ends and carries on across millis() wrapping. Each tick sends the stroke extreme with its caps. Sensor, motor or refused command -> its failure. Kneel failure passed through.
+- pause_compressions(): returns to the zeroed position. Sensor, motor or refused command -> its failure.
+- abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> ERROR_MOTOR_FAILURE.
+- retract_plunger(): home -> (NORMAL_OPERATION, true) without logging. Away -> retracts to the top, logs once each way. Refused command -> failure. End to end, the plunger gets home.
+
+### test_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
+- Framing: checksums and framing match the protocol's examples.
+- Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
+- Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
+- Unanswered -> retried, then ERROR_SCREEN_FAILURE. A reply to a retry succeeds. Replies for other commands, or with nothing in flight -> ignored. `\r` ignored, a reply can arrive in pieces, an overlong line is dropped whole.
+- ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared.
+- AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
+- init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
+
+### test_hmi (35), from `test_HMI.py`
+- init_HMI(): buttons, LEDs and lasers, then the screens. A screen that doesn't answer -> ERROR_INIT_FAILURE.
+- enable/disable_next/pause_button(): write their LED pins.
+- Buttons trip on release, not press. The first press after power-up isn't locked out. A release inside the lockout -> ignored. Lockout works across millis() wrapping. disable forgets a held button, enable doesn't.
+- both_buttons_pressed(): released together -> only the first read trips. Trips on press, not release. Held -> doesn't retrip after the lockout. Held inside the lockout -> trips when it ends. Shares the lockout with the single buttons.
+- Lasers: PWM on PB14 at 25 kHz with the duty, off when disabled, idempotent, constants in range.
+- Screen commands: each image's file, every image and prompt is on the screens' SD card (`Smart Screen Code/src/`), clear, voltage, timer in whole seconds. set_audio() sends the prompt and repeat delay (NaN or negative -> 0), restarts even for the same prompt. stop_audio() -> finished.
+- set_image_audio(): image then audio. Image failure -> audio not sent. Audio failure -> propagated. A full queue -> ERROR_SCREEN_FAILURE.
+- check_screens(): a screen failure reported once.
+- audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. The trailing silence is under every prompt waited on.
+
+### test_pmm (40), new: the PMM35 battery module over SMBus
+- init(): update() before it -> nothing. Own bus at 100 kHz with reset left alone, or a shared bus as it is. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
+- Bus recovery: stuck bus clocked free then stopped. Stays stuck -> nine clocks and an error. SDA low for a moment -> traffic, not stuck.
+- Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
+- Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read, kept until stale. A silent battery drops its values and keeps the wall flag.
+- Wall flag: follows AC present after three reads in a row, a glitch doesn't change it, unknown when charger status stops. battery_present follows charger status.
+- Power source: follows the wall and the battery current (-100 mA threshold). Unknown until the wall flag is known.
+- Prints: error bits named when set and cleared, every bit has a name. Input voltage disagreeing with AC present twice in a row -> printed once, not compared without charger status. Failures printed when they start and stop, fewer than the print count not printed. A short read -> failed transaction. Bus status and enum names.
+- Settings: a match allows rounding down to its step only, constants in range. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. WRITE_CONFIG false -> the flash is never written.
+
+### test_main (48), from `test_main.py`
+- ERROR_STATE_MAP routes each error to its state. FATAL_ERRORS holds the terminal codes.
+- INIT_STARTUP: init_motor, init_HMI, init_sensors, battery_check in order, then WAIT. Each init failure -> ABORT.
+- ABORT: retracts, shows ABORT, fault LED on, terminal. Retracts again every tick after a failure. Motor and screen checks skipped in INIT_STARTUP and ABORT. A fatal error in its setup, or an unknown image -> run_state_machine() returns it.
+- setup(): a fatal error aborts the motor, then stops servicing it. A failed motor abort is reported.
+- Motor or screen failure -> ABORT from any state.
+- WAIT: clears the screen, waits for a dual press (Pause lit every tick), buttons wait for audio. Clear failure -> ABORT.
+- Full flow: WAIT, STARTUP, UNFOLD_CUT_CLOTHES, ALIGNMENT, KNEELING, ZEROING, COMPRESSION, PAUSE. STARTUP waits for its audio. UNFOLD checks the hinges on Next (sensor failure -> ABORT), cycles the animation frames without restarting the audio. ALIGNMENT turns the lasers on at entry, off on Next. Buttons wait for audio before enabling. Every state change disables both buttons.
+- ZEROING: stays while not finished. Finished -> zero_position() then COMPRESSION. Failures route by their error (kneel failure -> KNEEL_FAILURE).
+- COMPRESSION: Pause -> PAUSE, Next alone doesn't, no audio lockout on Pause. The waveform restarts on every entry. Failures route by their error.
+- PAUSE: holds at the zeroed position, Pause resumes after the audio, Next alone doesn't. Dual press -> RESET_DEVICE, which stays until the plunger is home, then WAIT. Failures route by their error.
+- KNEEL_FAILURE: pauses, Next -> ALIGNMENT, stays without Next, no ongoing monitoring. Another pause failure -> ABORT.
+- CPR timer: holds while paused and resumes from the total, redraws only when the second changes, holds through a kneel failure and resumes, RESET_DEVICE zeroes it.
+- Loop timing: waits out each 20 ms tick, no wait after a tick that overran. The status LED blinks while the loop runs. Motor and screens serviced on every pass.

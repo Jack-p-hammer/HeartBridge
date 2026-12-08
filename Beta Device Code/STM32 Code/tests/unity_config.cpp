@@ -1,5 +1,8 @@
 // unity_config.cpp
-// See unity_config.h. The console (BENCH_SERIAL) is shared with bench.h, which starts it in bench::begin()
+// See unity_config.h. The console (BENCH_SERIAL) is shared with bench.h, which starts it in bench::begin(). Only for the
+// real-hardware tests: the native unit tests (no ARDUINO) use Unity's own output
+#ifdef ARDUINO
+
 #include <Arduino.h>
 
 #include "bench.h"
@@ -25,3 +28,5 @@ void unityOutputComplete(void) {
 }
 
 }  // extern "C"
+
+#endif  // ARDUINO

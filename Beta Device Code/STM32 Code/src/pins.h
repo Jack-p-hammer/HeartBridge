@@ -42,7 +42,6 @@ constexpr uint32_t PMM_SCL_PIN = PA15;  // I2C1_SCL, J2 pin 47
 constexpr uint32_t PMM_RST_PIN = PC11;  // J2 pin 24 to J11 pin 4. Leave high-impedance: low resets the PMM
 
 // --- Hinge limit switches (main board J7 Knee, J9 Hip, J8 Pad), switches to GND. See sensing::check_hinges() ---
-// TODO: Not fitted yet. They'll confirm each hinge of the frame closed when it was unfolded
 constexpr uint32_t HINGE_SWITCH_PINS[] = {
     PA3, PD13, PC7, PD12,   // Knee 1-4
     PD10, PD11, PE0, PD2,   // Hip 1 1, Hip 1 2, Hip 2 1, Hip 2 2

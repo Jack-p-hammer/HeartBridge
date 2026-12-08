@@ -420,6 +420,9 @@ float measure_tim16_input_hz(uint32_t ti1_source, int captures) {
     const float timer_hz = static_cast<float>(HAL_RCC_GetPCLK2Freq()) * (apb2_divided ? 2.0f : 1.0f);
 
     __HAL_RCC_TIM16_CLK_ENABLE();
+    if (ti1_source == LL_TIM_TIM16_TI1_RMP_HSE_32) {
+        LL_TIM_EnableHSE32(TIM16);  // the HSE/32 input has its own enable, in TIM16's option register
+    }
     TIM16->CR1 = 0;
     TIM16->PSC = 0;
     TIM16->ARR = 0xFFFF;
@@ -463,6 +466,7 @@ float measure_tim16_input_hz(uint32_t ti1_source, int captures) {
 
     TIM16->CR1 = 0;
     TIM16->TISEL = 0;
+    LL_TIM_DisableHSE32(TIM16);
     __HAL_RCC_TIM16_CLK_DISABLE();
     if (counted < captures || total_ticks == 0) {
         return 0.0f;
@@ -548,10 +552,14 @@ extern "C" __attribute__((used)) void bench_hard_fault(const uint32_t* frame) {
     _raw_begin();
     _print_hard_fault();
 
-    // With a debugger attached (the ST-LINK in `pio debug`), stop here, with the stack intact
+#ifdef BENCH_BKPT_ON_FAULT
+    // Stop here, with the stack intact, for `pio debug`. Off unless asked for: the core's debug-enable bit (C_DEBUGEN)
+    // stays set after OpenOCD flashes the board, until a power cycle, so with no debugger attached the board would
+    // halt here instead of resetting
     if (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) {
         __BKPT(0);
     }
+#endif
     _fault_finish(_print_hard_fault);
 }
 

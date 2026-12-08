@@ -14,8 +14,8 @@
 //
 // Faults: linking this library replaces the core's HardFault handler and _Error_Handler(), which both loop forever
 // without a word. Instead they print a BENCH,FAULT or BENCH,HAL_ERROR line straight to USART1 (the ST-LINK's virtual
-// COM port), keep it in the RTC backup registers, and reset. The next boot reports it as BENCH,LASTFAULT. With a
-// debugger attached, a HardFault stops at a breakpoint instead of resetting.
+// COM port), keep it in the RTC backup registers, and reset. The next boot reports it as BENCH,LASTFAULT. Under
+// `pio debug`, break on bench_hard_fault(), or build with -D BENCH_BKPT_ON_FAULT to stop there by itself.
 #pragma once
 
 #include <Arduino.h>

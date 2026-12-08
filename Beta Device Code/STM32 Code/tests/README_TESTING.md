@@ -67,9 +67,9 @@ Tests that don't ask questions also run under plain PlatformIO, without the limi
 |---|---|
 | `FAIL: <test>: <message>` | A Unity assert failed on the board. The message says what was expected. |
 | `FAIL: <metric> = <value>, limits ...` | A measurement is outside `limits.csv`. |
-| `HARDFAULT: ...` | The test crashed. It names the reason (from the fault status registers) and the address of the faulting instruction. `arm-none-eabi-addr2line -e .pio/build/<env>/firmware.elf <pc>` gives the source line. Under `pio debug`, the board stops at a breakpoint in the fault handler instead. |
+| `HARDFAULT: ...` | The test crashed. It names the reason (from the fault status registers) and the address of the faulting instruction. `arm-none-eabi-addr2line -e .pio/build/<env>/firmware.elf <pc>` gives the source line. Under `pio debug`, break on `bench_hard_fault`, or build with `-D BENCH_BKPT_ON_FAULT` to stop there by itself. |
 | `HAL_ERROR: Error_Handler() called from <file>,<line>` | HAL setup failed, e.g. `system_clock.cpp` when the 8 MHz crystal doesn't start. |
-| `the board's previous boot ended in a fault` | The test before this one (or the board's last run) crashed. The details are kept in the RTC backup registers across the reset. |
+| `the board's previous boot ended in a fault` | This test crashed on an earlier boot of its own (the details are kept in the RTC backup registers across the reset). A crash record found on a test's *first* boot is from before it was flashed (an earlier test or run): that's reported as a `note`, not a failure. A power cycle clears the record. |
 | `flash CRC: board ..., firmware ...` | The flash doesn't hold what was programmed: a flash or programming fault. Reflash and rerun `test_03_memory`. |
 | `no USB serial port from the board` | `test_08`: the MCU board's USB-C isn't plugged into this computer, or the board didn't enumerate. |
 | `build/flash failed` with `target voltage may be too low` | The board isn't powered. See Power in Setup: USB-C doesn't power it. |

@@ -7,6 +7,12 @@
 // stm32duino calls this once at startup, before setup().
 #include <Arduino.h>
 
+#ifdef ARDUINO  // the real build (the native unit tests' fake clock models the crystal itself)
+// The HAL works out every clock frequency from HSE_VALUE, so it must be this board's crystal. The core's default for the
+// G4 is 24 MHz, which makes the HAL think the CPU runs at 510 MHz: every baud rate, delay and timer comes out 3x slow
+static_assert(HSE_VALUE == 8000000U, "HSE_VALUE must be the MCU board's 8 MHz crystal: see build_flags in platformio.ini");
+#endif
+
 extern "C" void SystemClock_Config(void) {
     RCC_OscInitTypeDef osc = {};
     RCC_ClkInitTypeDef clk = {};

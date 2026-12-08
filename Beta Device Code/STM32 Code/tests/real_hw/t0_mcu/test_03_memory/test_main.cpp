@@ -8,6 +8,7 @@
 // - Flash: a CRC-32 of the programmed image. run_bench.py works out the same CRC from the firmware it flashed and
 //   compares them. The chip's CRC unit is checked against the software CRC on the same data.
 #include <Arduino.h>
+#include <stdlib.h>
 #include <unity.h>
 
 #include "bench.h"
@@ -22,19 +23,30 @@ caddr_t _sbrk(int incr);   // the core's heap (syscalls.c); _sbrk(0) is its curr
 namespace {
 
 constexpr uint32_t STACK_MARGIN_BYTES = 1024;  // left below the stack pointer for interrupts while the test runs
+constexpr size_t HEAP_RESERVE_BYTES = 4096;    // heap kept for printf and anything else after the free RAM is measured
 constexpr uint32_t FLASH_START = FLASH_BASE;
 constexpr uint32_t CRC32_POLY = 0x04C11DB7;    // the CRC unit's default: CRC-32 MPEG-2, words in MSB first
 
 volatile uint32_t* _ram_start = nullptr;
 size_t _ram_words = 0;
 
-// The free RAM: from the heap's end to a margin below the stack pointer, word-aligned
-void _find_free_ram() {
+// The free RAM: from the heap's end to a margin below the stack pointer, word-aligned. The heap has to stop growing
+// first: printf's float formatting (bench::metric()'s %g) allocates from it, and on the first run of this test those
+// blocks landed in the tested RAM, were overwritten, and crashed the next print. So run the float formatting once, then
+// grow the heap by HEAP_RESERVE_BYTES (malloc, then free: the memory stays in the heap for later allocations) before
+// measuring. Returns false if the heap couldn't grow
+bool _find_free_ram() {
+    bench::metric("heap_reserve_bytes", HEAP_RESERVE_BYTES, "bytes");  // also runs printf's float formatting once
+    void* volatile reserve = malloc(HEAP_RESERVE_BYTES);  // volatile, so the compiler can't drop the malloc and free
+    const bool reserved = reserve != nullptr;
+    free(reserve);
+
     const uintptr_t heap_end = reinterpret_cast<uintptr_t>(_sbrk(0));
     const uintptr_t start = (heap_end + 3) & ~static_cast<uintptr_t>(3);
     const uintptr_t end = (__get_MSP() - STACK_MARGIN_BYTES) & ~static_cast<uintptr_t>(3);
     _ram_start = reinterpret_cast<volatile uint32_t*>(start);
     _ram_words = end > start ? (end - start) / 4 : 0;
+    return reserved;
 }
 
 uint32_t _crc32_software(const uint32_t* words, size_t count) {
@@ -65,7 +77,7 @@ uint32_t _crc32_hardware(const uint32_t* words, size_t count) {
 
 
 void test_free_ram_found() {
-    _find_free_ram();
+    TEST_ASSERT_TRUE_MESSAGE(_find_free_ram(), "couldn't reserve heap for printf before the RAM test");
     bench::metric("ram_tested_bytes", _ram_words * 4, "bytes");
     bench::info("testing RAM 0x%08lX to 0x%08lX", (unsigned long)reinterpret_cast<uintptr_t>(_ram_start),
                 (unsigned long)reinterpret_cast<uintptr_t>(_ram_start + _ram_words));

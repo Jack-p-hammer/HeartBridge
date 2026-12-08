@@ -387,6 +387,7 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
         booted = False       # saw BENCH,BOOT for this test
         done = False
         unity_summary = None
+        boots = 0                   # BENCH,BOOT lines from this test: a crash record on the first is from before it
         fault_expected = False      # the board announced it's about to fault on purpose (BENCH,EXPECT_FAULT)
         lastfault_expected = False  # so the next boot's BENCH,LASTFAULT is expected too
         flash_image_bytes = None    # test_03_memory's image size, for its flash CRC check
@@ -399,10 +400,16 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
             if raw is None:
                 waited = now - last_line_at
                 if not booted and not started and waited > READY_TIMEOUT_SEC:
-                    run.rows.append(Row(test.name, "error", "no_output", result="ERROR",
-                                        detail="no output after flashing: check the board's power, the crystal "
-                                               "(the clock setup runs before any print), and the ST-LINK cable"))
-                    print("  no output from the board after flashing")
+                    if reader.buffer:
+                        # Bytes, but never a line ending: the board is talking at another baud rate, which means its
+                        # clock isn't what the firmware thinks (e.g. HSE_VALUE not the crystal's frequency)
+                        detail = (f"{len(reader.buffer)} bytes arrived but no complete line: the baud rate is off, so "
+                                  f"the board's clock isn't what the firmware thinks (HSE_VALUE in platformio.ini?)")
+                    else:
+                        detail = ("no output after flashing: check the board's power, the crystal (the clock setup "
+                                  "runs before any print), and the ST-LINK cable")
+                    run.rows.append(Row(test.name, "error", "no_output", result="ERROR", detail=detail))
+                    print(f"  {detail}")
                     break
                 if (booted or started) and waited > SILENCE_TIMEOUT_SEC:
                     run.rows.append(Row(test.name, "error", "silent", result="ERROR",
@@ -423,6 +430,7 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
                     started = True
             elif line.startswith("BENCH,BOOT,") and len(fields) >= 5 and fields[2] == test.name:
                 booted = True
+                boots += 1
                 run.board_uid = run.board_uid or fields[3]
                 if run.board_uid != fields[3]:
                     print(f"  warning: a different board ({fields[3]}) than earlier in this run ({run.board_uid})")
@@ -436,6 +444,13 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
                 if lastfault_expected:
                     lastfault_expected = False
                     run.rows.append(Row(test.name, "fault", "previous_boot", result="RECORDED", detail=detail))
+                elif boots <= 1:
+                    # This test's first boot: the record survived flashing (only a power cycle clears it), so it's an
+                    # earlier test's or an earlier run's crash, not this test's
+                    run.rows.append(Row(test.name, "fault", "earlier_crash", result="RECORDED",
+                                        detail=f"from before this test was flashed: {detail}"))
+                    print(f"  note: the board still held a crash record from before this test was flashed (an "
+                          f"earlier test or run): {detail}")
                 else:
                     run.rows.append(Row(test.name, "fault", "previous_boot", result="FAIL", detail=detail))
                     print(f"  the board's previous boot ended in a fault: {detail}")

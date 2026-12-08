@@ -16,6 +16,10 @@ struct SmbusTransaction {
     bool write;       // a Write Word, or a Read Word's command phase
     uint16_t value;   // the word written, or read
     uint8_t status;   // what endTransmission() returned (0 = OK)
+    // The bytes on the wire, as the PMM35 Specification's examples (Spec 6) show them: each address byte is the 7-bit
+    // address shifted left with the R/W bit (0x66 is 0x33 writing), then the bytes after it. A Read Word is the
+    // command phase, then (after its repeated start) the read address byte and the bytes read
+    std::vector<uint8_t> wire;
 };
 
 struct Smbus {
@@ -73,7 +77,10 @@ public:
         if (_tx.size() >= 3) {
             value = static_cast<uint16_t>(_tx[1] | (_tx[2] << 8));
         }
-        fake::smbus.log.push_back({_tx_address, command, _tx.size() >= 3, value, status});
+        std::vector<uint8_t> wire = {static_cast<uint8_t>(_tx_address << 1)};
+        wire.insert(wire.end(), _tx.begin(), _tx.end());
+        fake::smbus.log.push_back({_tx_address, command, _tx.size() >= 3, value, status, wire});
+        _read_address = NO_READ;
         if (status != 0) {
             return status;
         }
@@ -86,18 +93,28 @@ public:
         return 0;
     }
 
+    // Only the second half of a Read Word answers: a read of the address whose command code was just sent without a
+    // stop (endTransmission(false)). Anything else reads nothing
     uint8_t requestFrom(uint8_t address, uint8_t quantity) {
         _rx.clear();
+        const bool repeated_start = address == _read_address;
+        _read_address = NO_READ;
+        if (!repeated_start) {
+            return 0;
+        }
         const uint16_t word = fake::smbus.words[address][_read_command];
         _rx.push_back(static_cast<uint8_t>(word & 0xFF));
         _rx.push_back(static_cast<uint8_t>(word >> 8));
-        if (address != _read_address || fake::smbus.short_reads.count(address) > 0) {
+        if (fake::smbus.short_reads.count(address) > 0) {
             _rx.pop_back();
         }
         while (_rx.size() > quantity) {
             _rx.pop_back();
         }
-        fake::smbus.log.back().value = word;
+        fake::SmbusTransaction& transaction = fake::smbus.log.back();
+        transaction.value = word;
+        transaction.wire.push_back(static_cast<uint8_t>((address << 1) | 1));
+        transaction.wire.insert(transaction.wire.end(), _rx.begin(), _rx.end());
         return static_cast<uint8_t>(_rx.size());
     }
 
@@ -118,9 +135,10 @@ public:
     uint32_t clock_hz = 0;
 
 private:
+    static constexpr uint8_t NO_READ = 0xFF;  // not a 7-bit address
     uint8_t _tx_address = 0;
     std::vector<uint8_t> _tx;
-    uint8_t _read_address = 0;
+    uint8_t _read_address = NO_READ;
     uint8_t _read_command = 0;
     std::deque<uint8_t> _rx;
 };

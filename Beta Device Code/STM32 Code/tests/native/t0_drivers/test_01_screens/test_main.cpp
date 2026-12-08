@@ -1,6 +1,7 @@
-// test_screens: screens.cpp, the RS485 link to the two smart screens (SCREEN_PROTOCOL.md), on the fake UART with fake
-// smart screens answering. New with the beta device: the Pi drew on its own display with pygame, so there's no Pi
-// test to port. What the Pi's display tests checked from HMI.py's side is in test_hmi
+// test_01_screens
+// Tier 0 (the module on the fake hardware): screens.cpp, the RS485 link to the two smart screens (SCREEN_PROTOCOL.md),
+// on the fake UART with fake smart screens answering. New with the beta device: the Pi drew on its own display with
+// pygame, so there's no Pi test to port. What the Pi's display tests checked from HMI.py's side is in test_05_hmi
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_screens.h"

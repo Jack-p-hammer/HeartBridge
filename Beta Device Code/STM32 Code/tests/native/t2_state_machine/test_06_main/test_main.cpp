@@ -1,7 +1,8 @@
-// test_main: main.cpp, the CPR machine's state machine, on whole-module fakes of actuation, HMI, sensing and motor
-// (with_main.h). Ported from the Pi's test_main.py. Dropped with the hardware: the pigpio daemon, pygame's event pump,
-// and the log files (the beta device only prints). The fake clock moves 1 ms per pass of main's loop, so a tick is
-// 20 ms
+// test_06_main
+// Tier 2 (the state machine on whole-module fakes): main.cpp, the CPR machine's state machine, with actuation, HMI,
+// sensing and motor faked whole (with_main.h). Ported from the Pi's test_main.py. Dropped with the hardware: the
+// pigpio daemon, pygame's event pump, and the log files (the beta device only prints). The fake clock moves 1 ms per
+// pass of main's loop, so a tick is 20 ms
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_main.h"

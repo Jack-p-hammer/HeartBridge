@@ -1,9 +1,12 @@
-// test_pmm: pmm.cpp, the RRC PMM35 power management module and its battery over SMBus, on the fake SMBus. New with
-// the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off (a constexpr), so the flash
-// settings are checked by putting the module in its CONFIGURE phase directly
+// test_02_pmm
+// Tier 0 (the module on the fake hardware): pmm.cpp, the RRC PMM35 power management module and its battery over SMBus,
+// on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off
+// (a constexpr), so the flash settings are checked by putting the module in its CONFIGURE phase directly
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include <algorithm>
+#include <cstring>
+#include <set>
 #include "with_pmm.h"
 
 using pmm::PowerSource;
@@ -643,6 +646,131 @@ void test_configure_gives_up_on_a_setting_after_its_attempts() {
     TEST_ASSERT_TRUE(pmm::ready());
 }
 
+// --- Against the PMM35 Specification Rev D ---
+// The tests above use pmm.cpp's own constants, so they'd pass with a wrong one. These pin them to the numbers printed
+// in the Spec, and check the bytes on the wire against its examples (Spec 6)
+
+// A transaction's bytes on the wire, as hex like the Spec's examples: "12 3E 13 3E 49"
+std::string wire_hex(const std::vector<uint8_t>& bytes) {
+    std::string hex;
+    char byte_hex[4];
+    for (uint8_t byte : bytes) {
+        snprintf(byte_hex, sizeof(byte_hex), hex.empty() ? "%02X" : " %02X", byte);
+        hex += byte_hex;
+    }
+    return hex;
+}
+
+void test_addresses_and_command_codes_are_the_specs() {
+    // Spec 5, Table 5
+    TEST_ASSERT_EQUAL_HEX8(0x09, pmm::CHARGER_ADDRESS);
+    TEST_ASSERT_EQUAL_HEX8(0x0B, pmm::BATTERY_ADDRESS);
+    TEST_ASSERT_EQUAL_HEX8(0x33, pmm::EXTENDED_ADDRESS);  // the factory default
+    // Spec 5.1, Tables 6 and 7
+    TEST_ASSERT_EQUAL_HEX8(0x11, pmm::CMD_CHARGER_SPEC_INFO);
+    TEST_ASSERT_EQUAL_HEX8(0x13, pmm::CMD_CHARGER_STATUS);
+    TEST_ASSERT_EQUAL_HEX8(0x3E, pmm::CMD_INPUT_VOLTAGE);
+    TEST_ASSERT_EQUAL_HEX8(0x3F, pmm::CMD_INPUT_CURRENT_LIMIT);
+    TEST_ASSERT_EQUAL_HEX16(0x0003, pmm::CHARGER_SPEC_INFO_PMM35);  // "will always respond with the value 0x0003"
+    // Spec 5.2, Table 10
+    TEST_ASSERT_EQUAL_HEX8(0x60, pmm::CMD_CUSTOM_CHARGING_CURRENT);
+    TEST_ASSERT_EQUAL_HEX8(0x64, pmm::CMD_ERROR);
+    // The battery's: not in the Spec, but the Smart Battery Data Specification's Voltage(), Current() and
+    // RelativeStateOfCharge(), which the Spec's CustomChargingLimit() also calls 0x0D
+    TEST_ASSERT_EQUAL_HEX8(0x09, pmm::CMD_BATTERY_VOLTAGE);
+    TEST_ASSERT_EQUAL_HEX8(0x0A, pmm::CMD_BATTERY_CURRENT);
+    TEST_ASSERT_EQUAL_HEX8(0x0D, pmm::CMD_BATTERY_RSOC);
+}
+
+void test_status_and_error_bits_are_the_specs() {
+    // Spec 5.1, Table 9
+    TEST_ASSERT_EQUAL_HEX16(0x8000, pmm::STATUS_AC_PRESENT);       // bit 15
+    TEST_ASSERT_EQUAL_HEX16(0x4000, pmm::STATUS_BATTERY_PRESENT);  // bit 14
+    // Spec 5.2, Table 11: each name is in its bit's place
+    const struct {
+        int bit;
+        const char* words;
+    } bits[] = {
+        {0, "measured by the battery"}, {1, "measured by the charger"}, {2, "power loss"},
+        {3, "rejected"},                {4, "reduced"},                 {5, "115 C"},
+        {6, "corrupted flash"},         {7, "corrupted flash"},         {8, "24 h"},
+        {9, "wake-up"},                 {10, "communication"},          {11, "current measurement"},
+        {12, "flash write"},            {13, "not authentic"},
+    };
+    TEST_ASSERT_EQUAL(14, pmm::ERROR_BIT_COUNT);  // bits 14 and 15 are reserved
+    for (const auto& bit : bits) {
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(pmm::ERROR_BIT_NAMES[bit.bit], bit.words), bit.words);
+    }
+}
+
+void test_flash_settings_and_timing_are_the_specs() {
+    // InputCurrentLimit(): Spec 5.1, 240 mA steps. CustomChargingCurrent(): Spec 5.2, 48 mA steps
+    TEST_ASSERT_EQUAL_HEX8(0x09, pmm::SETTINGS[0].address);
+    TEST_ASSERT_EQUAL_HEX8(0x3F, pmm::SETTINGS[0].command);
+    TEST_ASSERT_EQUAL(240, pmm::SETTINGS[0].step_ma);
+    TEST_ASSERT_EQUAL_HEX8(0x33, pmm::SETTINGS[1].address);
+    TEST_ASSERT_EQUAL_HEX8(0x60, pmm::SETTINGS[1].command);
+    TEST_ASSERT_EQUAL(48, pmm::SETTINGS[1].step_ma);
+    // "wait 20 ms before sending the next SMBus command" after a flash write
+    TEST_ASSERT_EQUAL(20, pmm::FLASH_WRITE_SETTLE_MS);
+    // Spec 3.5: SMBus clock 10 to 100 kHz
+    TEST_ASSERT_TRUE(pmm::BUS_CLOCK_HZ >= 10000 && pmm::BUS_CLOCK_HZ <= 100000);
+}
+
+void test_write_word_is_the_specs_example() {
+    // Spec 6: setting CustomChargingCurrent() to 2000 mA is S 0x66 A 0x60 A 0xD0 A 0x07 A P
+    set_healthy_pmm();
+    init_pmm_ready();
+    fake::smbus.log.clear();
+    TEST_ASSERT_TRUE(pmm::_write_word(pmm::EXTENDED_ADDRESS, pmm::CMD_CUSTOM_CHARGING_CURRENT, 2000));
+    TEST_ASSERT_EQUAL(1, fake::smbus.log.size());
+    TEST_ASSERT_EQUAL_STRING("66 60 D0 07", wire_hex(fake::smbus.log[0].wire).c_str());
+}
+
+void test_reading_input_voltage_is_the_specs_example() {
+    // Spec 6.5: InputVoltage() returning 18.75 V is S 0x12 A 0x3E A S 0x13 A 0x3E A 0x49 /A P
+    set_healthy_pmm();
+    fake::smbus.words[CHARGER][pmm::CMD_INPUT_VOLTAGE] = 18750;
+    init_pmm_ready();
+    run_until_reads(CHARGER, pmm::CMD_INPUT_VOLTAGE);
+    const fake::SmbusTransaction& read = fake::smbus.log.back();
+    TEST_ASSERT_EQUAL_STRING("12 3E 13 3E 49", wire_hex(read.wire).c_str());
+    TEST_ASSERT_TRUE(pmm::get_status().input_v.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 18.75f, *pmm::get_status().input_v);
+}
+
+void test_every_poll_is_a_read_word_to_the_specs_addresses() {
+    // Spec 5, Table 5's write and read address bytes, and Spec 6.5's Read Word: the write address byte and the command
+    // code, a repeated start, the read address byte, then the word low byte first
+    const std::map<uint8_t, std::pair<uint8_t, uint8_t>> address_bytes = {
+        {0x09, {0x12, 0x13}}, {0x0B, {0x16, 0x17}}, {0x33, {0x66, 0x67}}};
+    init_pmm_settled();
+    fake::smbus.log.clear();
+    run_pmm_ms(20 * pmm::SLOT_MS);  // every register, more than once
+    std::set<uint8_t> addresses;
+    for (const fake::SmbusTransaction& transaction : fake::smbus.log) {
+        TEST_ASSERT_TRUE(address_bytes.count(transaction.address) == 1);
+        const std::pair<uint8_t, uint8_t>& bytes = address_bytes.at(transaction.address);
+        const std::vector<uint8_t> expected = {bytes.first, transaction.command, bytes.second,
+                                               static_cast<uint8_t>(transaction.value & 0xFF),
+                                               static_cast<uint8_t>(transaction.value >> 8)};
+        TEST_ASSERT_EQUAL_STRING(wire_hex(expected).c_str(), wire_hex(transaction.wire).c_str());
+        addresses.insert(transaction.address);
+    }
+    TEST_ASSERT_EQUAL(3, addresses.size());
+}
+
+void test_a_read_word_without_its_repeated_start_reads_nothing() {
+    // The fake bus answers only a proper Read Word, so a read sent any other way fails these tests
+    set_healthy_pmm();
+    init_pmm_ready();
+    pmm::_bus->beginTransmission(pmm::CHARGER_ADDRESS);
+    pmm::_bus->write(pmm::CMD_CHARGER_STATUS);
+    TEST_ASSERT_EQUAL(0, pmm::_bus->endTransmission());  // a stop, not a repeated start
+    TEST_ASSERT_EQUAL(0, pmm::_bus->requestFrom(pmm::CHARGER_ADDRESS, static_cast<uint8_t>(2)));
+    TEST_ASSERT_TRUE(pmm::_read_word(pmm::CHARGER_ADDRESS, pmm::CMD_CHARGER_STATUS).has_value());
+}
+
 // --- Names ---
 
 void test_names_for_the_prints() {
@@ -697,6 +825,13 @@ int main() {
     RUN_TEST(test_configure_writes_a_setting_thats_off_then_verifies_it_a_slot_later);
     RUN_TEST(test_configure_reports_a_setting_that_doesnt_take);
     RUN_TEST(test_configure_gives_up_on_a_setting_after_its_attempts);
+    RUN_TEST(test_addresses_and_command_codes_are_the_specs);
+    RUN_TEST(test_status_and_error_bits_are_the_specs);
+    RUN_TEST(test_flash_settings_and_timing_are_the_specs);
+    RUN_TEST(test_write_word_is_the_specs_example);
+    RUN_TEST(test_reading_input_voltage_is_the_specs_example);
+    RUN_TEST(test_every_poll_is_a_read_word_to_the_specs_addresses);
+    RUN_TEST(test_a_read_word_without_its_repeated_start_reads_nothing);
     RUN_TEST(test_names_for_the_prints);
     return UNITY_END();
 }

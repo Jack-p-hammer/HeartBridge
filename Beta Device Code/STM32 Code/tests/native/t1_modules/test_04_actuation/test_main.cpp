@@ -1,7 +1,8 @@
-// test_actuation: actuation.cpp, zeroing, compressions, pause, abort and retraction, on the real sensing.cpp and
-// motor.cpp over the fake moteus and IMUs. Ported from the Pi's test_actuation.py. Dropped with the hardware: the
-// steppers and the carriage stage of zeroing, and the deprecated streamed compressions. The motor and set_target()
-// tests are in test_motor
+// test_04_actuation
+// Tier 1 (the module on the real tier 0 modules, over the fake hardware): actuation.cpp, zeroing, compressions, pause,
+// abort and retraction, on the real sensing.cpp and motor.cpp over the fake moteus and IMUs. Ported from the Pi's
+// test_actuation.py. Dropped with the hardware: the steppers and the carriage stage of zeroing, and the deprecated
+// streamed compressions. The motor and set_target() tests are in test_00_motor
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_actuation.h"

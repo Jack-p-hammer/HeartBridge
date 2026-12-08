@@ -1,6 +1,7 @@
-// test_motor: motor.cpp, the moteus over CAN-FD, on the fake moteus library. Ported from the Pi's
-// test_moteus_thread.py and the motor tests in test_actuation.py; the command loop is motor::update() here, run on the
-// fake clock by run_motor_ms()
+// test_00_motor
+// Tier 0 (the module on the fake hardware): motor.cpp, the moteus over CAN-FD, on the fake moteus library. Ported from
+// the Pi's test_moteus_thread.py and the motor tests in test_actuation.py; the command loop is motor::update() here,
+// run on the fake clock by run_motor_ms()
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_motor.h"

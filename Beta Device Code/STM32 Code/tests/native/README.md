@@ -7,13 +7,24 @@ These are the port of the Pi's pytest suite (`Raspberry Pi code/tests/`). They r
 From `Beta Device Code/STM32 Code/`:
 
 ```bash
-pio test -e native                         # every suite
-pio test -e native -f native/test_motor    # one suite
+pio test -e native                                          # every suite
+pio test -e native -f "native/t0_*/*"                       # every tier 0 suite
+pio test -e native -f native/t0_drivers/test_00_motor       # one suite
 ```
 
 They need a host GCC on the PATH. On Windows that's MinGW-w64 (WinLibs, UCRT), installed at `C:\mingw64` with `C:\mingw64\bin` on the user PATH. Open a new terminal after installing it, so the PATH change is picked up. `gcc --version` should answer.
 
 If Windows reports `An Application Control policy has blocked this file`, Smart App Control is blocking the unsigned test programs. It's turned off on the development PC: Windows Security → App & browser control → Smart App Control.
+
+## Tiers
+
+The suites are named like the real-hardware tests: `native/t<N>_<tier name>/test_<NN>_<what>/`, numbered in the order they run. Each tier builds on the one before it, so when several fail, fix the lowest tier first.
+
+| Tier | Folder | What's real | Suites |
+|---|---|---|---|
+| 0 | `t0_drivers/` | One `src/` module, straight on the fake hardware | `test_00_motor`, `test_01_screens`, `test_02_pmm` |
+| 1 | `t1_modules/` | One `src/` module on the real tier 0 modules, over the fake hardware | `test_03_sensing` (on motor), `test_04_actuation` (on sensing and motor), `test_05_hmi` (on screens) |
+| 2 | `t2_state_machine/` | `main.cpp`, with the modules faked whole | `test_06_main` |
 
 ## How they work
 
@@ -37,14 +48,15 @@ Some notes:
 ## When you change the firmware
 
 - Add or update the tests for any logic you change here, like the Pi's suite.
+- A new suite goes in the lowest tier whose modules it needs, as `test_<NN>_<what>/` with the next free number. Its `test_main.cpp` starts with `// test_<NN>_<what>`, then `// Tier <N> (...): ` and what it tests, like the real-hardware tests.
 - A new hardware call needs its fake in `fakes/`, and reset in `reset_fakes()`.
 - New module state needs resetting in its `reset_<module>()`. Otherwise it leaks from one test into the next.
 
 ## Current test inventory
 
-278 tests. Format: `case -> result`. Where a suite matches a Pi test file, it says which.
+285 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
-### test_motor (34), from `test_moteus_thread.py`
+### t0_drivers/test_00_motor (34), from `test_moteus_thread.py`
 - Timing constants: command period, watchdog and lost-reply gaps fit together. Torque limit = the ideal ball screw conversion of the plunger force limit.
 - init: FDCAN starts at the bit timing -> NORMAL_OPERATION. FDCAN fails to start -> ERROR_INIT_FAILURE. Startup stop sent and its reply waited for. No reply -> carries on.
 - update() before init -> nothing sent.
@@ -54,7 +66,27 @@ Some notes:
 - Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The status check doesn't log. get_last_error() logs the reason.
 - get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
 
-### test_sensing (53), from `test_sensing.py`
+### t0_drivers/test_01_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
+- Framing: checksums and framing match the protocol's examples.
+- Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
+- Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
+- Unanswered -> retried, then ERROR_SCREEN_FAILURE. A reply to a retry succeeds. Replies for other commands, or with nothing in flight -> ignored. `\r` ignored, a reply can arrive in pieces, an overlong line is dropped whole.
+- ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared.
+- AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
+- init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
+
+### t0_drivers/test_02_pmm (47), new: the PMM35 battery module over SMBus
+- init(): update() before it -> nothing. Own bus at 100 kHz with reset left alone, or a shared bus as it is. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
+- Bus recovery: stuck bus clocked free then stopped. Stays stuck -> nine clocks and an error. SDA low for a moment -> traffic, not stuck.
+- Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
+- Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read, kept until stale. A silent battery drops its values and keeps the wall flag.
+- Wall flag: follows AC present after three reads in a row, a glitch doesn't change it, unknown when charger status stops. battery_present follows charger status.
+- Power source: follows the wall and the battery current (-100 mA threshold). Unknown until the wall flag is known.
+- Prints: error bits named when set and cleared, every bit has a name. Input voltage disagreeing with AC present twice in a row -> printed once, not compared without charger status. Failures printed when they start and stop, fewer than the print count not printed. A short read -> failed transaction. Bus status and enum names.
+- Settings: a match allows rounding down to its step only, constants in range. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. WRITE_CONFIG false -> the flash is never written.
+- Against the PMM35 Specification Rev D (the other tests use pmm.cpp's own constants, so they'd pass with a wrong one): addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, the 20 ms flash wait and the clock range pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, reading InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
+
+### t1_modules/test_03_sensing (53), from `test_sensing.py`
 - init_sensors(): both IMUs started, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
 - IMU device axes: bad axes fail the check, sensing's are valid, the real mount turns readings into device axes.
 - read_imu(): acceleration and the latest quaternion. Any read failing -> failure.
@@ -67,7 +99,7 @@ Some notes:
 - zero_position(): captures the position. No motor reply -> ERROR_SENSOR_FAILURE.
 - battery_check(), check_hinges() (placeholder) -> NORMAL_OPERATION.
 
-### test_actuation (44), from `test_actuation.py`
+### t1_modules/test_04_actuation (44), from `test_actuation.py`
 - init_motor(): starts the motor. Failure -> ERROR_INIT_FAILURE. check_motor(): any motor error -> ERROR_MOTOR_FAILURE.
 - init_zeroing() starts PLUNGER_READY and the checks over. init_compressions() returns its start time and restarts the waveform at the down stroke.
 - Zeroing, PLUNGER_READY: holds at the descent start until there, starts the descent within tolerance from either side.
@@ -79,16 +111,7 @@ Some notes:
 - abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> ERROR_MOTOR_FAILURE.
 - retract_plunger(): home -> (NORMAL_OPERATION, true) without logging. Away -> retracts to the top, logs once each way. Refused command -> failure. End to end, the plunger gets home.
 
-### test_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
-- Framing: checksums and framing match the protocol's examples.
-- Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
-- Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
-- Unanswered -> retried, then ERROR_SCREEN_FAILURE. A reply to a retry succeeds. Replies for other commands, or with nothing in flight -> ignored. `\r` ignored, a reply can arrive in pieces, an overlong line is dropped whole.
-- ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared.
-- AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
-- init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
-
-### test_hmi (35), from `test_HMI.py`
+### t1_modules/test_05_hmi (35), from `test_HMI.py`
 - init_HMI(): buttons, LEDs and lasers, then the screens. A screen that doesn't answer -> ERROR_INIT_FAILURE.
 - enable/disable_next/pause_button(): write their LED pins.
 - Buttons trip on release, not press. The first press after power-up isn't locked out. A release inside the lockout -> ignored. Lockout works across millis() wrapping. disable forgets a held button, enable doesn't.
@@ -99,17 +122,7 @@ Some notes:
 - check_screens(): a screen failure reported once.
 - audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. The trailing silence is under every prompt waited on.
 
-### test_pmm (40), new: the PMM35 battery module over SMBus
-- init(): update() before it -> nothing. Own bus at 100 kHz with reset left alone, or a shared bus as it is. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
-- Bus recovery: stuck bus clocked free then stopped. Stays stuck -> nine clocks and an error. SDA low for a moment -> traffic, not stuck.
-- Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
-- Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read, kept until stale. A silent battery drops its values and keeps the wall flag.
-- Wall flag: follows AC present after three reads in a row, a glitch doesn't change it, unknown when charger status stops. battery_present follows charger status.
-- Power source: follows the wall and the battery current (-100 mA threshold). Unknown until the wall flag is known.
-- Prints: error bits named when set and cleared, every bit has a name. Input voltage disagreeing with AC present twice in a row -> printed once, not compared without charger status. Failures printed when they start and stop, fewer than the print count not printed. A short read -> failed transaction. Bus status and enum names.
-- Settings: a match allows rounding down to its step only, constants in range. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. WRITE_CONFIG false -> the flash is never written.
-
-### test_main (48), from `test_main.py`
+### t2_state_machine/test_06_main (48), from `test_main.py`
 - ERROR_STATE_MAP routes each error to its state. FATAL_ERRORS holds the terminal codes.
 - INIT_STARTUP: init_motor, init_HMI, init_sensors, battery_check in order, then WAIT. Each init failure -> ABORT.
 - ABORT: retracts, shows ABORT, fault LED on, terminal. Retracts again every tick after a failure. Motor and screen checks skipped in INIT_STARTUP and ABORT. A fatal error in its setup, or an unknown image -> run_state_machine() returns it.

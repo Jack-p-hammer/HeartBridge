@@ -9,7 +9,7 @@ From `Beta Device Code/STM32 Code/`:
 ```bash
 pio test -e native                                          # every suite
 pio test -e native -f "native/t0_*/*"                       # every tier 0 suite
-pio test -e native -f native/t0_drivers/test_00_motor       # one suite
+pio test -e native -f native/t0_drivers/test_01_motor       # one suite
 ```
 
 They need a host GCC on the PATH. On Windows that's MinGW-w64 (WinLibs, UCRT), installed at `C:\mingw64` with `C:\mingw64\bin` on the user PATH. Open a new terminal after installing it, so the PATH change is picked up. `gcc --version` should answer.
@@ -22,9 +22,9 @@ The suites are named like the real-hardware tests: `native/t<N>_<tier name>/test
 
 | Tier | Folder | What's real | Suites |
 |---|---|---|---|
-| 0 | `t0_drivers/` | One `src/` module, straight on the fake hardware | `test_00_motor`, `test_01_screens`, `test_02_pmm` |
-| 1 | `t1_modules/` | One `src/` module on the real tier 0 modules, over the fake hardware | `test_03_sensing` (on motor), `test_04_actuation` (on sensing and motor), `test_05_hmi` (on screens) |
-| 2 | `t2_state_machine/` | `main.cpp`, with the modules faked whole | `test_06_main` |
+| 0 | `t0_drivers/` | One `src/` module, straight on the fake hardware | `test_00_system_clock`, `test_01_motor`, `test_02_screens`, `test_03_pmm` |
+| 1 | `t1_modules/` | One `src/` module on the real tier 0 modules, over the fake hardware | `test_04_sensing` (on motor), `test_05_actuation` (on sensing and motor), `test_06_hmi` (on screens) |
+| 2 | `t2_state_machine/` | `main.cpp`, with the modules faked whole | `test_07_main` |
 
 ## How they work
 
@@ -32,7 +32,7 @@ Each suite is one `test_main.cpp` that `#include`s the `src/` files it tests. Th
 
 | Folder | What's in it |
 |---|---|
-| `fakes/` | Header-only stand-ins for the hardware libraries: `Arduino.h` (a fake millisecond clock, pins, PWM, the console), the USART2 registers the screens use, the moteus over FDCAN (`MoteusStm32Fdcan.h`), `Wire.h` (the PMM's SMBus) and the LSM6DSV16X IMUs. All of their state is in `namespace fake`. |
+| `fakes/` | Header-only stand-ins for the hardware libraries: `Arduino.h` (a fake millisecond clock, pins, PWM, the console), the USART2 registers the screens use, the clock controller (`fake_rcc.h`: the clock setup's HAL calls, the clock tree's frequencies worked out from them, and the STM32G431's limits in `fake::clock_problems()`), the moteus over FDCAN (`MoteusStm32Fdcan.h`), `Wire.h` (the PMM's SMBus) and the LSM6DSV16X IMUs. All of their state is in `namespace fake`. |
 | `support/native_test.h` | Unity, the fakes, `reset_fakes()`, `count_logs()` and `TEST_ASSERT_ERROR()` (prints the `ErrorCode` names). |
 | `support/with_<module>.h` | The real module on the fakes, with a `reset_<module>()` that puts its state back to power-up, and helpers to run it for some fake milliseconds. They build on each other (`with_actuation.h` includes `with_sensing.h`, which includes `with_motor.h`). |
 | `support/with_main.h` | The real `main.cpp` on whole-module fakes, like the Pi's `install_fake_main_modules()`. The test defines the actuation, HMI, sensing and motor functions itself; each records its call and returns what its `std::function` in `fake::modules` says. |
@@ -54,9 +54,15 @@ Some notes:
 
 ## Current test inventory
 
-285 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+300 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
-### t0_drivers/test_00_motor (34), from `test_moteus_thread.py`
+### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
+- Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
+- What the rest of the firmware assumes: millis() ticks exactly every millisecond. FDCAN from PCLK1 gives motor.cpp's timing exactly 1 Mbps and 5 Mbps. The console (USART1) and the screens' bus (USART2) within 1% of 115200 baud.
+- USB from HSI48, trimmed by the CRS from the host's start-of-frame packets (CRS clock on first, reload and error limit the HAL defaults). HSI48 starts at the middle of its trim (64).
+- Failures: a crystal that doesn't start, or any failing HAL step -> Error_Handler(), with nothing after it run.
+
+### t0_drivers/test_01_motor (34), from `test_moteus_thread.py`
 - Timing constants: command period, watchdog and lost-reply gaps fit together. Torque limit = the ideal ball screw conversion of the plunger force limit.
 - init: FDCAN starts at the bit timing -> NORMAL_OPERATION. FDCAN fails to start -> ERROR_INIT_FAILURE. Startup stop sent and its reply waited for. No reply -> carries on.
 - update() before init -> nothing sent.
@@ -66,7 +72,7 @@ Some notes:
 - Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The status check doesn't log. get_last_error() logs the reason.
 - get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
 
-### t0_drivers/test_01_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
+### t0_drivers/test_02_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
 - Framing: checksums and framing match the protocol's examples.
 - Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
 - Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
@@ -75,7 +81,7 @@ Some notes:
 - AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
 - init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
 
-### t0_drivers/test_02_pmm (47), new: the PMM35 battery module over SMBus
+### t0_drivers/test_03_pmm (47), new: the PMM35 battery module over SMBus
 - init(): update() before it -> nothing. Own bus at 100 kHz with reset left alone, or a shared bus as it is. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
 - Bus recovery: stuck bus clocked free then stopped. Stays stuck -> nine clocks and an error. SDA low for a moment -> traffic, not stuck.
 - Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
@@ -86,7 +92,7 @@ Some notes:
 - Settings: a match allows rounding down to its step only, constants in range. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. WRITE_CONFIG false -> the flash is never written.
 - Against the PMM35 Specification Rev D (the other tests use pmm.cpp's own constants, so they'd pass with a wrong one): addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, the 20 ms flash wait and the clock range pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, reading InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
 
-### t1_modules/test_03_sensing (53), from `test_sensing.py`
+### t1_modules/test_04_sensing (53), from `test_sensing.py`
 - init_sensors(): both IMUs started, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
 - IMU device axes: bad axes fail the check, sensing's are valid, the real mount turns readings into device axes.
 - read_imu(): acceleration and the latest quaternion. Any read failing -> failure.
@@ -99,7 +105,7 @@ Some notes:
 - zero_position(): captures the position. No motor reply -> ERROR_SENSOR_FAILURE.
 - battery_check(), check_hinges() (placeholder) -> NORMAL_OPERATION.
 
-### t1_modules/test_04_actuation (44), from `test_actuation.py`
+### t1_modules/test_05_actuation (44), from `test_actuation.py`
 - init_motor(): starts the motor. Failure -> ERROR_INIT_FAILURE. check_motor(): any motor error -> ERROR_MOTOR_FAILURE.
 - init_zeroing() starts PLUNGER_READY and the checks over. init_compressions() returns its start time and restarts the waveform at the down stroke.
 - Zeroing, PLUNGER_READY: holds at the descent start until there, starts the descent within tolerance from either side.
@@ -111,7 +117,7 @@ Some notes:
 - abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> ERROR_MOTOR_FAILURE.
 - retract_plunger(): home -> (NORMAL_OPERATION, true) without logging. Away -> retracts to the top, logs once each way. Refused command -> failure. End to end, the plunger gets home.
 
-### t1_modules/test_05_hmi (35), from `test_HMI.py`
+### t1_modules/test_06_hmi (35), from `test_HMI.py`
 - init_HMI(): buttons, LEDs and lasers, then the screens. A screen that doesn't answer -> ERROR_INIT_FAILURE.
 - enable/disable_next/pause_button(): write their LED pins.
 - Buttons trip on release, not press. The first press after power-up isn't locked out. A release inside the lockout -> ignored. Lockout works across millis() wrapping. disable forgets a held button, enable doesn't.
@@ -122,7 +128,7 @@ Some notes:
 - check_screens(): a screen failure reported once.
 - audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. The trailing silence is under every prompt waited on.
 
-### t2_state_machine/test_06_main (48), from `test_main.py`
+### t2_state_machine/test_07_main (48), from `test_main.py`
 - ERROR_STATE_MAP routes each error to its state. FATAL_ERRORS holds the terminal codes.
 - INIT_STARTUP: init_motor, init_HMI, init_sensors, battery_check in order, then WAIT. Each init failure -> ABORT.
 - ABORT: retracts, shows ABORT, fault LED on, terminal. Retracts again every tick after a failure. Motor and screen checks skipped in INIT_STARTUP and ABORT. A fatal error in its setup, or an unknown image -> run_state_machine() returns it.

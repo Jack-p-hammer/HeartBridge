@@ -1,4 +1,4 @@
-// test_03_sensing
+// test_04_sensing
 // Tier 1 (the module on the real tier 0 modules, over the fake hardware): sensing.cpp, the two IMUs' kneel failure
 // checks (tilt and shove), chest contact by motor current, the rotary encoder and the battery, on the fake IMUs and
 // moteus. Ported from the Pi's test_sensing.py. Dropped with the hardware: the IMU log, the ToF and force sensor, and

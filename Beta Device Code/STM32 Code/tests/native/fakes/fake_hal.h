@@ -1,6 +1,7 @@
 // fake_hal.h
 // Native test fake of the STM32 HAL and CMSIS registers src/ touches directly (the real core's Arduino.h brings them
-// in): FDCAN1's setup (motor.cpp), GPIO alternate functions, and USART2's DE bits (screens.cpp). See Arduino.h
+// in): FDCAN1's setup (motor.cpp), GPIO alternate functions, and USART2's DE bits (screens.cpp). See Arduino.h.
+// The clock setup (system_clock.cpp) is in fake_rcc.h
 #pragma once
 
 #include <cstdint>
@@ -8,6 +9,8 @@
 typedef enum {
     HAL_OK = 0x00,
     HAL_ERROR = 0x01,
+    HAL_BUSY = 0x02,
+    HAL_TIMEOUT = 0x03,
 } HAL_StatusTypeDef;
 
 #define DISABLE 0u
@@ -152,3 +155,5 @@ inline USART_TypeDef fake_usart2{};
 #define USART_CR1_DEDT_Pos 16u
 #define USART_CR1_DEAT_Pos 21u
 #define USART_CR3_DEM (1u << 14)
+
+#include "fake_rcc.h"

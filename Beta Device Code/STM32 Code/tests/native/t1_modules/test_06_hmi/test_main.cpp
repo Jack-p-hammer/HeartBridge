@@ -1,4 +1,4 @@
-// test_05_hmi
+// test_06_hmi
 // Tier 1 (the module on the real tier 0 modules, over the fake hardware): HMI.cpp, the buttons and their LEDs, the
 // lasers, and the screens' images and audio prompts (through the real screens.cpp to the fake smart screens). Ported
 // from the Pi's test_hmi.py. Dropped with the hardware: pigpio daemon failures, pygame and the display driver choice.

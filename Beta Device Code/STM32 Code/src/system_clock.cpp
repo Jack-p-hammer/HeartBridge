@@ -53,6 +53,6 @@ extern "C" void SystemClock_Config(void) {
     crs.Polarity = RCC_CRS_SYNC_POLARITY_RISING;
     crs.ReloadValue = __HAL_RCC_CRS_RELOADVALUE_CALCULATE(48000000, 1000);
     crs.ErrorLimitValue = 34;
-    crs.HSI48CalibrationValue = 32;
+    crs.HSI48CalibrationValue = RCC_CRS_HSI48CALIBRATION_DEFAULT;  // 64, the middle of the G4's 7-bit trim
     HAL_RCCEx_CRSConfig(&crs);
 }

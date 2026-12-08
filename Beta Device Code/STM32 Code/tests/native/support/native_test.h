@@ -34,6 +34,7 @@ inline void reset_fakes() {
     for (fake::Imu& imu : fake::imus) {
         imu = fake::Imu();
     }
+    fake::rcc = fake::Rcc();
 }
 
 // How many console lines at a level ("ERROR", "WARNING", ...) contain text

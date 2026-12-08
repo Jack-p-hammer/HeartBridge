@@ -50,6 +50,7 @@ bool _ready = false;  // init() succeeded
 esp_lcd_panel_handle_t _panel = nullptr;
 uint16_t* _frame = nullptr;  // the panel's frame buffer, RGB565, WIDTH x HEIGHT
 uint16_t* _background = nullptr;  // the current image (or black), RGB565, WIDTH wide, HEIGHT rounded up to JPEG_BLOCK
+uint16_t* _decoded = nullptr;  // the same size: the next image decodes into it, and swaps with _background once whole
 size_t _background_bytes = 0;
 jpeg_decoder_handle_t _jpeg = nullptr;
 uint8_t* _jpeg_file = nullptr;  // the .jpg being decoded, JPEG_FILE_MAX_BYTES
@@ -238,13 +239,17 @@ Status _decode(size_t size) {
     };
     uint32_t written = 0;
 
-    // The usual case: a screen-sized image, decoded straight into the background
+    // The usual case: a screen-sized image, decoded into the spare buffer, which becomes the background once it's
+    // whole. A failed decode leaves the background as it was, the image on the screen without its text
     if (info.width == WIDTH && info.height == HEIGHT) {
-        if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(_background),
+        if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(_decoded),
                                  _background_bytes, &written) != ESP_OK) {
             ESP_LOGE(TAG, "Decoding failed");
             return Status::DRAW;
         }
+        uint16_t* const last = _background;
+        _background = _decoded;
+        _decoded = last;
         return Status::OK;
     }
 
@@ -292,18 +297,19 @@ Status init() {
         return Status::DRAW;
     }
 
-    // The hardware JPEG decoder, and its buffers: the .jpg read from the SD card, and the image decoded from it, which
-    // is the background
+    // The hardware JPEG decoder, and its buffers: the .jpg read from the SD card, the background, and the spare the
+    // next image decodes into
     const jpeg_decode_engine_cfg_t engine_config = {.intr_priority = 0, .timeout_ms = JPEG_TIMEOUT_MS, .flags = {}};
     const jpeg_decode_memory_alloc_cfg_t input_memory = {.buffer_direction = JPEG_DEC_ALLOC_INPUT_BUFFER};
     const jpeg_decode_memory_alloc_cfg_t output_memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
     error = jpeg_new_decoder_engine(&engine_config, &_jpeg);
     _jpeg_file = static_cast<uint8_t*>(jpeg_alloc_decoder_mem(JPEG_FILE_MAX_BYTES, &input_memory,
                                                               &_jpeg_file_capacity));
-    _background = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(
-        static_cast<size_t>(WIDTH) * _round_up(HEIGHT, JPEG_BLOCK) * sizeof(uint16_t), &output_memory,
-        &_background_bytes));
-    if (error != ESP_OK || _jpeg_file == nullptr || _background == nullptr) {
+    const size_t image_bytes = static_cast<size_t>(WIDTH) * _round_up(HEIGHT, JPEG_BLOCK) * sizeof(uint16_t);
+    size_t decoded_bytes = 0;
+    _background = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(image_bytes, &output_memory, &_background_bytes));
+    _decoded = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(image_bytes, &output_memory, &decoded_bytes));
+    if (error != ESP_OK || _jpeg_file == nullptr || _background == nullptr || _decoded == nullptr) {
         ESP_LOGE(TAG, "JPEG decoder failed to start: %s", esp_err_to_name(error == ESP_OK ? ESP_ERR_NO_MEM : error));
         return Status::DRAW;
     }
@@ -332,11 +338,6 @@ Status show_image(const char* file) {
     Status status = _read_file(path, &size);
     if (status == Status::OK) {
         status = _decode(size);
-        if (status != Status::OK) {
-            // A failed decode may have overwritten part of the background, so take it back from the screen, which
-            // still shows the last image
-            memcpy(_background, _frame, static_cast<size_t>(WIDTH) * HEIGHT * sizeof(uint16_t));
-        }
     }
     if (status == Status::OK) {
         status = _show_background();

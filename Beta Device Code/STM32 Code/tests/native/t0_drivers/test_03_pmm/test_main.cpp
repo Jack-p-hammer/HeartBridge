@@ -1,4 +1,4 @@
-// test_02_pmm
+// test_03_pmm
 // Tier 0 (the module on the fake hardware): pmm.cpp, the RRC PMM35 power management module and its battery over SMBus,
 // on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off
 // (a constexpr), so the flash settings are checked by putting the module in its CONFIGURE phase directly

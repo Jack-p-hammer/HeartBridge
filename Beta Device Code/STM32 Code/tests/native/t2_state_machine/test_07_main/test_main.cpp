@@ -1,4 +1,4 @@
-// test_06_main
+// test_07_main
 // Tier 2 (the state machine on whole-module fakes): main.cpp, the CPR machine's state machine, with actuation, HMI,
 // sensing and motor faked whole (with_main.h). Ported from the Pi's test_main.py. Dropped with the hardware: the
 // pigpio daemon, pygame's event pump, and the log files (the beta device only prints). The fake clock moves 1 ms per

@@ -144,7 +144,10 @@ void _handle_line(char* line) {
     }
     *star = '\0';
 
-    // Address and SEQ. A frame for the other screen is ignored, as is one that doesn't parse
+    // Address and SEQ. A frame for the other screen is ignored, as is one that doesn't parse. Splitting the fields
+    // ends each at its comma, so the frame is kept whole for the log
+    char frame[LINE_CHARS + 1];
+    strcpy(frame, line + 1);
     char* fields = line + 1;
     const char* address_field = strsep(&fields, ",");
     const char* seq_field = strsep(&fields, ",");
@@ -152,7 +155,7 @@ void _handle_line(char* line) {
     uint32_t seq = 0;
     if (seq_field == nullptr || fields == nullptr || !_parse_uint(address_field, 9, &address) ||
         !_parse_uint(seq_field, 255, &seq)) {
-        ESP_LOGW(TAG, "Ignored, doesn't parse: %s", line + 1);
+        ESP_LOGW(TAG, "Ignored, doesn't parse: %s", frame);
         return;
     }
     if (address != SCREEN_ADDRESS) {

@@ -17,18 +17,23 @@ constexpr uint32_t COMMAND_PERIOD_MS = 10;  // 100 Hz, well under the moteus's ~
 // Replies kept for get_states_since(), so a caller polling slower than COMMAND_PERIOD_MS (the main loop) still sees every
 // sample. 64 replies is 0.64 s at 100 Hz
 constexpr size_t STATE_HISTORY_LENGTH = 64;
-constexpr float RETRACT_VELOCITY_MPS = 0.08f;  // meters per second, plunger speed cap along the ball screw during retract/zeroing
+// Zeroing descent speed, sent with each ControlMode::ZEROING command (by actuation.cpp). Here, below actuation.cpp, so
+// the retract speed can follow it. TODO: Tune
+constexpr float ZEROING_DESCENT_VELOCITY_MPS = 0.02f;  // meters per second
+// Retracting (pause and abort) runs this many times faster than the zeroing descent, so raising the zeroing speed
+// raises both
+constexpr float RETRACT_VELOCITY_MPS = 4.0f * ZEROING_DESCENT_VELOCITY_MPS;  // meters per second, plunger speed cap along the ball screw while retracting
 
 // --- Ball screw constants (PLACEHOLDERS, TODO: replace with real hardware values) ---
 constexpr float BALL_SCREW_LEAD_M = 0.0254f * 0.5f;  // meters of plunger travel per ball screw revolution
 // Signed: the gear train may reverse rotation. This sign is the only place the BLDC's direction is set; flip it to
 // reverse the motor. Plunger travel is always positive down
-constexpr float BLDC_GEAR_RATIO = -1.0f;  // motor revolutions per ball screw revolution
+constexpr float BLDC_GEAR_RATIO = 1.0f;  // motor revolutions per ball screw revolution
 constexpr float BLDC_ROTATIONS_PER_M = BLDC_GEAR_RATIO / BALL_SCREW_LEAD_M;  // motor rotations per meter of plunger travel, signed
 // The ball screw is the plunger's only axis on the beta device: its travel covers zeroing, compressions and safety
 // room at either end
-constexpr float BALL_SCREW_TOP_CLEARANCE_M = 0.01f;  // meters below the top of travel the plunger holds at while zeroing
-constexpr float BALL_SCREW_TRAVEL_M = 0.12f;  // meters, total usable ball screw travel down from the startup (absolute zero) position. TODO: Set for the long ball screw
+// Note that travel is combined for zeroing range and compression range
+constexpr float BALL_SCREW_TRAVEL_M = 0.0254f * 9.0f;  // meters, total usable ball screw travel down from the startup (absolute zero) position.
 
 constexpr float MAX_PLUNGER_FORCE_N = 500.0f;
 // Motor torque, in newton meters, per newton of plunger force. Assumes an ideal ball screw (F = 2*pi*T / lead); real
@@ -76,10 +81,10 @@ void request_stop_sequence();
 //   compression_accel_limit_mps2: Acceleration cap on the way to the stroke's extreme, in meters per second squared.
 //       Required (positive) for COMPRESSIONS
 //   descent_velocity_mps: Plunger speed down the ball screw, in meters per second
-//       (actuation's ZEROING_DESCENT_VELOCITY_MPS). Required (positive) for ZEROING_DESCENT
+//       (ZEROING_DESCENT_VELOCITY_MPS). Required (positive) for ZEROING
 //   descent_max_force_n: Force cap on the plunger while descending, in newtons (actuation's
-//       ZEROING_DESCENT_MAX_FORCE_N). Required for ZEROING_DESCENT: positive, and at most MAX_PLUNGER_FORCE_N
-// Returns ERROR_MOTOR_FAILURE if the control mode is invalid, a required COMPRESSIONS or ZEROING_DESCENT cap is missing
+//       ZEROING_DESCENT_MAX_FORCE_N). Required for ZEROING: positive, and at most MAX_PLUNGER_FORCE_N
+// Returns ERROR_MOTOR_FAILURE if the control mode is invalid, a required COMPRESSIONS or ZEROING cap is missing
 // or out of range, or the position target is outside the ball screw travel, NORMAL_OPERATION otherwise
 ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_zero_position,
                      float compression_setpoint_m = 0.0f,

@@ -23,20 +23,17 @@ ErrorCode init_motor();
 // motor is responding, ERROR_MOTOR_FAILURE otherwise
 ErrorCode check_motor();
 
-// Start zeroing at its first stage and clear any earlier chest contact detection (e.g. from a zeroing before a kneel
-// failure). Also starts the kneel failure checks over, since the frame has just been placed on the patient with the
-// rescuers on the knee pads. Returns NORMAL_OPERATION
+// Start zeroing: its timeout, and chest contact detection, clearing any earlier detection (e.g. from a zeroing before a
+// kneel failure). Also starts the kneel failure checks over, since the frame has just been placed on the patient with
+// the rescuers on the knee pads. Returns NORMAL_OPERATION
 ErrorCode init_zeroing();
 
-// Perform the zeroing procedure. Call every tick until it returns something other than NORMAL_OPERATION. Runs in
-// stages, each with its own timeout:
-// 1. PLUNGER_READY: hold the plunger at BALL_SCREW_TOP_CLEARANCE_M below the top of travel until it's there
-// 2. DESCENT: descend the plunger at constant velocity until read_sensors() sees the motor current spike on chest
-//    contact, then hold it there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first
-// Sensors are read every tick in every stage, so a kneel or sensor failure stops zeroing in either of them.
-// Returns NORMAL_OPERATION while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (a stage
-// timed out, or the plunger reached its travel limit), ERROR_MOTOR_FAILURE on a motor failure, or read_sensors()'s
-// failure
+// Perform the zeroing procedure. Call every tick until it returns something other than NORMAL_OPERATION. The plunger is
+// assumed to start at the top of the ball screw: it descends at constant velocity until read_sensors() sees the motor
+// current spike on chest contact, then holds there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first, or
+// ZEROING_TIMEOUT_SEC passes. Sensors are read every tick, so a kneel or sensor failure stops zeroing too.
+// Returns NORMAL_OPERATION while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (timed out,
+// or the plunger reached its travel limit), ERROR_MOTOR_FAILURE on a motor failure, or read_sensors()'s failure
 ErrorCode zeroing();
 
 // Restart the compression waveform from the start of a down stroke. Returns NORMAL_OPERATION, and the start of the

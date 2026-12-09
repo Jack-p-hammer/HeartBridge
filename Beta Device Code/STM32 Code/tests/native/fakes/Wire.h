@@ -24,9 +24,11 @@ struct SmbusTransaction {
 
 struct Smbus {
     std::map<uint8_t, std::map<uint8_t, uint16_t>> words;  // address -> command -> the word it reads
-    // address -> what endTransmission() returns for it (Wire's codes: 2 = NACK on address, 5 = timeout). Missing: 0
+    // address -> what endTransmission() returns for it. Missing: 0. Only the codes the STM32 core returns: 3 for any
+    // NACK (a device that isn't there, too), 4 for a timeout, a busy bus or lost arbitration
     std::map<uint8_t, uint8_t> status;
-    std::set<uint8_t> short_reads;  // addresses whose requestFrom() comes back a byte short
+    // Addresses whose requestFrom() fails: the core's reads come back whole or not at all (0 bytes)
+    std::set<uint8_t> failed_reads;
     std::vector<SmbusTransaction> log;  // every transaction, in order
 };
 inline Smbus smbus;
@@ -51,12 +53,16 @@ public:
         (void)scl;
     }
 
+    // Like the STM32 core's: (re)starts the bus at 100 kHz
     void begin() {
         begun = true;
+        begin_calls++;
+        clock_hz = 100000;
     }
 
     void setClock(uint32_t hz) {
         clock_hz = hz;
+        set_clock_calls++;
     }
 
     void beginTransmission(uint8_t address) {
@@ -102,16 +108,17 @@ public:
         if (!repeated_start) {
             return 0;
         }
+        fake::SmbusTransaction& transaction = fake::smbus.log.back();
+        if (fake::smbus.failed_reads.count(address) > 0) {
+            transaction.status = 4;
+            return 0;
+        }
         const uint16_t word = fake::smbus.words[address][_read_command];
         _rx.push_back(static_cast<uint8_t>(word & 0xFF));
         _rx.push_back(static_cast<uint8_t>(word >> 8));
-        if (fake::smbus.short_reads.count(address) > 0) {
-            _rx.pop_back();
-        }
         while (_rx.size() > quantity) {
             _rx.pop_back();
         }
-        fake::SmbusTransaction& transaction = fake::smbus.log.back();
         transaction.value = word;
         transaction.wire.push_back(static_cast<uint8_t>((address << 1) | 1));
         transaction.wire.insert(transaction.wire.end(), _rx.begin(), _rx.end());
@@ -133,6 +140,8 @@ public:
 
     bool begun = false;
     uint32_t clock_hz = 0;
+    int begin_calls = 0;
+    int set_clock_calls = 0;
 
 private:
     static constexpr uint8_t NO_READ = 0xFF;  // not a 7-bit address

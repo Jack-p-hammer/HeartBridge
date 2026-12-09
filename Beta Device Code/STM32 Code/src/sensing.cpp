@@ -52,7 +52,9 @@ const char* const IMU_NAMES[IMU_COUNT] = {"U5", "U6"};
 constexpr float IMU_ODR_HZ = 120.0f;
 constexpr int32_t IMU_ACCEL_FULL_SCALE_G = 4;
 constexpr int32_t IMU_GYRO_FULL_SCALE_DPS = 2000;
-constexpr uint32_t IMU_I2C_CLOCK_HZ = 400000;
+// I2C3 is J11's SMBus too, so the PMM35 and its battery are on it whenever J11 is plugged in: their 10 to 100 kHz
+// (PMM35 Spec 3.5), not the IMUs' 400 kHz
+constexpr uint32_t IMU_I2C_CLOCK_HZ = 100000;
 constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits this long for each IMU's first game rotation vector
 constexpr uint8_t IMU_WHO_AM_I = 0x70;  // LSM6DSV16X's WHO_AM_I register value
 constexpr uint8_t SFLP_GAME_ROTATION_TAG = 0x13;  // FIFO tag of a game rotation vector sample
@@ -441,7 +443,7 @@ ErrorCode check_sensor_error(const SensorLimits& sensor_limits, const std::optio
 // 1. Ignore the current for CONTACT_SETTLE_SEC after the descent starts, while the motor accelerates
 // 2. Average |q current| for the next CONTACT_BASELINE_SEC: the free-running baseline, kept once its window has passed
 // 3. Contact once |q current| exceeds the baseline by CONTACT_THRESHOLD_A for CONTACT_SPIKE_SAMPLES samples in a row
-// False outside the descent (before init_contact_detection(), or after reset_contact_detection())
+// False before the descent (before init_contact_detection())
 bool _chest_contact_detected() {
     if (!_descent_start_ms) {
         return false;
@@ -631,11 +633,6 @@ void init_contact_detection() {
     LOG_DEBUG("Chest contact detection started");
 }
 
-
-void reset_contact_detection() {
-    _descent_start_ms.reset();
-    _contact_baseline_a.reset();
-}
 
 
 void reset_kneel_failure_checks() {

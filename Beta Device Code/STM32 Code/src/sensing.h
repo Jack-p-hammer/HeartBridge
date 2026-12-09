@@ -47,13 +47,9 @@ ErrorCode battery_check();
 // TODO: PLACEHOLDER, the switches aren't fitted yet: always NORMAL_OPERATION
 ErrorCode check_hinges();
 
-// Start chest contact detection, at the start of the zeroing descent (actuation::zeroing()). Clears any earlier
-// detection, so a repeat zeroing (e.g. after a kneel failure) starts over
+// Start chest contact detection, at the start of the zeroing descent (actuation::init_zeroing()). Clears any earlier
+// detection, so a repeat zeroing (e.g. after a kneel failure) starts over. Until it's called, no contact is reported
 void init_contact_detection();
-
-// Stop chest contact detection and forget any detection, e.g. when a new zeroing starts. Until
-// init_contact_detection() is called again, no contact is reported
-void reset_contact_detection();
 
 // Start the kneel failure checks over, once the frame is placed on the patient (actuation::init_zeroing()): a new tilt
 // baseline from the next TILT_BASELINE_SEC of reads. Until then there's no tilt or shove, and both checks pass

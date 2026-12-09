@@ -54,7 +54,6 @@ const char* const ERROR_BIT_NAMES[] = {
 constexpr int ERROR_BIT_COUNT = sizeof(ERROR_BIT_NAMES) / sizeof(ERROR_BIT_NAMES[0]);
 
 // --- Timing ---
-constexpr uint32_t BUS_CLOCK_HZ = 100000;  // SMBus 1.1 is 10 to 100 kHz (Spec 3.5)
 // No SMBus traffic this long after power-up: the PMM authenticates the battery for ~2 s after it powers on, resets or
 // gets a battery, and other traffic can make that fail, so it won't charge (Guide 3). The PMM is usually up long
 // before the MCU, but not when they power on together
@@ -76,10 +75,6 @@ constexpr int CONFIG_ATTEMPTS = 5;         // tries at each setting before givin
 constexpr int16_t SOURCE_DISCHARGE_MA = -100;
 // The PMM counts the wall supply as unplugged below 12 V (Spec 3.6.2). Only used to flag a disagreement in the prints
 constexpr float WALL_PRESENT_INPUT_V = 12.0f;
-// Bus recovery (own bus only): SDA held low longer than the SMBus timeout (35 ms, Spec 3.5) is a stuck device, not
-// traffic. Clocked at 100 kHz
-constexpr uint32_t BUS_STUCK_MS = 40;
-constexpr uint32_t RECOVERY_HALF_CLOCK_US = 5;
 
 enum class Phase {
     OFF,        // before init()
@@ -112,8 +107,7 @@ static_assert(CUSTOM_CHARGING_CURRENT_MA == 0 ||
 // each is read every 1.25 s
 enum class Poll { BATTERY_RSOC, BATTERY_VOLTAGE, BATTERY_CURRENT, PMM_ERROR, INPUT_VOLTAGE, COUNT };
 
-TwoWire* _bus = nullptr;
-TwoWire _own_bus(PMM_SDA_PIN, PMM_SCL_PIN);  // used only when init() isn't given a shared bus
+TwoWire* _bus = nullptr;  // the IMUs' I2C3, see init()
 
 Phase _phase = Phase::OFF;
 PowerStatus _status;
@@ -143,13 +137,15 @@ bool _probe_warned = false;
 int _input_disagreements = 0;  // InputVoltage() reads in a row that disagree with AC_PRESENT
 
 
+// Wire's endTransmission() codes, as the STM32 core returns them: a device that isn't there NACKs its address, but
+// the core reports every NACK as 3, and a timeout, a busy bus or lost arbitration as 4
 const char* _bus_status_name(uint8_t status) {
     switch (status) {
         case 0: return "OK";
         case 1: return "data too long";
         case 2: return "NACK on address";
-        case 3: return "NACK on data";
-        case 4: return "bus error";
+        case 3: return "NACK";
+        case 4: return "bus error or timeout";
         case 5: return "timeout";
         default: return "unknown error";
     }
@@ -209,46 +205,6 @@ void _note_pmm_transaction(bool ok) {
     if (_pmm_failures == FAILURE_LOG_COUNT) {
         LOG_ERROR("PMM35 not answering: %d failed transactions in a row, last: %s", _pmm_failures,
                   _bus_status_name(_last_bus_status));
-    }
-}
-
-
-// Free the bus if a device is stuck holding SDA low, e.g. the battery mid-reply when the MCU reset: clock SCL until it
-// lets go (up to 9 clocks), then send a stop. Only on the PMM's own bus, before it's started
-void _recover_bus() {
-    pinMode(PMM_SDA_PIN, INPUT_PULLUP);
-    pinMode(PMM_SCL_PIN, INPUT_PULLUP);
-    // The PMM and the battery talk on this bus by themselves, so SDA low for a moment is just traffic
-    const uint32_t start_ms = millis();
-    while (digitalRead(PMM_SDA_PIN) == LOW && millis() - start_ms <= BUS_STUCK_MS) {
-    }
-    if (digitalRead(PMM_SDA_PIN) == HIGH) {
-        return;
-    }
-
-    LOG_WARNING("PMM bus: SDA held low for over %lu ms, clocking it free", (unsigned long)BUS_STUCK_MS);
-    digitalWrite(PMM_SCL_PIN, HIGH);
-    pinMode(PMM_SCL_PIN, OUTPUT_OPEN_DRAIN);
-    for (int clock = 0; clock < 9 && digitalRead(PMM_SDA_PIN) == LOW; clock++) {
-        digitalWrite(PMM_SCL_PIN, LOW);
-        delayMicroseconds(RECOVERY_HALF_CLOCK_US);
-        digitalWrite(PMM_SCL_PIN, HIGH);
-        delayMicroseconds(RECOVERY_HALF_CLOCK_US);
-    }
-    // Stop: SDA rises while SCL is high
-    digitalWrite(PMM_SCL_PIN, LOW);
-    digitalWrite(PMM_SDA_PIN, LOW);
-    pinMode(PMM_SDA_PIN, OUTPUT_OPEN_DRAIN);
-    delayMicroseconds(RECOVERY_HALF_CLOCK_US);
-    digitalWrite(PMM_SCL_PIN, HIGH);
-    delayMicroseconds(RECOVERY_HALF_CLOCK_US);
-    digitalWrite(PMM_SDA_PIN, HIGH);
-    delayMicroseconds(RECOVERY_HALF_CLOCK_US);
-    pinMode(PMM_SDA_PIN, INPUT);
-    pinMode(PMM_SCL_PIN, INPUT);
-
-    if (digitalRead(PMM_SDA_PIN) == LOW) {
-        LOG_ERROR("PMM bus: SDA still held low after recovery");
     }
 }
 
@@ -528,18 +484,11 @@ void _poll(uint32_t now_ms) {
 }  // namespace
 
 
-void init(TwoWire* shared_bus) {
+void init(TwoWire& bus) {
     // PMM_RST stays high-impedance: the PMM holds its own NRST up, and pulling it low resets the PMM
     pinMode(PMM_RST_PIN, INPUT);
 
-    if (shared_bus != nullptr) {
-        _bus = shared_bus;
-    } else {
-        _recover_bus();
-        _bus = &_own_bus;
-        _bus->begin();
-        _bus->setClock(BUS_CLOCK_HZ);
-    }
+    _bus = &bus;
     // Everything starts over, so a second init() is a clean restart
     _status = PowerStatus{};
     _status.wall_since_ms = millis();
@@ -558,8 +507,7 @@ void init(TwoWire* shared_bus) {
     _probe_warned = false;
     _input_disagreements = 0;
     _phase = Phase::BOOT_WAIT;
-    LOG_DEBUG("PMM35: %s bus, first SMBus transaction %lu ms after power-up", shared_bus ? "shared" : "own",
-              (unsigned long)QUIET_AFTER_BOOT_MS);
+    LOG_DEBUG("PMM35: first SMBus transaction %lu ms after power-up", (unsigned long)QUIET_AFTER_BOOT_MS);
 }
 
 

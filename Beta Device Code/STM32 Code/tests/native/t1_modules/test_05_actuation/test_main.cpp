@@ -7,8 +7,6 @@
 
 #include "with_actuation.h"
 
-using actuation::ZeroingStage;
-using motor::BALL_SCREW_TOP_CLEARANCE_M;
 using motor::BALL_SCREW_TRAVEL_M;
 using motor::BLDC_ROTATIONS_PER_M;
 using motor::COMMAND_PERIOD_MS;
@@ -67,23 +65,9 @@ bool is_hold_target() {
     return std::isnan(motor::_target.position) && motor::_target.velocity == 0.0f;
 }
 
-// The plunger held at its descent start (ControlMode::ZEROING)
-void assert_descent_start_target() {
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, ABS_ZERO + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M, motor::_target.position);
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, motor::_target.velocity);
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, RETRACT_RPS, motor::_target.velocity_limit);
-}
-
-// Descending (ControlMode::ZEROING_DESCENT)
+// Descending (ControlMode::ZEROING)
 bool is_descent_target() {
     return std::isnan(motor::_target.position) && motor::_target.velocity != 0.0f;
-}
-
-// Zeroing in its DESCENT stage, chest contact detection started, the plunger at travel_m
-void start_descent_at(float travel_m) {
-    plunger_at(travel_m);
-    actuation::_start_zeroing_stage(ZeroingStage::DESCENT);
-    sensing::init_contact_detection();
 }
 
 // A chest contact current spike in the motor's reply history, sensing's baseline already taken
@@ -150,20 +134,18 @@ void test_check_motor_reports_any_motor_error_as_a_motor_failure() {
 
 // --- init_zeroing(), init_compressions() ---
 
-void test_init_zeroing_starts_plunger_ready_and_starts_the_checks_over() {
+void test_init_zeroing_starts_the_timeout_contact_detection_and_checks_over() {
     init_rig();
     take_tilt_baseline_while_zeroing();
-    actuation::_start_zeroing_stage(ZeroingStage::DESCENT);
-    sensing::init_contact_detection();
     sensing::_contact_baseline_a = 1.0f;  // an earlier descent got as far as its baseline
     run_motor_ms(500);
 
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_zeroing());
 
-    TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::PLUNGER_READY);
-    TEST_ASSERT_EQUAL_UINT32(fake::now_ms, actuation::zeroing_stage_start_ms);
-    // Chest contact detection is off until the descent starts again
-    TEST_ASSERT_FALSE(sensing::_descent_start_ms.has_value());
+    TEST_ASSERT_EQUAL_UINT32(fake::now_ms, actuation::zeroing_start_ms);
+    // Chest contact detection starts over with the descent
+    TEST_ASSERT_TRUE(sensing::_descent_start_ms.has_value());
+    TEST_ASSERT_EQUAL_UINT32(fake::now_ms, *sensing::_descent_start_ms);
     TEST_ASSERT_FALSE(sensing::_contact_baseline_a.has_value());
     // The frame has just been placed on the patient: a new tilt baseline from here
     for (const sensing::ImuState& state : sensing::_imu_states) {
@@ -180,61 +162,20 @@ void test_init_compressions_returns_its_start_time() {
     TEST_ASSERT_EQUAL_UINT32(12345, actuation::compression_start_ms);
 }
 
-// --- zeroing(): PLUNGER_READY ---
+// --- zeroing(): the descent ---
 
 void test_zeroing_succeeds_when_sensors_healthy() {
     init_rig();
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, zeroing_tick());
 }
 
-void test_zeroing_holds_the_plunger_at_its_descent_start_until_its_there() {
-    init_rig();
-    plunger_at(0.0f);  // at the top, where it starts
+void test_zeroing_descends_from_the_top_at_constant_velocity_with_force_cap() {
+    init_rig();  // the plunger at the top, where it starts
 
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
-    TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::PLUNGER_READY);
-    assert_descent_start_target();
-    TEST_ASSERT_FALSE(sensing::_descent_start_ms.has_value());  // no chest contact detection yet
-}
-
-void test_zeroing_starts_the_descent_within_tolerance_of_its_start_from_either_side() {
-    const float tolerance_m = actuation::ZEROING_PLUNGER_READY_TOLERANCE_M;
-    const float inside[] = {-0.9f * tolerance_m, 0.0f, 0.9f * tolerance_m};
-    for (float offset_m : inside) {
-        setUp();
-        init_rig();
-        plunger_at(BALL_SCREW_TOP_CLEARANCE_M + offset_m);
-
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
-        TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::DESCENT);
-        TEST_ASSERT_EQUAL_UINT32(fake::now_ms, actuation::zeroing_stage_start_ms);
-        // The descent and the chest contact detection start together
-        TEST_ASSERT_TRUE(sensing::_descent_start_ms.has_value());
-        TEST_ASSERT_EQUAL_UINT32(fake::now_ms, *sensing::_descent_start_ms);
-        TEST_ASSERT_TRUE(is_descent_target());
-    }
-
-    const float outside[] = {-1.1f * tolerance_m, 1.1f * tolerance_m};
-    for (float offset_m : outside) {
-        setUp();
-        init_rig();
-        plunger_at(BALL_SCREW_TOP_CLEARANCE_M + offset_m);
-
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
-        TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::PLUNGER_READY);
-        assert_descent_start_target();
-    }
-}
-
-// --- zeroing(): DESCENT ---
-
-void test_zeroing_descent_commands_constant_velocity_with_force_cap() {
-    init_rig();
-    start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);
-
+    // The first tick already descends
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
     TEST_ASSERT_TRUE(std::isnan(motor::_target.position));
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, actuation::ZEROING_DESCENT_VELOCITY_MPS * BLDC_ROTATIONS_PER_M,
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, motor::ZEROING_DESCENT_VELOCITY_MPS * BLDC_ROTATIONS_PER_M,
                              motor::_target.velocity);
     TEST_ASSERT_TRUE(std::isnan(motor::_target.velocity_limit));
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, actuation::ZEROING_DESCENT_MAX_FORCE_N * motor::MOTOR_TORQUE_NM_PER_N,
@@ -253,7 +194,7 @@ void test_zeroing_descent_force_cap_is_well_under_plunger_limit() {
 
 void test_zeroing_descent_fails_and_holds_at_plunger_travel_limit() {
     init_rig();
-    start_descent_at(actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M - 0.001f);
+    plunger_at(actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M - 0.001f);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
     TEST_ASSERT_TRUE(is_descent_target());
 
@@ -263,32 +204,24 @@ void test_zeroing_descent_fails_and_holds_at_plunger_travel_limit() {
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "travel limit"));
 }
 
-void test_zeroing_plunger_limits_come_from_ball_screw_and_compression_constants() {
-    TEST_ASSERT_FLOAT_WITHIN(1e-6f, BALL_SCREW_TRAVEL_M - DEPTH_M - actuation::ZEROING_COAST_MARGIN_M,
+void test_zeroing_limits_come_from_ball_screw_and_compression_constants() {
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, BALL_SCREW_TRAVEL_M - DEPTH_M,
                              actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M);
+    // 1.5x the longest descent, from the top to the travel limit
     TEST_ASSERT_FLOAT_WITHIN(1e-4f,
-                             1.5f * (actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M - BALL_SCREW_TOP_CLEARANCE_M) /
-                                 actuation::ZEROING_DESCENT_VELOCITY_MPS,
-                             actuation::ZEROING_DESCENT_TIMEOUT_SEC);
+                             1.5f * actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M / motor::ZEROING_DESCENT_VELOCITY_MPS,
+                             actuation::ZEROING_TIMEOUT_SEC);
     // A chest found right at the limit still leaves the compression target inside the ball screw travel
     TEST_ASSERT_TRUE(actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M + DEPTH_M <= BALL_SCREW_TRAVEL_M);
     // There's a descent at all (also a static_assert in actuation.cpp)
-    TEST_ASSERT_TRUE(actuation::ZEROING_DESCENT_DISTANCE_M > 0.0f);
-}
-
-void test_zeroing_plunger_ready_timeout_matches_zeroing_hold_speed() {
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.5f * BALL_SCREW_TRAVEL_M / motor::RETRACT_VELOCITY_MPS,
-                             actuation::ZEROING_PLUNGER_READY_TIMEOUT_SEC);
-    // The ZEROING hold moves at RETRACT_VELOCITY_MPS
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::set_target(ControlMode::ZEROING, ABS_ZERO, ABS_ZERO));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, RETRACT_RPS, motor::_target.velocity_limit);
+    TEST_ASSERT_TRUE(actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f);
 }
 
 // --- zeroing(): chest contact ---
 
 void test_zeroing_finishes_and_holds_plunger_on_chest_contact() {
     init_rig();
-    start_descent_at(0.03f);
+    plunger_at(0.03f);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
     spike_after_baseline();
 
@@ -314,8 +247,8 @@ void test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end() {
     // Stopped within a few samples' descent of the chest: 0.02 m/s for a few 10 ms samples and a tick
     const float stopped_m = plunger_travel_m(motor::get_rotary_position());
     TEST_ASSERT_FLOAT_WITHIN(0.002f, chest_m + 0.001f, stopped_m);
-    // Took about the descent from its start to the chest
-    const float expected_sec = (chest_m - BALL_SCREW_TOP_CLEARANCE_M) / actuation::ZEROING_DESCENT_VELOCITY_MPS;
+    // Took about the descent from the top to the chest
+    const float expected_sec = chest_m / motor::ZEROING_DESCENT_VELOCITY_MPS;
     TEST_ASSERT_FLOAT_WITHIN(0.2f, expected_sec, ticks * TICK_MS / 1000.0f);
 
     // Then main.cpp zeroes there and compresses from it
@@ -328,146 +261,68 @@ void test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end() {
 
 void test_zeroing_restart_clears_earlier_contact() {
     init_rig();
-    start_descent_at(0.03f);
+    plunger_at(0.03f);
     spike_after_baseline();
     TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
 
     actuation::init_zeroing();
-    plunger_at(0.0f);  // back at the top, so PLUNGER_READY carries on
-    fake::moteus.q_current = PRESSING_A;
+    fake::moteus.q_current = PRESSING_A;  // still high, but inside the new descent's settling time
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, zeroing_tick());
-    TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::PLUNGER_READY);
+    TEST_ASSERT_TRUE(is_descent_target());
 }
 
 // --- zeroing(): stopping ---
 
-void test_zeroing_stages_each_time_out_on_their_own_timeout() {
-    const ZeroingStage stages[] = {ZeroingStage::PLUNGER_READY, ZeroingStage::DESCENT};
-    for (ZeroingStage stage : stages) {
-        setUp();
-        init_rig();
-        if (stage == ZeroingStage::DESCENT) {
-            start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);
-        } else {
-            plunger_at(0.0f);  // far from the descent start, so PLUNGER_READY doesn't finish
-            actuation::_start_zeroing_stage(stage);
-        }
-        const uint32_t timeout_ms = sec_to_ms(actuation::_zeroing_stage_timeout_sec(stage));
-
-        run_motor_ms(timeout_ms - 2);
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
-        TEST_ASSERT_TRUE(actuation::zeroing_stage == stage);
-
-        run_motor_ms(4);
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_FAILURE, actuation::zeroing());
-        TEST_ASSERT_EQUAL(1, count_logs("ERROR", "timed out"));
-        if (stage == ZeroingStage::DESCENT) {
-            TEST_ASSERT_TRUE(is_hold_target());
-        } else {
-            assert_descent_start_target();  // already held at its descent start
-        }
-    }
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, actuation::ZEROING_PLUNGER_READY_TIMEOUT_SEC,
-                             actuation::_zeroing_stage_timeout_sec(ZeroingStage::PLUNGER_READY));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, actuation::ZEROING_DESCENT_TIMEOUT_SEC,
-                             actuation::_zeroing_stage_timeout_sec(ZeroingStage::DESCENT));
-}
-
-void test_zeroing_stage_change_restarts_stage_timeout() {
+void test_zeroing_times_out_and_holds() {
     init_rig();
-    plunger_at(BALL_SCREW_TOP_CLEARANCE_M);
-    // Most of PLUNGER_READY's timeout already used
-    actuation::zeroing_stage_start_ms = fake::now_ms - (sec_to_ms(actuation::ZEROING_PLUNGER_READY_TIMEOUT_SEC) - 500);
+    const uint32_t timeout_ms = sec_to_ms(actuation::ZEROING_TIMEOUT_SEC);
 
+    run_motor_ms(timeout_ms - 2);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
-    TEST_ASSERT_TRUE(actuation::zeroing_stage == ZeroingStage::DESCENT);
-    TEST_ASSERT_EQUAL_UINT32(fake::now_ms, actuation::zeroing_stage_start_ms);
+    TEST_ASSERT_TRUE(is_descent_target());
 
-    // Past PLUNGER_READY's timeout, well inside DESCENT's
-    run_motor_ms(1000);
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
+    run_motor_ms(4);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_FAILURE, actuation::zeroing());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "timed out"));
+    TEST_ASSERT_TRUE(is_hold_target());
 }
 
 void test_zeroing_motor_error_stops_and_is_a_motor_failure() {
-    const ZeroingStage stages[] = {ZeroingStage::PLUNGER_READY, ZeroingStage::DESCENT};
-    for (ZeroingStage stage : stages) {
-        setUp();
-        init_rig();
-        if (stage == ZeroingStage::DESCENT) {
-            start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);
-        } else {
-            plunger_at(0.0f);
-        }
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
+    init_rig();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::zeroing());
 
-        fake::moteus.mode = 1;  // fault
-        fake::moteus.fault = 33;
-        run_motor_ms(COMMAND_PERIOD_MS + 1);
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
-        TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed: motor error"));
-        if (stage == ZeroingStage::DESCENT) {
-            TEST_ASSERT_TRUE(is_hold_target());
-        } else {
-            assert_descent_start_target();
-        }
-    }
+    fake::moteus.mode = 1;  // fault
+    fake::moteus.fault = 33;
+    run_motor_ms(COMMAND_PERIOD_MS + 1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed: motor error"));
+    TEST_ASSERT_TRUE(is_hold_target());
 }
 
 void test_zeroing_motor_command_failure_is_a_motor_failure() {
-    const ZeroingStage stages[] = {ZeroingStage::PLUNGER_READY, ZeroingStage::DESCENT};
-    for (ZeroingStage stage : stages) {
-        setUp();
-        init_rig();
-        start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);  // ready for, and well short of the limit in, DESCENT
-        actuation::_start_zeroing_stage(stage);
-        motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
+    init_rig();
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
 
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
-        TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed on motor command"));
-    }
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed on motor command"));
 }
 
-void test_zeroing_sensor_failure_stops_each_stage() {
-    const ZeroingStage stages[] = {ZeroingStage::PLUNGER_READY, ZeroingStage::DESCENT};
-    for (ZeroingStage stage : stages) {
-        setUp();
-        init_rig();
-        if (stage == ZeroingStage::DESCENT) {
-            start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);
-        } else {
-            plunger_at(0.0f);
-        }
-        fake::imus[1].accel_read_fails = true;
+void test_zeroing_sensor_failure_stops_the_descent() {
+    init_rig();
+    fake::imus[1].accel_read_fails = true;
 
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, actuation::zeroing());
-        if (stage == ZeroingStage::DESCENT) {
-            TEST_ASSERT_TRUE(is_hold_target());
-        } else {
-            assert_descent_start_target();
-        }
-    }
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_TRUE(is_hold_target());
 }
 
-void test_zeroing_passes_a_kneel_failure_through_and_stops_each_stage() {
-    const ZeroingStage stages[] = {ZeroingStage::PLUNGER_READY, ZeroingStage::DESCENT};
-    for (ZeroingStage stage : stages) {
-        setUp();
-        init_rig();
-        plunger_at(0.0f);
-        take_tilt_baseline_while_zeroing();
-        if (stage == ZeroingStage::DESCENT) {
-            start_descent_at(BALL_SCREW_TOP_CLEARANCE_M);
-        }
-        set_tilt(sensing::zeroing_limits.tilt_deg + 3.0f);
+void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
+    init_rig();
+    take_tilt_baseline_while_zeroing();
+    set_tilt(sensing::zeroing_limits.tilt_deg + 3.0f);
 
-        TEST_ASSERT_ERROR(KNEEL, zeroing_tick());
-        if (KNEEL != ErrorCode::NORMAL_OPERATION) {
-            if (stage == ZeroingStage::DESCENT) {
-                TEST_ASSERT_TRUE(is_hold_target());
-            } else {
-                assert_descent_start_target();
-            }
-        }
+    TEST_ASSERT_ERROR(KNEEL, zeroing_tick());
+    if (KNEEL != ErrorCode::NORMAL_OPERATION) {
+        TEST_ASSERT_TRUE(is_hold_target());
     }
 }
 
@@ -759,25 +614,21 @@ int main() {
     RUN_TEST(test_init_motor_failure_is_an_init_failure);
     RUN_TEST(test_check_motor_passes_while_the_motor_follows);
     RUN_TEST(test_check_motor_reports_any_motor_error_as_a_motor_failure);
-    RUN_TEST(test_init_zeroing_starts_plunger_ready_and_starts_the_checks_over);
+    RUN_TEST(test_init_zeroing_starts_the_timeout_contact_detection_and_checks_over);
     RUN_TEST(test_init_compressions_returns_its_start_time);
     RUN_TEST(test_zeroing_succeeds_when_sensors_healthy);
-    RUN_TEST(test_zeroing_holds_the_plunger_at_its_descent_start_until_its_there);
-    RUN_TEST(test_zeroing_starts_the_descent_within_tolerance_of_its_start_from_either_side);
-    RUN_TEST(test_zeroing_descent_commands_constant_velocity_with_force_cap);
+    RUN_TEST(test_zeroing_descends_from_the_top_at_constant_velocity_with_force_cap);
     RUN_TEST(test_zeroing_descent_force_cap_is_well_under_plunger_limit);
     RUN_TEST(test_zeroing_descent_fails_and_holds_at_plunger_travel_limit);
-    RUN_TEST(test_zeroing_plunger_limits_come_from_ball_screw_and_compression_constants);
-    RUN_TEST(test_zeroing_plunger_ready_timeout_matches_zeroing_hold_speed);
+    RUN_TEST(test_zeroing_limits_come_from_ball_screw_and_compression_constants);
     RUN_TEST(test_zeroing_finishes_and_holds_plunger_on_chest_contact);
     RUN_TEST(test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end);
     RUN_TEST(test_zeroing_restart_clears_earlier_contact);
-    RUN_TEST(test_zeroing_stages_each_time_out_on_their_own_timeout);
-    RUN_TEST(test_zeroing_stage_change_restarts_stage_timeout);
+    RUN_TEST(test_zeroing_times_out_and_holds);
     RUN_TEST(test_zeroing_motor_error_stops_and_is_a_motor_failure);
     RUN_TEST(test_zeroing_motor_command_failure_is_a_motor_failure);
-    RUN_TEST(test_zeroing_sensor_failure_stops_each_stage);
-    RUN_TEST(test_zeroing_passes_a_kneel_failure_through_and_stops_each_stage);
+    RUN_TEST(test_zeroing_sensor_failure_stops_the_descent);
+    RUN_TEST(test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent);
     RUN_TEST(test_compression_constants_follow_aha_guidelines);
     RUN_TEST(test_compression_caps_make_each_stroke_take_stroke_sec);
     RUN_TEST(test_compute_compression_setpoint_flips_between_stroke_ends);

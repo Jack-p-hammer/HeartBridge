@@ -74,7 +74,9 @@ void test_init_sensors_starts_both_imus_and_captures_absolute_zero() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
 
     TEST_ASSERT_TRUE(sensing::_imu_wire.begun);
-    TEST_ASSERT_EQUAL_UINT32(sensing::IMU_I2C_CLOCK_HZ, sensing::_imu_wire.clock_hz);
+    // I2C3 is also J11's SMBus: the PMM35 and its battery take 10 to 100 kHz (PMM35 Spec 3.5)
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(10000, sensing::_imu_wire.clock_hz);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(100000, sensing::_imu_wire.clock_hz);
     for (const fake::Imu& imu : fake::imus) {
         TEST_ASSERT_TRUE(imu.begun);
         TEST_ASSERT_TRUE(imu.accel_enabled);
@@ -366,7 +368,7 @@ void test_read_sensors_is_normal_operation_within_limits_in_every_mode() {
 
 void test_read_sensors_rejects_an_invalid_control_mode() {
     init_sensing();
-    for (const ControlMode mode : {ControlMode::ZEROING_DESCENT, ControlMode::HOLD_POSITION, ControlMode::ABORT_RETRACT,
+    for (const ControlMode mode : {ControlMode::HOLD_POSITION, ControlMode::ABORT_RETRACT,
                                    static_cast<ControlMode>(42)}) {
         TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::read_sensors(mode));
     }
@@ -643,15 +645,9 @@ void test_a_tilt_and_a_shove_on_the_same_read_log_both_checks() {
 
 // --- Chest contact (motor current during the zeroing descent) ---
 
-void test_chest_contact_not_detected_before_detection_starts_or_after_reset() {
+void test_chest_contact_not_detected_before_detection_starts() {
     init_sensing();
     run_current(30.0f, 2000);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
-
-    start_descent_with_baseline(1.0f);
-    run_current(5.0f, 100);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
-    sensing::reset_contact_detection();
     TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
 }
 
@@ -827,7 +823,7 @@ int main() {
     RUN_TEST(test_read_sensors_reports_a_shove_and_logs_each_change_once);
     RUN_TEST(test_tilt_check_logs_each_change_once_and_again_after_a_reset);
     RUN_TEST(test_a_tilt_and_a_shove_on_the_same_read_log_both_checks);
-    RUN_TEST(test_chest_contact_not_detected_before_detection_starts_or_after_reset);
+    RUN_TEST(test_chest_contact_not_detected_before_detection_starts);
     RUN_TEST(test_chest_contact_ignores_settling_and_compares_to_the_baseline_average);
     RUN_TEST(test_chest_contact_needs_spike_samples_in_a_row_over_threshold);
     RUN_TEST(test_chest_contact_uses_every_kept_sample);

@@ -54,8 +54,14 @@ void test_timing_constants_fit_the_watchdog_and_lost_frame_gaps() {
 
 void test_torque_limit_is_the_ideal_ball_screw_conversion() {
     const float expected_nm_per_n = motor::BALL_SCREW_LEAD_M / (2.0f * float(PI) * fabsf(motor::BLDC_GEAR_RATIO));
-    TEST_ASSERT_FLOAT_WITHIN(1e-9f, expected_nm_per_n, motor::MOTOR_TORQUE_NM_PER_N);
-    TEST_ASSERT_FLOAT_WITHIN(1e-6f, motor::MAX_PLUNGER_FORCE_N * expected_nm_per_n, TORQUE_LIMIT_NM);
+    TEST_ASSERT_EQUAL_FLOAT(expected_nm_per_n, motor::MOTOR_TORQUE_NM_PER_N);  // relative: any lead
+    TEST_ASSERT_EQUAL_FLOAT(motor::MAX_PLUNGER_FORCE_N * expected_nm_per_n, TORQUE_LIMIT_NM);
+}
+
+// The retract speed is a multiple of the zeroing speed (motor.h): retracting is the faster of the two
+void test_retract_is_faster_than_the_zeroing_descent() {
+    TEST_ASSERT_TRUE(motor::ZEROING_DESCENT_VELOCITY_MPS > 0.0f);
+    TEST_ASSERT_TRUE(motor::RETRACT_VELOCITY_MPS > motor::ZEROING_DESCENT_VELOCITY_MPS);
 }
 
 // --- init() ---
@@ -154,19 +160,9 @@ void test_target_is_passed_straight_through_and_resent_every_cycle() {
 void test_set_target_command_contents_per_mode() {
     init_motor_following();
 
-    // ZEROING: hold just below the top of travel, at the retract speed
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO));
-    run_motor_ms(COMMAND_PERIOD_MS);
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, ABS_ZERO + motor::BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M,
-                             float(last_command().command.position));
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, float(last_command().command.velocity));
-    TEST_ASSERT_EQUAL_FLOAT(RETRACT_RPS, float(last_command().command.velocity_limit));
-    TEST_ASSERT_EQUAL_FLOAT(TORQUE_LIMIT_NM, float(last_command().command.maximum_torque));
-    TEST_ASSERT_TRUE(last_command().format.accel_limit == mm::kIgnore);  // the controller's default
-
-    // ZEROING_DESCENT: velocity only, force capped
+    // ZEROING: the descent, velocity only, force capped
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
+                      motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
     run_motor_ms(COMMAND_PERIOD_MS);
     TEST_ASSERT_FLOAT_IS_NAN(float(last_command().command.position));
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.02f * BLDC_ROTATIONS_PER_M, float(last_command().command.velocity));
@@ -219,7 +215,7 @@ void test_set_target_command_contents_per_mode() {
 
 void test_no_mode_commands_more_than_the_plunger_force_limit() {
     init_motor_following();
-    for (const ControlMode mode : {ControlMode::ZEROING, ControlMode::ZEROING_DESCENT, ControlMode::COMPRESSIONS,
+    for (const ControlMode mode : {ControlMode::ZEROING, ControlMode::COMPRESSIONS,
                                    ControlMode::HOLD_POSITION, ControlMode::PAUSE_RETRACT, ControlMode::ABORT_RETRACT}) {
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
                           motor::set_target(mode, ZERO, ABS_ZERO, 0.02f, 0.3f, 2.0f, 0.02f, motor::MAX_PLUNGER_FORCE_N));
@@ -249,7 +245,7 @@ void test_set_target_rejects_positions_outside_ball_screw_travel() {
     const float far_off = ABS_ZERO + 1000.0f;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::set_target(ControlMode::HOLD_POSITION, far_off, ABS_ZERO));
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, far_off, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
+                      motor::set_target(ControlMode::ZEROING, far_off, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
 
     // Either end itself is in travel
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::set_target(ControlMode::ABORT_RETRACT, ZERO, ABS_ZERO));
@@ -270,23 +266,23 @@ void test_descent_target_needs_a_positive_speed_and_a_force_cap_in_range() {
     init_motor_following();
     for (const float speed : {0.0f, -0.02f, float(NAN)}) {
         TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
-                          motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, speed, 50.0f));
+                          motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, speed, 50.0f));
     }
     for (const float force : {0.0f, -1.0f, motor::MAX_PLUNGER_FORCE_N + 1.0f, float(NAN)}) {
         TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
-                          motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, force));
+                          motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, force));
     }
     // The cap scales the torque, up to the plunger's limit
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 25.0f));
+                      motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 25.0f));
     run_motor_ms(COMMAND_PERIOD_MS);
     const double quarter_torque = last_command().command.maximum_torque;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 100.0f));
+                      motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 100.0f));
     run_motor_ms(COMMAND_PERIOD_MS);
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 4.0f * float(quarter_torque), float(last_command().command.maximum_torque));
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f,
+                      motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f,
                                         motor::MAX_PLUNGER_FORCE_N));
 }
 
@@ -306,7 +302,7 @@ void test_gear_ratio_sign_sets_the_motor_direction() {
 
     // Descending (plunger down, positive meters) turns the motor the gear ratio's way
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                      motor::set_target(ControlMode::ZEROING_DESCENT, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
+                      motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, 50.0f));
     run_motor_ms(COMMAND_PERIOD_MS);
     TEST_ASSERT_TRUE(sign * last_command().command.velocity > 0.0);
 
@@ -624,6 +620,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_timing_constants_fit_the_watchdog_and_lost_frame_gaps);
     RUN_TEST(test_torque_limit_is_the_ideal_ball_screw_conversion);
+    RUN_TEST(test_retract_is_faster_than_the_zeroing_descent);
     RUN_TEST(test_init_starts_fdcan_at_the_bit_timing);
     RUN_TEST(test_init_fails_when_fdcan_does_not_start);
     RUN_TEST(test_init_sends_startup_stop_and_waits_for_its_reply);

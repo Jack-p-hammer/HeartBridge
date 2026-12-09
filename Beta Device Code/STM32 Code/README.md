@@ -41,7 +41,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 
 ## Differences from the Pi code
 
-- **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is the two moteus stages: PLUNGER_READY, then DESCENT until the current spikes on chest contact. `retract_plunger()` takes the place of `retract_carriage()`.
+- **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is one moteus descent: the plunger starts at the top of the ball screw and descends until the current spikes on chest contact, the travel limit, or a timeout. `retract_plunger()` takes the place of `retract_carriage()`.
 - **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP).
 - **The screens reply later.** A screen command is queued and the function returns. `HMI::check_screens()`, called every tick like `check_motor()`, reports a failed command on a later tick. A missing image (`ERROR_UNKNOWN_IMAGE`) is fatal, as on the Pi. Any other screen failure (`ERROR_SCREEN_FAILURE`) aborts.
 - **Audio timing** comes from the prompt length each screen replies with.
@@ -54,5 +54,5 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 - **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
 - **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
 - **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
-- **RRC PMM35** (SMBus on J11): `src/pmm.*` is written but not called yet, so the battery is still read from the moteus. `pmm::init()` and `pmm::update()` go in `main.cpp`. It's meant for J11 on its own bus (I2C1, PB7/PA15), which needs the main board rework; on today's board J11 shares the IMUs' I2C3, which would then have to run at 100 kHz.
+- **RRC PMM35** (SMBus on J11): `src/pmm.*` is written but not called yet, so the battery is still read from the moteus. `pmm::init()` and `pmm::update()` go in `main.cpp`. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (it needs a way to hand it over). sensing.cpp runs I2C3 at 100 kHz for it, the PMM35's most (Spec 3.5): the PMM35 and battery sit on the bus whenever J11 is plugged in.
 - **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.

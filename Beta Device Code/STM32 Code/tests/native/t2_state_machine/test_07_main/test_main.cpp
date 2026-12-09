@@ -502,7 +502,7 @@ void test_main_zeroing_failures_route_by_their_error() {
         run_ticks(8);
         std::vector<std::string> expected(TO_COMPRESSION.begin(), TO_COMPRESSION.end() - 1);
         expected.push_back(failure.state);
-        assert_states_start(expected);  // KNEEL_FAILURE moves on to ALIGNMENT with Next held
+        assert_states_start(expected);  // KNEEL_FAILURE can move on to ALIGNMENT with Next held
     }
 }
 
@@ -647,19 +647,34 @@ void test_main_pause_failures_route_by_their_error() {
 
 // --- KNEEL_FAILURE ---
 
-void test_main_kneel_failure_pauses_and_goes_to_alignment_on_next() {
+void test_main_kneel_failure_retracts_and_goes_to_alignment_on_next() {
     cascade(true, false);
     fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
-    // The kneel failure that got here is still showing when it pauses
-    fake::modules.pause_compressions = [] { return ErrorCode::ERROR_IMU_KNEEL_FAILURE; };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };  // home
     run_ticks(11);
 
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.insert(expected.end(), {"KNEEL_FAILURE", "ALIGNMENT", "KNEELING"});
     assert_states_start(expected);
-    TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));
+    // Retracted to the top, so the next zeroing starts there, rather than paused at the zeroed position
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::retract_plunger"));
+    TEST_ASSERT_FALSE(entered("actuation::pause_compressions"));
     TEST_ASSERT_EQUAL(1, count_calls("HMI::set_image_audio(KNEEL_FAILURE)"));
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Kneel failure tripped"));
+}
+
+void test_main_kneel_failure_waits_for_the_plunger_home_before_next() {
+    cascade(true, false);  // Next held throughout
+    fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
+    auto retracts = std::make_shared<int>(0);
+    fake::modules.retract_plunger = [retracts] { return Result{ErrorCode::NORMAL_OPERATION, ++*retracts >= 3}; };
+    run_ticks(14);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.insert(expected.end(), {"KNEEL_FAILURE", "ALIGNMENT", "KNEELING"});
+    assert_states_start(expected);
+    // Retracted every tick until home on the 3rd, and only left then
+    TEST_ASSERT_EQUAL(3, count_calls("actuation::retract_plunger"));
 }
 
 void test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring() {
@@ -668,6 +683,7 @@ void test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring() 
     fake::modules.compressions = [compressions] {
         return ++*compressions == 1 ? ErrorCode::ERROR_IMU_KNEEL_FAILURE : ErrorCode::NORMAL_OPERATION;
     };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };  // home
     // Next pressed through to COMPRESSION, then not
     auto next_reads = std::make_shared<int>(0);
     fake::modules.next_button_pressed = [next_reads] { return Result{ErrorCode::NORMAL_OPERATION, ++*next_reads <= 3}; };
@@ -676,13 +692,15 @@ void test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring() 
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.push_back("KNEEL_FAILURE");
     assert_states(expected);
-    TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));  // only at entry
+    // retract_plunger() reads no sensors, and nothing else runs
+    TEST_ASSERT_EQUAL(1, count_calls("actuation::compressions"));
+    TEST_ASSERT_FALSE(entered("actuation::pause_compressions"));
 }
 
-void test_main_kneel_failure_other_pause_failure_routes_to_abort() {
+void test_main_kneel_failure_retract_failure_routes_to_abort() {
     cascade(true, false);
     fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
-    fake::modules.pause_compressions = [] { return ErrorCode::ERROR_SENSOR_FAILURE; };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::ERROR_MOTOR_FAILURE, false}; };
     run_ticks(12);
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.insert(expected.end(), {"KNEEL_FAILURE", "ABORT"});
@@ -728,9 +746,10 @@ void test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total() {
         fake::now_ms += 999;
         return ++*compressions == 3 ? ErrorCode::ERROR_IMU_KNEEL_FAILURE : ErrorCode::NORMAL_OPERATION;
     };
-    fake::modules.pause_compressions = [] {
+    // The retraction takes 5 s, which mustn't count
+    fake::modules.retract_plunger = [] {
         fake::now_ms += 5000;
-        return ErrorCode::NORMAL_OPERATION;
+        return Result{ErrorCode::NORMAL_OPERATION, true};
     };
     run_main_ms(30000);
 
@@ -851,9 +870,10 @@ int main() {
     RUN_TEST(test_main_pause_dual_press_resets_to_wait);
     RUN_TEST(test_main_reset_device_stays_until_the_plunger_is_home);
     RUN_TEST(test_main_pause_failures_route_by_their_error);
-    RUN_TEST(test_main_kneel_failure_pauses_and_goes_to_alignment_on_next);
+    RUN_TEST(test_main_kneel_failure_retracts_and_goes_to_alignment_on_next);
+    RUN_TEST(test_main_kneel_failure_waits_for_the_plunger_home_before_next);
     RUN_TEST(test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring);
-    RUN_TEST(test_main_kneel_failure_other_pause_failure_routes_to_abort);
+    RUN_TEST(test_main_kneel_failure_retract_failure_routes_to_abort);
     RUN_TEST(test_main_cpr_timer_holds_while_paused_and_resumes_from_total);
     RUN_TEST(test_main_cpr_timer_redraws_only_when_second_changes);
     RUN_TEST(test_main_cpr_timer_holds_through_kneel_failure_and_resumes_from_total);

@@ -9,6 +9,11 @@
 // SMBus transaction per call (about 0.5 ms at 100 kHz), at most one every SLOT_MS. Nothing here can abort CPR: a
 // missing or silent PMM only makes wall_state() UNKNOWN.
 //
+// The bus: J11's SMBus is wired to the IMUs' I2C3 (pins.h), so the PMM35 and the battery share sensing.cpp's bus
+// with the two IMUs (0x6A, 0x6B; no clash with 0x09, 0x0B, 0x33). The PMM35 and the battery are bus masters too (a
+// Level 3 charger polls the battery, Spec 5.1), so a transaction can lose arbitration and fail now and then.
+// The PMM35's SMBus runs at 10 to 100 kHz (Spec 3.5).
+//
 // TODO: Requests the rest of the firmware sends to the PMM (none yet: everything here is background polling) should
 // retry a fixed number of times before returning a fault ErrorCode. The polling doesn't retry: the next scheduled read
 // is the retry, and values go stale on time instead (see pmm.cpp)
@@ -65,12 +70,11 @@ struct PowerStatus {
     std::optional<uint16_t> errors;          // PMM Error(), raw (Spec 5.2, Table 11)
 };
 
-// Start watching the PMM. Call once. Can't fail: a missing or silent PMM shows up as WallState::UNKNOWN.
-// - shared_bus == nullptr: the PMM has its own bus (PMM_SDA_PIN, PMM_SCL_PIN in pins.h). init() frees it if a device
-//   is stuck holding it, then starts it at 100 kHz.
-// - Otherwise the PMM shares that bus (today's board: the IMUs' I2C3). It must already be started, at 100 kHz or less.
-// No SMBus traffic goes out until QUIET_AFTER_BOOT_MS after power-up, while the PMM authenticates the battery
-void init(TwoWire* shared_bus = nullptr);
+// Start watching the PMM on bus: the IMUs' I2C3, already started by sensing.cpp (one TwoWire per I2C peripheral).
+// Used as it is: it must run at 100 kHz or less. Call once (again to start over). Can't fail: a missing or silent PMM
+// shows up as WallState::UNKNOWN. No SMBus traffic goes out until QUIET_AFTER_BOOT_MS after power-up, while the PMM
+// authenticates the battery
+void init(TwoWire& bus);
 
 // Do the next SMBus transaction if one is due. Non-blocking (one transaction, ~0.5 ms): call on every pass of the main
 // loop. Does nothing before init()

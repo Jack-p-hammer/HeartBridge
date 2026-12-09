@@ -325,13 +325,6 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
     switch (control_mode) {
         // Meters (positive down) times BLDC_ROTATIONS_PER_M gives motor rotations, including the gear train's reversal
         case ControlMode::ZEROING:
-            // The plunger holds just below the top of its travel, where the descent starts
-            target.position = abs_zero_position + BALL_SCREW_TOP_CLEARANCE_M * BLDC_ROTATIONS_PER_M;  // rotations
-            target.velocity = 0.0f;
-            target.velocity_limit = retract_velocity_rps;  // rotations per second
-            target.maximum_torque = TORQUE_LIMIT_NM;
-            break;
-        case ControlMode::ZEROING_DESCENT:
             // Pure velocity control (position NaN), down only, force capped. No position target, so the travel check
             // below doesn't apply: actuation::zeroing() stops the descent at its travel limit. Written so NaN fails
             if (!(descent_velocity_mps > 0.0f)) {

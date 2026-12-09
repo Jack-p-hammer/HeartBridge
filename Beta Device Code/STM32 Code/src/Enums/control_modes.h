@@ -4,8 +4,7 @@
 // What the plunger should be doing, see motor::set_target(). The list is also turned into names for the console
 // prints, see control_mode_name()
 #define CONTROL_MODE_LIST(X) \
-    X(ZEROING)          /* hold just below the top of the ball screw, where the descent starts */ \
-    X(ZEROING_DESCENT)  /* constant-velocity, force-capped descent until sensing sees the chest-contact current spike */ \
+    X(ZEROING)  /* constant-velocity, force-capped descent from the top until sensing sees the chest-contact current spike */ \
     X(COMPRESSIONS) \
     X(HOLD_POSITION) \
     X(PAUSE_RETRACT) \

@@ -24,6 +24,8 @@ inline void reset_sensing() {
     sensing::_contact_baseline_a.reset();
     sensing::_imu_wire.begun = false;
     sensing::_imu_wire.clock_hz = 0;
+    sensing::_imu_wire.begin_calls = 0;
+    sensing::_imu_wire.set_clock_calls = 0;
 }
 
 // A vector in an IMU's device axes, in that IMU's own axes

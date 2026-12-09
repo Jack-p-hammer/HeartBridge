@@ -385,17 +385,19 @@ ErrorCode run_state_machine() {
                         LOG_INFO("CPR stopped by kneel failure at %.1f s total", cpr_elapsed_ms / 1000.0f);
                     }
 
-                    // The kneel failure that got here can still be showing, so it doesn't re-route here
-                    error = actuation::pause_compressions();
-                    if (error != ErrorCode::NORMAL_OPERATION && error != ErrorCode::ERROR_IMU_KNEEL_FAILURE) continue;
-
                     error = HMI::set_image_audio(HMI::Image::KNEEL_FAILURE, HMI::AudioPrompt::KNEEL_FAILURE);
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                 }
 
                 // Loop
-                // Next is only enabled once the audio prompt has played through once
-                if (HMI::audio_finished()) {
+                // Retract the plunger to the top every tick until home, so the next zeroing starts from the top of
+                // the ball screw. It doesn't read the sensors, so the kneel failure that got here (which can still be
+                // showing) doesn't re-route here
+                std::tie(error, retreat_success) = actuation::retract_plunger();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+
+                // Next is only enabled once the plunger is home and the audio prompt has played through once
+                if (retreat_success && HMI::audio_finished()) {
                     error = HMI::enable_next_button();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     std::tie(error, next_pressed) = HMI::next_button_pressed();

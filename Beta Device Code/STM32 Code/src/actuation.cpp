@@ -10,9 +10,9 @@
 namespace actuation {
 namespace {
 
-using motor::BALL_SCREW_TOP_CLEARANCE_M;
 using motor::BALL_SCREW_TRAVEL_M;
 using motor::BLDC_ROTATIONS_PER_M;
+using motor::ZEROING_DESCENT_VELOCITY_MPS;
 
 constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigned differences, so they work across wrapping
 
@@ -25,87 +25,38 @@ constexpr float COMPRESSION_SPEED_MPS = 1.5f * (COMPRESSION_DEPTH_CM / 100.0f) /
 constexpr float COMPRESSION_ACCEL_MPS2 = 4.5f * (COMPRESSION_DEPTH_CM / 100.0f) / (STROKE_SEC * STROKE_SEC);  // acceleration cap, meters per second squared
 
 // --- Zeroing (see zeroing()) ---
-// Move to BALL_SCREW_TOP_CLEARANCE_M below the top of travel (PLUNGER_READY), then descend until sensing sees the motor
-// current spike on chest contact (DESCENT)
-// Descent speed, sent with each ControlMode::ZEROING_DESCENT command. TODO: Tune
-constexpr float ZEROING_DESCENT_VELOCITY_MPS = 0.02f;  // meters per second
+// The plunger starts at the top of the ball screw and descends until sensing sees the motor current spike on chest
+// contact, at motor::ZEROING_DESCENT_VELOCITY_MPS
 // Force cap while descending, well under motor::MAX_PLUNGER_FORCE_N since only contact is looked for. The q current
 // saturates at the torque this allows, so sensing's CONTACT_THRESHOLD_A must stay below that current. TODO: Tune
 constexpr float ZEROING_DESCENT_MAX_FORCE_N = 50.0f;  // newtons
-constexpr float ZEROING_PLUNGER_READY_TOLERANCE_M = 0.002f;  // meters from the descent start that counts as there. TODO: Tune
-// 1.5x the time to cross the whole ball screw at the ZEROING hold's speed (motor::RETRACT_VELOCITY_MPS)
-constexpr float ZEROING_PLUNGER_READY_TIMEOUT_SEC = 1.5f * BALL_SCREW_TRAVEL_M / motor::RETRACT_VELOCITY_MPS;
-constexpr float ZEROING_COAST_MARGIN_M = 0.005f;  // meters, the plunger coasts a little past where the stop is commanded
 // Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
 // it. Reaching it without contact fails the descent (overextension)
-constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f - ZEROING_COAST_MARGIN_M;
-constexpr float ZEROING_DESCENT_DISTANCE_M = ZEROING_PLUNGER_TRAVEL_LIMIT_M - BALL_SCREW_TOP_CLEARANCE_M;  // longest descent, in meters
-// 1.5x the time for the longest descent, for the accel ramp
-constexpr float ZEROING_DESCENT_TIMEOUT_SEC = 1.5f * ZEROING_DESCENT_DISTANCE_M / ZEROING_DESCENT_VELOCITY_MPS;
+constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
+// 1.5x the time for the longest descent, from the top to ZEROING_PLUNGER_TRAVEL_LIMIT_M, for the accel ramp
+constexpr float ZEROING_TIMEOUT_SEC = 1.5f * ZEROING_PLUNGER_TRAVEL_LIMIT_M / ZEROING_DESCENT_VELOCITY_MPS;
 
-static_assert(ZEROING_DESCENT_DISTANCE_M > 0.0f,
-              "No ball screw travel left to zero in: the compressions and top clearance don't fit in BALL_SCREW_TRAVEL_M");
+static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
+              "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
 
 // Meters from the top of the ball screw that retract_plunger() counts as home
 constexpr float PLUNGER_HOME_TOLERANCE_M = 0.002f;  // TODO: Tune
 
-enum class ZeroingStage {
-    PLUNGER_READY,  // plunger moves to its descent start, BALL_SCREW_TOP_CLEARANCE_M below the top of travel
-    DESCENT,  // plunger descends until chest contact
-};
-
 // See motor.h for BLDC/ball screw constants, sensing.cpp for chest contact detection constants
 
-ZeroingStage zeroing_stage = ZeroingStage::PLUNGER_READY;  // current zeroing stage, set by init_zeroing()
-uint32_t zeroing_stage_start_ms = 0;  // millis() of when the current zeroing stage started
+uint32_t zeroing_start_ms = 0;  // millis() zeroing started, set by init_zeroing()
 uint32_t compression_start_ms = 0;  // millis() compressions started, the waveform is timed from it
 bool retracting = false;  // retract_plunger() has started a retraction that hasn't reached home yet
 
 
-// Move zeroing on to a stage, restarting the stage timeout
-void _start_zeroing_stage(ZeroingStage stage) {
-    zeroing_stage = stage;
-    zeroing_stage_start_ms = millis();
-    LOG_DEBUG("Zeroing stage: %s", stage == ZeroingStage::PLUNGER_READY ? "PLUNGER_READY" : "DESCENT");
-}
-
-
-// Longest a zeroing stage may take, in seconds
-float _zeroing_stage_timeout_sec(ZeroingStage stage) {
-    switch (stage) {
-        case ZeroingStage::PLUNGER_READY:
-            return ZEROING_PLUNGER_READY_TIMEOUT_SEC;
-        case ZeroingStage::DESCENT:
-            return ZEROING_DESCENT_TIMEOUT_SEC;
-    }
-    return 0.0f;
-}
-
-
-// Stop whatever the current zeroing stage is moving. The plunger holds where it is during DESCENT; in PLUNGER_READY
-// it's already held at its descent start
-void _stop_zeroing_motion() {
-    if (zeroing_stage == ZeroingStage::DESCENT) {
-        const ErrorCode error = motor::set_target(ControlMode::HOLD_POSITION,
-                                                  sensing::get_rotary_zero_position(),
-                                                  sensing::get_rotary_absolute_zero_position());
-        if (error != ErrorCode::NORMAL_OPERATION) {
-            LOG_ERROR("Failed to stop the zeroing descent: %s", error_name(error));
-        }
-    }
-}
-
-
-// Command the plunger to BALL_SCREW_TOP_CLEARANCE_M below the top of its travel (ControlMode::ZEROING)
-ErrorCode _hold_plunger_at_descent_start() {
-    const ErrorCode error = motor::set_target(ControlMode::ZEROING,
+// Stop the zeroing descent: the plunger holds where it is
+void _stop_descent() {
+    const ErrorCode error = motor::set_target(ControlMode::HOLD_POSITION,
                                               sensing::get_rotary_zero_position(),
                                               sensing::get_rotary_absolute_zero_position());
     if (error != ErrorCode::NORMAL_OPERATION) {
-        LOG_ERROR("Zeroing failed on motor command: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        LOG_ERROR("Failed to stop the zeroing descent: %s", error_name(error));
     }
-    return ErrorCode::NORMAL_OPERATION;
 }
 
 
@@ -115,8 +66,8 @@ float _plunger_travel_m() {
 }
 
 
-// DESCENT stage: keep the plunger descending at constant velocity (ControlMode::ZEROING_DESCENT). read_sensors() in
-// zeroing() looks for chest contact.
+// Keep the plunger descending at constant velocity (ControlMode::ZEROING). read_sensors() in zeroing() looks for chest
+// contact.
 // Returns NORMAL_OPERATION while descending, ERROR_ZEROING_FAILURE at ZEROING_PLUNGER_TRAVEL_LIMIT_M
 // (overextension), ERROR_MOTOR_FAILURE on a motor failure
 ErrorCode _descend_plunger() {
@@ -127,7 +78,7 @@ ErrorCode _descend_plunger() {
         return ErrorCode::ERROR_ZEROING_FAILURE;
     }
 
-    const ErrorCode error = motor::set_target(ControlMode::ZEROING_DESCENT,
+    const ErrorCode error = motor::set_target(ControlMode::ZEROING,
                                               sensing::get_rotary_zero_position(),
                                               sensing::get_rotary_absolute_zero_position(),
                                               0.0f, NAN, NAN,
@@ -136,24 +87,6 @@ ErrorCode _descend_plunger() {
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Zeroing failed on motor command: %s", error_name(error));
         return ErrorCode::ERROR_MOTOR_FAILURE;
-    }
-    return ErrorCode::NORMAL_OPERATION;
-}
-
-
-// PLUNGER_READY stage: hold the plunger at its descent start until it's within ZEROING_PLUNGER_READY_TOLERANCE_M of
-// it, then start the descent and the chest contact detection together.
-// Returns NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE on a motor failure
-ErrorCode _ready_plunger() {
-    const ErrorCode error = _hold_plunger_at_descent_start();
-    if (error != ErrorCode::NORMAL_OPERATION) {
-        return error;
-    }
-
-    if (fabsf(_plunger_travel_m() - BALL_SCREW_TOP_CLEARANCE_M) <= ZEROING_PLUNGER_READY_TOLERANCE_M) {
-        _start_zeroing_stage(ZeroingStage::DESCENT);
-        sensing::init_contact_detection();
-        return _descend_plunger();
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -194,9 +127,9 @@ ErrorCode check_motor() {
 
 
 ErrorCode init_zeroing() {
-    sensing::reset_contact_detection();
     sensing::reset_kneel_failure_checks();
-    _start_zeroing_stage(ZeroingStage::PLUNGER_READY);
+    sensing::init_contact_detection();  // the descent starts with this tick's zeroing()
+    zeroing_start_ms = millis();
     LOG_DEBUG("Zeroing initialized");
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -204,11 +137,9 @@ ErrorCode init_zeroing() {
 
 ErrorCode zeroing() {
     // Check for timeout, before touching the motor
-    const float timeout_sec = _zeroing_stage_timeout_sec(zeroing_stage);
-    if ((millis() - zeroing_stage_start_ms) * SEC_PER_MS > timeout_sec) {
-        LOG_ERROR("Zeroing failed: %s stage timed out after %.1f s",
-                  zeroing_stage == ZeroingStage::PLUNGER_READY ? "PLUNGER_READY" : "DESCENT", timeout_sec);
-        _stop_zeroing_motion();
+    if ((millis() - zeroing_start_ms) * SEC_PER_MS > ZEROING_TIMEOUT_SEC) {
+        LOG_ERROR("Zeroing failed: timed out after %.1f s", ZEROING_TIMEOUT_SEC);
+        _stop_descent();
         return ErrorCode::ERROR_ZEROING_FAILURE;
     }
 
@@ -216,30 +147,22 @@ ErrorCode zeroing() {
     ErrorCode error = motor::get_last_error();
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Zeroing failed: motor error %s", error_name(error));
-        _stop_zeroing_motion();
+        _stop_descent();
         return ErrorCode::ERROR_MOTOR_FAILURE;
     }
 
-    // Advance the current stage
-    switch (zeroing_stage) {
-        case ZeroingStage::PLUNGER_READY:
-            error = _ready_plunger();
-            break;
-        case ZeroingStage::DESCENT:
-            error = _descend_plunger();
-            break;
-    }
+    error = _descend_plunger();
     if (error != ErrorCode::NORMAL_OPERATION) {
-        _stop_zeroing_motion();
+        _stop_descent();
         return error;
     }
 
-    // read_sensors() reports chest contact as ZEROING_FINISHED (only looked for during DESCENT, see
+    // read_sensors() reports chest contact as ZEROING_FINISHED (looked for since init_zeroing(), see
     // sensing::init_contact_detection()), passed straight on to the state machine
     const ErrorCode result = sensing::read_sensors(ControlMode::ZEROING);
     if (result != ErrorCode::NORMAL_OPERATION) {
         // Chest found (or a sensor failure), stop either way
-        _stop_zeroing_motion();
+        _stop_descent();
         if (result == ErrorCode::ZEROING_FINISHED) {
             LOG_INFO("Plunger zeroed at %.4f m below the top of the ball screw", _plunger_travel_m());
         }

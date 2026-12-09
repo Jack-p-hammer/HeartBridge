@@ -29,8 +29,7 @@ ErrorCode set_target_or_forced(Args... args) {
 #undef set_target
 
 inline void reset_actuation() {
-    actuation::zeroing_stage = actuation::ZeroingStage::PLUNGER_READY;
-    actuation::zeroing_stage_start_ms = 0;
+    actuation::zeroing_start_ms = 0;
     actuation::compression_start_ms = 0;
     actuation::retracting = false;
     motor::forced_set_target_error.reset();

@@ -1,15 +1,72 @@
 // with_pmm.h
 // The real pmm.cpp, on the fake SMBus (Wire.h), compiled into the test so its file-local state can be set up and
-// checked. reset_pmm() puts it back the way it is at power-up, before pmm::init()
+// checked. reset_pmm() puts it back the way it is at power-up, before pmm::init().
+//
+// The fake PMM35 here is built from its Specification Rev D and the boards, not from pmm.cpp's constants, so a wrong
+// address, command code or bit in pmm.cpp fails the tests instead of agreeing with itself
 #pragma once
 
 #include "native_test.h"
 #include "pmm.cpp"
 
+// The PMM35 and its smart battery, as the Spec (and the Smart Battery Data Specification, for the battery) has them
+namespace pmm35 {
+
+// SMBus addresses, 7-bit (Spec 5, Table 5)
+constexpr uint8_t CHARGER = 0x09;
+constexpr uint8_t BATTERY = 0x0B;
+constexpr uint8_t EXTENDED = 0x33;  // factory default
+
+// Standard charger registers (Spec 5.1, Table 6)
+constexpr uint8_t CHARGER_SPEC_INFO = 0x11;
+constexpr uint8_t CHARGER_STATUS = 0x13;
+constexpr uint8_t EXT_CONFIG_ADDRESS = 0x3C;
+constexpr uint8_t INPUT_VOLTAGE = 0x3E;        // mV
+constexpr uint8_t INPUT_CURRENT_LIMIT = 0x3F;  // mA, flash
+
+// Extended registers (Spec 5.2, Table 10)
+constexpr uint8_t CUSTOM_CHARGING_CURRENT = 0x60;  // mA, flash
+constexpr uint8_t ENABLE_PULLUPS = 0x63;
+constexpr uint8_t ERROR = 0x64;
+constexpr uint8_t RESET = 0x66;
+constexpr uint8_t LOW_POWER_CONSUMPTION_MODE = 0x67;
+constexpr uint8_t SWITCH_SMBUS_ALERT = 0x68;  // J11 pin 5: LED5 on the main board, so it must stay an LED output
+constexpr uint8_t POWER_PATH_CONTROL = 0x70;
+
+// Smart battery registers
+constexpr uint8_t BATTERY_VOLTAGE = 0x09;  // mV
+constexpr uint8_t BATTERY_CURRENT = 0x0A;  // mA, signed, positive charging
+constexpr uint8_t BATTERY_RSOC = 0x0D;     // percent
+
+// ChargerStatus() bits (Spec 5.1, Table 9)
+constexpr uint16_t AC_PRESENT = 1u << 15;
+constexpr uint16_t BATTERY_PRESENT = 1u << 14;
+constexpr uint16_t POWER_FAIL = 1u << 13;          // input too low to charge
+constexpr uint16_t LEVEL_3 = (1u << 5) | (1u << 4);  // always set: "inherently a Level 3 charger"
+constexpr uint16_t POLLING_ENABLED = 1u << 1;      // the power-on default (Spec 5.1, Table 8)
+
+// Factory defaults (Spec 5.1, 5.2): what a PMM35 reads before anything's written to its flash
+constexpr uint16_t CHARGER_SPEC_INFO_VALUE = 0x0003;  // "will always respond with the value 0x0003"
+constexpr uint16_t INPUT_CURRENT_LIMIT_DEFAULT_MA = 8000;
+constexpr uint16_t CUSTOM_CHARGING_CURRENT_DEFAULT_MA = 0;  // off
+
+// ChargerStatus() as a PMM35 reads it: always Level 3 with polling on, and Power Fail without the wall supply
+inline uint16_t charger_status(bool ac_present, bool battery_present = true) {
+    return LEVEL_3 | POLLING_ENABLED | (ac_present ? AC_PRESENT : POWER_FAIL) | (battery_present ? BATTERY_PRESENT : 0);
+}
+
+}  // namespace pmm35
+
+// J11's SMBus on today's main board: the IMUs' I2C3, started by sensing.cpp before pmm::init()
+inline TwoWire i2c3_bus(IMU_SDA_PIN, IMU_SCL_PIN);
+constexpr uint32_t I2C3_TEST_CLOCK_HZ = 100000;  // the PMM35's most (Spec 3.5)
+
 inline void reset_pmm() {
+    i2c3_bus.begun = false;
+    i2c3_bus.clock_hz = 0;
+    i2c3_bus.begin_calls = 0;
+    i2c3_bus.set_clock_calls = 0;
     pmm::_bus = nullptr;
-    pmm::_own_bus.begun = false;
-    pmm::_own_bus.clock_hz = 0;
     pmm::_phase = pmm::Phase::OFF;
     pmm::_status = pmm::PowerStatus{};
     pmm::_next_slot_ms = 0;
@@ -30,21 +87,21 @@ inline void reset_pmm() {
     pmm::_input_disagreements = 0;
 }
 
-// A healthy PMM35 and battery on the fake SMBus: the wall supply plugged in (or not), the battery present and charging
-// (discharging when unplugged)
+// A healthy PMM35 straight from the factory, with its battery: the wall supply plugged in (or not), the battery
+// present and charging (discharging when unplugged)
 inline void set_healthy_pmm(bool wall_connected = true) {
-    std::map<uint8_t, uint16_t>& charger = fake::smbus.words[pmm::CHARGER_ADDRESS];
-    charger[pmm::CMD_CHARGER_SPEC_INFO] = pmm::CHARGER_SPEC_INFO_PMM35;
-    charger[pmm::CMD_CHARGER_STATUS] = pmm::STATUS_BATTERY_PRESENT | (wall_connected ? pmm::STATUS_AC_PRESENT : 0);
-    charger[pmm::CMD_INPUT_VOLTAGE] = wall_connected ? 24000 : 0;  // mV
-    charger[pmm::CMD_INPUT_CURRENT_LIMIT] = pmm::INPUT_CURRENT_LIMIT_MA;
-    std::map<uint8_t, uint16_t>& extended = fake::smbus.words[pmm::EXTENDED_ADDRESS];
-    extended[pmm::CMD_CUSTOM_CHARGING_CURRENT] = pmm::CUSTOM_CHARGING_CURRENT_MA;
-    extended[pmm::CMD_ERROR] = 0;
-    std::map<uint8_t, uint16_t>& battery = fake::smbus.words[pmm::BATTERY_ADDRESS];
-    battery[pmm::CMD_BATTERY_RSOC] = 80;  // percent
-    battery[pmm::CMD_BATTERY_VOLTAGE] = 25200;  // mV
-    battery[pmm::CMD_BATTERY_CURRENT] = static_cast<uint16_t>(wall_connected ? 500 : -1500);  // mA
+    std::map<uint8_t, uint16_t>& charger = fake::smbus.words[pmm35::CHARGER];
+    charger[pmm35::CHARGER_SPEC_INFO] = pmm35::CHARGER_SPEC_INFO_VALUE;
+    charger[pmm35::CHARGER_STATUS] = pmm35::charger_status(wall_connected);
+    charger[pmm35::INPUT_VOLTAGE] = wall_connected ? 24000 : 0;  // mV
+    charger[pmm35::INPUT_CURRENT_LIMIT] = pmm35::INPUT_CURRENT_LIMIT_DEFAULT_MA;
+    std::map<uint8_t, uint16_t>& extended = fake::smbus.words[pmm35::EXTENDED];
+    extended[pmm35::CUSTOM_CHARGING_CURRENT] = pmm35::CUSTOM_CHARGING_CURRENT_DEFAULT_MA;
+    extended[pmm35::ERROR] = 0;
+    std::map<uint8_t, uint16_t>& battery = fake::smbus.words[pmm35::BATTERY];
+    battery[pmm35::BATTERY_RSOC] = 80;  // percent
+    battery[pmm35::BATTERY_VOLTAGE] = 25200;  // mV
+    battery[pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(wall_connected ? 500 : -1500);  // mA
 }
 
 // Run the PMM's polling for ms milliseconds of fake time, calling pmm::update() every millisecond like the main loop
@@ -55,9 +112,16 @@ inline void run_pmm_ms(uint32_t ms) {
     }
 }
 
-// pmm::init() on its own bus at power-up, then until it's polling
+// I2C3 started as sensing.cpp starts it, then pmm::init() on it
+inline void init_pmm() {
+    i2c3_bus.begin();
+    i2c3_bus.setClock(I2C3_TEST_CLOCK_HZ);
+    pmm::init(i2c3_bus);
+}
+
+// pmm::init() at power-up, then until it's polling
 inline void init_pmm_ready() {
-    pmm::init();
+    init_pmm();
     run_pmm_ms(pmm::QUIET_AFTER_BOOT_MS);
     TEST_ASSERT_TRUE(pmm::ready());
 }

@@ -768,8 +768,8 @@ void test_zero_position_fails_without_a_motor_reply() {
 }
 
 // The PMM up on sensing's I2C3, as main starts it, with the battery reading volts
-void init_pmm_with_battery_at(float volts) {
-    set_healthy_pmm();
+void init_pmm_with_battery_at(float volts, bool wall_connected = true) {
+    set_healthy_pmm(wall_connected);
     fake::smbus.words[pmm35::BATTERY][pmm35::BATTERY_VOLTAGE] = static_cast<uint16_t>(lroundf(volts * 1000.0f));
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::init(sensing::get_i2c3_bus()));
@@ -809,6 +809,41 @@ void test_battery_check_without_a_battery_reading_is_a_pmm_failure() {
     fake::smbus.status[pmm35::BATTERY] = 3;
     run_pmm_ms(pmm::VALUE_STALE_MS + 1);
     TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
+}
+
+bool off_wall() {
+    const std::pair<ErrorCode, bool> result = sensing::off_wall_power();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
+    return result.second;
+}
+
+void test_off_wall_power_follows_the_pmms_wall_flag() {
+    // Unknown (before pmm::init() and its first reads) -> not off the wall
+    TEST_ASSERT_FALSE(off_wall());
+    init_pmm_with_battery_at(24.0f);
+    TEST_ASSERT_FALSE(off_wall());
+
+    // On the wall
+    run_pmm_ms(10 * pmm::SLOT_MS);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
+    TEST_ASSERT_FALSE(off_wall());
+
+    // Taken off it: once the PMM's flag settles
+    fake::smbus.words[pmm35::CHARGER][pmm35::CHARGER_STATUS] = pmm35::charger_status(false);
+    run_pmm_ms(10 * pmm::SLOT_MS);
+    TEST_ASSERT_TRUE(off_wall());
+
+    // Back on it
+    fake::smbus.words[pmm35::CHARGER][pmm35::CHARGER_STATUS] = pmm35::charger_status(true);
+    run_pmm_ms(10 * pmm::SLOT_MS);
+    TEST_ASSERT_FALSE(off_wall());
+}
+
+void test_off_wall_power_on_battery_from_power_up() {
+    // Powered up off the wall: off as soon as the flag settles
+    init_pmm_with_battery_at(24.0f, false);
+    run_pmm_ms(10 * pmm::SLOT_MS);
+    TEST_ASSERT_TRUE(off_wall());
 }
 
 void test_check_hinges_is_a_placeholder_that_passes() {
@@ -871,6 +906,8 @@ int main() {
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);
     RUN_TEST(test_battery_check_reads_the_batterys_voltage_through_the_pmm);
     RUN_TEST(test_battery_check_without_a_battery_reading_is_a_pmm_failure);
+    RUN_TEST(test_off_wall_power_follows_the_pmms_wall_flag);
+    RUN_TEST(test_off_wall_power_on_battery_from_power_up);
     RUN_TEST(test_check_hinges_is_a_placeholder_that_passes);
     return UNITY_END();
 }

@@ -3,8 +3,8 @@
 // HMI, sensing, pmm and motor are replaced by the definitions below (their headers are the real ones), so the state machine
 // is tested without the real modules. Each fake records its call in fake::modules.calls and returns what its
 // std::function in fake::modules says; a test sets those to steer the machine. reset_main_fakes() puts back the defaults:
-// everything succeeds, audio is always finished, no button is pressed except one dual press (so WAIT starts straight
-// away), zeroing never finishes and the plunger never gets home.
+// everything succeeds, audio is always finished, no button is pressed, the device is off the wall supply (so WAIT
+// starts straight away), zeroing never finishes and the plunger never gets home.
 //
 // The fake motor::update() is the clock: main.cpp calls it on every pass of its loop (_service()), and each call moves
 // the fake clock on 1 ms, so a 20 ms tick is 20 passes. Once the clock reaches fake::modules.stop_at_ms it throws
@@ -61,13 +61,14 @@ struct MainModules {
     std::function<ErrorCode()> disable_pause_button = ok;
     std::function<Result()> next_button_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     std::function<Result()> pause_button_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
-    std::function<Result()> both_buttons_pressed;  // set by reset_main_fakes(): trips on its first read only
+    std::function<Result()> both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     // sensing
     std::function<ErrorCode()> init_i2c3_bus = ok;
     std::function<ErrorCode()> init_sensors = ok;
     std::function<ErrorCode()> battery_check = ok;
     std::function<ErrorCode()> check_hinges = ok;
     std::function<ErrorCode()> zero_position = ok;
+    std::function<Result()> off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
     // pmm
     std::function<ErrorCode()> init_pmm = ok;
     std::function<ErrorCode()> pmm_last_error = ok;
@@ -96,10 +97,6 @@ inline const char* image_name(HMI::Image image) {
 
 inline void reset_main_fakes() {
     fake::modules = fake::MainModules();
-    auto reads = std::make_shared<int>(0);
-    fake::modules.both_buttons_pressed = [reads] {
-        return fake::Result{ErrorCode::NORMAL_OPERATION, ++*reads == 1};
-    };
 }
 
 // The fake modules. Calls that run every tick (or every pass) aren't recorded, so the record reads as what happened
@@ -235,6 +232,9 @@ ErrorCode check_hinges() {
 ErrorCode zero_position() {
     fake::record("sensing::zero_position");
     return fake::modules.zero_position();
+}
+std::pair<ErrorCode, bool> off_wall_power() {
+    return fake::modules.off_wall_power();
 }
 TwoWire& get_i2c3_bus() {
     static TwoWire bus(IMU_SDA_PIN, IMU_SCL_PIN);

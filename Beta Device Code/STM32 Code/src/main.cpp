@@ -96,11 +96,6 @@ ErrorCode run_state_machine() {
     size_t frame_idx = 0;
     uint32_t last_frame_ms = 0;  // millis() when the current frame was shown
 
-    bool next_pressed = false;
-    bool pause_pressed = false;
-    bool both_pressed = false;
-    bool retreat_success = false;
-
     while (!_is_fatal(error)) {
         const uint32_t loop_start_ms = millis();
         _service();
@@ -169,30 +164,25 @@ ErrorCode run_state_machine() {
                 }
                 break;
 
-            case CPRState::WAIT:
-                // Wait for Next and Pause pressed together to start
+            case CPRState::WAIT: {
+                // The device hangs on the wall supply, like a fire extinguisher, with the PMM keeping the battery
+                // topped up. Device moves from wait as soon as a disconnect from the wall is detected
                 if (state != prev_state) {
                     error = HMI::clear_screen();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    LOG_DEBUG("Press Next and Pause together to start");
+                    LOG_DEBUG("Waiting to be taken off the wall supply");
                 }
 
-                // Loop
-                // Both buttons must be on for a dual press to register. WAIT has no audio of its own, so this waits on
-                // whatever prompt was last playing (none after power-up)
-                if (HMI::audio_finished()) {
-                    error = HMI::enable_next_button();
-                    if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    error = HMI::enable_pause_button();
-                    if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    std::tie(error, both_pressed) = HMI::both_buttons_pressed();
-                    if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    if (both_pressed) {
-                        LOG_INFO("Next and Pause pressed together, starting");
-                        state = CPRState::STARTUP;
-                    }
+                // Loop. Doesn't wait for audio: STARTUP's prompt cuts off whatever was still playing
+                bool off_wall = false;
+                std::tie(error, off_wall) = sensing::off_wall_power();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+                if (off_wall) {
+                    LOG_INFO("Off the wall supply, starting");
+                    state = CPRState::STARTUP;
                 }
                 break;
+            }
 
             case CPRState::STARTUP:
                 // Setup
@@ -229,6 +219,7 @@ ErrorCode run_state_machine() {
                 if (HMI::audio_finished()) {
                     error = HMI::enable_next_button();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    bool next_pressed = false;
                     std::tie(error, next_pressed) = HMI::next_button_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (next_pressed) {
@@ -254,6 +245,7 @@ ErrorCode run_state_machine() {
                 if (HMI::audio_finished()) {
                     error = HMI::enable_next_button();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    bool next_pressed = false;
                     std::tie(error, next_pressed) = HMI::next_button_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (next_pressed) {
@@ -276,6 +268,7 @@ ErrorCode run_state_machine() {
                 if (HMI::audio_finished()) {
                     error = HMI::enable_next_button();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    bool next_pressed = false;
                     std::tie(error, next_pressed) = HMI::next_button_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (next_pressed) {
@@ -340,6 +333,7 @@ ErrorCode run_state_machine() {
                     shown_sec = total_sec;
                 }
 
+                bool pause_pressed = false;
                 std::tie(error, pause_pressed) = HMI::pause_button_pressed();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
                 if (pause_pressed) {
@@ -376,12 +370,14 @@ ErrorCode run_state_machine() {
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     // Dual press is read first: it trips while both are held, before Pause's release. The state change
                     // then disables both buttons, so letting go isn't read as an unpause
+                    bool both_pressed = false;
                     std::tie(error, both_pressed) = HMI::both_buttons_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (both_pressed) {
                         LOG_INFO("Next and Pause pressed together, resetting device");
                         state = CPRState::RESET_DEVICE;
                     } else {
+                        bool pause_pressed = false;
                         std::tie(error, pause_pressed) = HMI::pause_button_pressed();
                         if (error != ErrorCode::NORMAL_OPERATION) continue;
                         if (pause_pressed) {
@@ -391,7 +387,7 @@ ErrorCode run_state_machine() {
                 }
                 break;
 
-            case CPRState::KNEEL_FAILURE:
+            case CPRState::KNEEL_FAILURE: {
                 // Setup
                 if (state != prev_state) {
                     LOG_WARNING("Kneel failure tripped (see the failed IMU check above)");
@@ -410,6 +406,7 @@ ErrorCode run_state_machine() {
                 // Retract the plunger to the top every tick until home, so the next zeroing starts from the top of
                 // the ball screw. It doesn't read the sensors, so the kneel failure that got here (which can still be
                 // showing) doesn't re-route here
+                bool retreat_success = false;
                 std::tie(error, retreat_success) = actuation::retract_plunger();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
 
@@ -417,6 +414,7 @@ ErrorCode run_state_machine() {
                 if (retreat_success && HMI::audio_finished()) {
                     error = HMI::enable_next_button();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    bool next_pressed = false;
                     std::tie(error, next_pressed) = HMI::next_button_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (next_pressed) {
@@ -424,8 +422,9 @@ ErrorCode run_state_machine() {
                     }
                 }
                 break;
+            }
 
-            case CPRState::RESET_DEVICE:
+            case CPRState::RESET_DEVICE: {
                 // Setup
                 if (state != prev_state) {
                     LOG_INFO("Resetting device to WAIT");
@@ -435,6 +434,7 @@ ErrorCode run_state_machine() {
                 }
 
                 // Non-blocking: retract every tick until home, then back to WAIT
+                bool retreat_success = false;
                 std::tie(error, retreat_success) = actuation::retract_plunger();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
 
@@ -442,6 +442,7 @@ ErrorCode run_state_machine() {
                     state = CPRState::WAIT;
                 }
                 break;
+            }
 
             case CPRState::ABORT:
                 // Setup

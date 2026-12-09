@@ -17,6 +17,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
+#include <utility>
 #include "Enums/error_codes.h"
 #include "Enums/control_modes.h"
 
@@ -53,6 +54,12 @@ float get_rotary_absolute_zero_position();  // Startup (top of ball screw travel
 // VALUE_STALE_MS).
 // TODO: Split into a startup check with a higher threshold, so a run doesn't die midway, and continuous monitoring
 ErrorCode battery_check();
+
+// Whether the device is off the wall supply: the PMM's debounced wall flag (pmm::get_status().wall_connected) reads
+// disconnected. False while it's unknown (before the PMM's first few ChargerStatus() reads, or once they stop; a PMM
+// that stops answering is ERROR_PMM_FAILURE, see pmm::get_last_error()). The device hangs on the wall supply like a fire
+// extinguisher until it's needed. Returns NORMAL_OPERATION, and whether it's off the wall
+std::pair<ErrorCode, bool> off_wall_power();
 
 // Whether every hinge of the frame closed when it was unfolded, from the hinge limit switches (pins.h).
 // TODO: PLACEHOLDER, the switches aren't fitted yet: always NORMAL_OPERATION

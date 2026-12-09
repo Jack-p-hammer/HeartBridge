@@ -47,7 +47,7 @@ std::string last_state() {
     return states.empty() ? "" : states.back();
 }
 
-// Power-up to the start of UNFOLD_CUT_CLOTHES: INIT_STARTUP, WAIT (dual press), STARTUP
+// Power-up to the start of UNFOLD_CUT_CLOTHES: INIT_STARTUP, WAIT (off the wall), STARTUP
 const std::vector<std::string> TO_UNFOLD = {"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES"};
 // Then with Next pressed and zeroing finishing at once, to COMPRESSION
 const std::vector<std::string> TO_COMPRESSION = {"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES",
@@ -153,7 +153,7 @@ void test_fatal_errors_contains_expected_terminal_codes() {
 // --- Start-up ---
 
 void test_main_starts_by_initializing_everything_in_order_then_waits() {
-    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };  // stays in WAIT
     TEST_ASSERT_FALSE(run_ticks(5).has_value());
     // I2C3, then the PMM before the IMUs (its init waits out the battery authentication with the bus quiet)
     const std::vector<std::string> init = {"actuation::init_motor", "HMI::init_HMI",    "sensing::init_i2c3_bus",
@@ -380,22 +380,38 @@ void test_main_an_error_without_a_route_aborts() {
 
 // --- WAIT ---
 
-void test_main_wait_clears_screen_and_waits_for_a_dual_press() {
-    fake::modules.both_buttons_pressed = pressed_on_read(10);  // on WAIT's 10th tick
+void test_main_wait_clears_screen_and_waits_on_the_wall_supply() {
+    // On the wall (the PMM's wall flag unknown, then connected) until WAIT's 10th tick, then taken off it
+    auto reads = std::make_shared<int>(0);
+    fake::modules.off_wall_power = [reads] { return Result{ErrorCode::NORMAL_OPERATION, ++*reads >= 10}; };
     run_ticks(15);
     assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES"});
+    TEST_ASSERT_EQUAL(10, *reads);  // read every WAIT tick, then no more
     TEST_ASSERT_EQUAL(1, count_calls("HMI::clear_screen"));
-    // Both buttons on every WAIT tick for the dual press (Pause only there)
-    TEST_ASSERT_EQUAL(10, count_calls("HMI::enable_pause_button"));
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Next and Pause pressed together, starting"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Off the wall supply, starting"));
 }
 
-void test_main_wait_buttons_wait_for_audio() {
-    fake::modules.audio_finished = [] { return false; };  // the last prompt never finishes
-    run_ticks(10);
+void test_main_wait_stays_while_on_the_wall_and_ignores_the_buttons() {
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    cascade();  // every button pressed, every read
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    run_ticks(100);
     assert_states({"INIT_STARTUP", "WAIT"});
     TEST_ASSERT_FALSE(entered("HMI::enable_next_button"));
     TEST_ASSERT_FALSE(entered("HMI::enable_pause_button"));
+}
+
+void test_main_wait_doesnt_wait_for_audio() {
+    // STARTUP's prompt cuts off whatever was still playing
+    fake::modules.audio_finished = [] { return false; };  // the last prompt never finishes
+    run_ticks(3);
+    assert_states_start({"INIT_STARTUP", "WAIT", "STARTUP"});
+}
+
+void test_main_wait_off_wall_error_routes_by_its_error() {
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::ERROR_PMM_FAILURE, true}; };
+    run_ticks(5);
+    assert_states({"INIT_STARTUP", "WAIT", "ABORT"});
 }
 
 void test_main_wait_clear_screen_failure_routes_to_abort() {
@@ -885,8 +901,10 @@ int main() {
     RUN_TEST(test_setup_reports_a_failed_motor_abort);
     RUN_TEST(test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state);
     RUN_TEST(test_main_an_error_without_a_route_aborts);
-    RUN_TEST(test_main_wait_clears_screen_and_waits_for_a_dual_press);
-    RUN_TEST(test_main_wait_buttons_wait_for_audio);
+    RUN_TEST(test_main_wait_clears_screen_and_waits_on_the_wall_supply);
+    RUN_TEST(test_main_wait_stays_while_on_the_wall_and_ignores_the_buttons);
+    RUN_TEST(test_main_wait_doesnt_wait_for_audio);
+    RUN_TEST(test_main_wait_off_wall_error_routes_by_its_error);
     RUN_TEST(test_main_wait_clear_screen_failure_routes_to_abort);
     RUN_TEST(test_main_flows_through_every_state_to_compression_and_pause);
     RUN_TEST(test_main_startup_waits_for_its_audio);

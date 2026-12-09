@@ -620,11 +620,16 @@ ErrorCode battery_check() {
         LOG_ERROR("Battery voltage unknown: no recent reading from the battery");
         return ErrorCode::ERROR_PMM_FAILURE;
     }
-    if (!(*battery_v >= BATTERY_THRESHOLD_V)) {
+    if (*battery_v < BATTERY_THRESHOLD_V) {
         LOG_ERROR("Battery low: %.1f V, threshold %.1f V", *battery_v, BATTERY_THRESHOLD_V);
         return ErrorCode::ERROR_LOW_BATTERY;
     }
     return ErrorCode::NORMAL_OPERATION;
+}
+
+
+std::pair<ErrorCode, bool> off_wall_power() {
+    return {ErrorCode::NORMAL_OPERATION, pmm::get_status().wall_connected == false};
 }
 
 

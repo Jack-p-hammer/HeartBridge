@@ -281,6 +281,22 @@ void test_the_first_error_is_kept_until_read_then_cleared() {
     TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, screens::get_last_error());
 }
 
+void test_a_missing_image_isnt_hidden_by_an_earlier_screen_failure() {
+    // ERROR_UNKNOWN_IMAGE is fatal and ERROR_SCREEN_FAILURE only aborts, so the fatal one is kept even when it comes
+    // second
+    init_both();
+    fake::smart_screens[0].status = [](const std::string& body) {
+        return body.rfind("IMG", 0) == 0 ? "ERR,NOFILE" : "ERR,BADCMD";
+    };
+    screens::send_to_all(CommandKind::CLR, "CLR");
+    screens::send_to_all(CommandKind::IMG, "IMG,missing.jpg");
+    screens::send_to_all(CommandKind::CLR, "CLR");  // a later screen failure doesn't replace it either
+    run_screens_ms(20);
+
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_UNKNOWN_IMAGE, screens::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::get_last_error());
+}
+
 void test_a_full_queue_refuses_the_command_whole() {
     init_both();
     fake::smart_screens[0].answering = false;
@@ -445,6 +461,7 @@ int main() {
     RUN_TEST(test_an_overlong_line_is_dropped_whole);
     RUN_TEST(test_err_replies_map_to_error_codes);
     RUN_TEST(test_the_first_error_is_kept_until_read_then_cleared);
+    RUN_TEST(test_a_missing_image_isnt_hidden_by_an_earlier_screen_failure);
     RUN_TEST(test_a_full_queue_refuses_the_command_whole);
     RUN_TEST(test_the_queue_keeps_working_as_it_wraps);
     RUN_TEST(test_a_long_body_is_cut_to_fit);

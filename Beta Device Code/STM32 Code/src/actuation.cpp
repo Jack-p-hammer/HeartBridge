@@ -49,14 +49,30 @@ uint32_t compression_start_ms = 0;  // millis() compressions started, the wavefo
 bool retracting = false;  // retract_plunger() has started a retraction that hasn't reached home yet
 
 
-// Stop the zeroing descent: the plunger holds where it is
-void _stop_descent() {
+// Stop the zeroing descent: the plunger holds where it is. Returns NORMAL_OPERATION, or motor::set_target()'s error
+ErrorCode _stop_descent() {
     const ErrorCode error = motor::set_target(ControlMode::HOLD_POSITION,
                                               sensing::get_rotary_zero_position(),
                                               sensing::get_rotary_absolute_zero_position());
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Failed to stop the zeroing descent: %s", error_name(error));
     }
+    return error;
+}
+
+
+// End zeroing with result: stop the descent, and return result, unless the stop failed. Then the plunger may still be
+// descending, so the stop's motor error is returned instead (it's what main has to act on)
+ErrorCode _end_zeroing(ErrorCode result) {
+    const ErrorCode stop_error = _stop_descent();
+    if (stop_error != ErrorCode::NORMAL_OPERATION) {
+        if (result != ErrorCode::NORMAL_OPERATION) {
+            LOG_ERROR("Zeroing ended with %s, but the stop failed: reporting %s", error_name(result),
+                      error_name(stop_error));
+        }
+        return stop_error;
+    }
+    return result;
 }
 
 
@@ -69,7 +85,7 @@ float _plunger_travel_m() {
 // Keep the plunger descending at constant velocity (ControlMode::ZEROING). read_sensors() in zeroing() looks for chest
 // contact.
 // Returns NORMAL_OPERATION while descending, ERROR_ZEROING_FAILURE at ZEROING_PLUNGER_TRAVEL_LIMIT_M
-// (overextension), ERROR_MOTOR_FAILURE on a motor failure
+// (overextension), or motor::set_target()'s error
 ErrorCode _descend_plunger() {
     const float travel_m = _plunger_travel_m();
     if (travel_m >= ZEROING_PLUNGER_TRAVEL_LIMIT_M) {
@@ -86,9 +102,8 @@ ErrorCode _descend_plunger() {
                                               ZEROING_DESCENT_MAX_FORCE_N);
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Zeroing failed on motor command: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
     }
-    return ErrorCode::NORMAL_OPERATION;
+    return error;
 }
 
 
@@ -107,12 +122,11 @@ float compute_compression_setpoint() {
 
 ErrorCode init_motor() {
     LOG_DEBUG("Initializing motor...");
-    const ErrorCode motor_error = motor::init();
-    if (motor_error != ErrorCode::NORMAL_OPERATION) {
-        LOG_ERROR("Motor controller initialization failed: %s", error_name(motor_error));
-        return ErrorCode::ERROR_INIT_FAILURE;
+    const ErrorCode error = motor::init();
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        LOG_ERROR("Motor controller initialization failed: %s", error_name(error));
     }
-    return ErrorCode::NORMAL_OPERATION;
+    return error;
 }
 
 
@@ -120,9 +134,8 @@ ErrorCode check_motor() {
     const ErrorCode error = motor::get_last_error();
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Motor check failed: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
     }
-    return ErrorCode::NORMAL_OPERATION;
+    return error;
 }
 
 
@@ -139,35 +152,32 @@ ErrorCode zeroing() {
     // Check for timeout, before touching the motor
     if ((millis() - zeroing_start_ms) * SEC_PER_MS > ZEROING_TIMEOUT_SEC) {
         LOG_ERROR("Zeroing failed: timed out after %.1f s", ZEROING_TIMEOUT_SEC);
-        _stop_descent();
-        return ErrorCode::ERROR_ZEROING_FAILURE;
+        return _end_zeroing(ErrorCode::ERROR_ZEROING_FAILURE);
     }
 
     // Check for motor errors
     ErrorCode error = motor::get_last_error();
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Zeroing failed: motor error %s", error_name(error));
-        _stop_descent();
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return _end_zeroing(error);
     }
 
     error = _descend_plunger();
     if (error != ErrorCode::NORMAL_OPERATION) {
-        _stop_descent();
-        return error;
+        return _end_zeroing(error);
     }
 
     // read_sensors() reports chest contact as ZEROING_FINISHED (looked for since init_zeroing(), see
     // sensing::init_contact_detection()), passed straight on to the state machine
     const ErrorCode result = sensing::read_sensors(ControlMode::ZEROING);
-    if (result != ErrorCode::NORMAL_OPERATION) {
-        // Chest found (or a sensor failure), stop either way
-        _stop_descent();
-        if (result == ErrorCode::ZEROING_FINISHED) {
-            LOG_INFO("Plunger zeroed at %.4f m below the top of the ball screw", _plunger_travel_m());
-        }
+    if (result == ErrorCode::NORMAL_OPERATION) {
+        return result;
     }
-    return result;
+    // Chest found (or a sensor failure), stop either way
+    if (result == ErrorCode::ZEROING_FINISHED) {
+        LOG_INFO("Plunger zeroed at %.4f m below the top of the ball screw", _plunger_travel_m());
+    }
+    return _end_zeroing(result);
 }
 
 
@@ -190,7 +200,7 @@ ErrorCode compressions() {
     error = motor::get_last_error();
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Compressions failed on motor: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return error;
     }
 
     // Setpoint is the extreme of the current stroke, so it only changes twice per compression. The caps shape the motion
@@ -202,7 +212,7 @@ ErrorCode compressions() {
                               COMPRESSION_ACCEL_MPS2);
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Compressions failed on motor command: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return error;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -220,7 +230,7 @@ ErrorCode pause_compressions() {
     error = motor::get_last_error();
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Pause retract failed on motor: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return error;
     }
 
     // Retract the plunger to the zeroed position
@@ -229,7 +239,7 @@ ErrorCode pause_compressions() {
                               sensing::get_rotary_absolute_zero_position());
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Pause retract failed on motor command: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return error;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -241,7 +251,7 @@ ErrorCode abort_compressions() {
                                               sensing::get_rotary_absolute_zero_position());
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Abort compressions failed on motor command: %s", error_name(error));
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return error;
     }
     LOG_INFO("Stopping compressions");
     return ErrorCode::NORMAL_OPERATION;
@@ -267,7 +277,7 @@ std::pair<ErrorCode, bool> retract_plunger() {
                                               sensing::get_rotary_absolute_zero_position());
     if (error != ErrorCode::NORMAL_OPERATION) {
         LOG_ERROR("Plunger retract failed on motor command: %s", error_name(error));
-        return {ErrorCode::ERROR_MOTOR_FAILURE, false};
+        return {error, false};
     }
 
     if (home) {

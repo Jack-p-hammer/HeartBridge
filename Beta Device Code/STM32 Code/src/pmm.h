@@ -5,18 +5,20 @@
 // This module only watches it: get_status() has the "connected to wall" flag and the battery's charge, voltage and
 // current.
 //
-// Non-blocking, like motor.cpp: init() once, then update() on every pass of the main loop. update() makes at most one
-// SMBus transaction per call (about 0.5 ms at 100 kHz), at most one every SLOT_MS. Nothing here can abort CPR: a
-// missing or silent PMM only leaves the status empty.
+// Like motor.cpp: init() once (blocking, it waits for the PMM to answer), then update() on every pass of the main loop.
+// update() makes at most one SMBus transaction per call (about 0.5 ms at 100 kHz), at most one every SLOT_MS.
+// The PMM and battery are what keep the device powered, so losing either aborts: init() fails if one doesn't answer,
+// and once one stops answering, get_last_error() reports ERROR_PMM_FAILURE (main checks it every tick). The PMM's own
+// Error() bits only show in get_status(), which sensing::battery_check() reads the battery's voltage from.
 //
 // The bus: J11's SMBus is wired to the IMUs' I2C3 (pins.h), so the PMM35 and the battery share sensing.cpp's bus
-// with the two IMUs (0x6A, 0x6B; no clash with 0x09, 0x0B, 0x33). The PMM35 and the battery are bus masters too (a
+// with the two IMUs (0x6A, 0x6B; no clash with 0x09, 0x0B, 0x33). main runs init() before the IMUs start, so its wait
+// for the battery authentication keeps the whole bus quiet. The PMM35 and the battery are bus masters too (a
 // Level 3 charger polls the battery, Spec 5.1), so a transaction can lose arbitration and fail now and then.
 // The PMM35's SMBus runs at 10 to 100 kHz (Spec 3.5).
 //
-// TODO: Requests the rest of the firmware sends to the PMM (none yet: everything here is background polling) should
-// retry a fixed number of times before returning a fault ErrorCode. The polling doesn't retry: the next scheduled read
-// is the retry, and values go stale on time instead (see pmm.cpp)
+// The polling doesn't retry a failed read: the next scheduled read is the retry, and values go stale on time instead
+// (see pmm.cpp)
 //
 // References are to the PMM35 Specification Rev D (Spec) and the PMM35 Design-in Guidelines Rev A (Guide), by section.
 #pragma once
@@ -24,6 +26,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <optional>
+#include "Enums/error_codes.h"
 
 namespace pmm {
 
@@ -54,18 +57,23 @@ struct PowerStatus {
     std::optional<uint16_t> errors;       // PMM Error(), raw (Spec 5.2, Table 11)
 };
 
-// Start watching the PMM on bus: the IMUs' I2C3, already started by sensing.cpp (one TwoWire per I2C peripheral).
-// Used as it is: it must run at 100 kHz or less. Call once (again to start over). Can't fail: a missing or silent PMM
-// leaves the status empty. No SMBus traffic goes out until QUIET_AFTER_BOOT_MS after power-up, while the PMM
-// authenticates the battery
-void init(TwoWire& bus);
+// Start watching the PMM on bus: the IMUs' I2C3, already started by sensing::init_i2c3_bus() (sensing::get_i2c3_bus(),
+// one TwoWire per I2C peripheral). Used as it is: it must run at 100 kHz or less. Call before the IMUs start, once
+// (again to start over). Blocking: first waits until QUIET_AFTER_BOOT_MS after power-up, while the PMM authenticates
+// the battery, then reads the PMM's ChargerSpecInfo() and the battery's Voltage() (for sensing::battery_check()), a few tries
+// each a short way apart (pmm.cpp's INIT_READ_ATTEMPTS).
+// Returns NORMAL_OPERATION once both answer, ERROR_INIT_FAILURE if either doesn't
+ErrorCode init(TwoWire& bus);
 
 // Do the next SMBus transaction if one is due. Non-blocking (one transaction, ~0.5 ms): call on every pass of the main
-// loop. Does nothing before init()
+// loop. Does nothing before init() has found the PMM
 void update();
 
-// Whether the PMM has answered and the module is polling it (past the boot wait, and the settings written if
-// WRITE_CONFIG)
+// ERROR_PMM_FAILURE if the PMM or the battery has stopped answering (pmm.cpp's FAILURE_LIMIT failed transactions in a
+// row, with either) since the last call, then cleared. Latched until read, so it isn't missed. NORMAL_OPERATION otherwise. Call every tick
+ErrorCode get_last_error();
+
+// Whether init() found the PMM and the module is polling it (the settings written if WRITE_CONFIG)
 bool ready();
 
 // Everything read so far. See PowerStatus

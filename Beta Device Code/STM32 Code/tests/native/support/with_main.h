@@ -1,6 +1,6 @@
 // with_main.h
 // The real main.cpp on whole-module fakes, the native version of the Pi tests' install_fake_main_modules(): actuation,
-// HMI, sensing and motor are replaced by the definitions below (their headers are the real ones), so the state machine
+// HMI, sensing, pmm and motor are replaced by the definitions below (their headers are the real ones), so the state machine
 // is tested without the real modules. Each fake records its call in fake::modules.calls and returns what its
 // std::function in fake::modules says; a test sets those to steer the machine. reset_main_fakes() puts back the defaults:
 // everything succeeds, audio is always finished, no button is pressed except one dual press (so WAIT starts straight
@@ -17,6 +17,7 @@
 #include "actuation.h"
 #include "HMI.h"
 #include "motor.h"
+#include "pmm.h"
 #include "sensing.h"
 #include "main.cpp"
 
@@ -62,10 +63,16 @@ struct MainModules {
     std::function<Result()> pause_button_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     std::function<Result()> both_buttons_pressed;  // set by reset_main_fakes(): trips on its first read only
     // sensing
+    std::function<ErrorCode()> init_i2c3_bus = ok;
     std::function<ErrorCode()> init_sensors = ok;
     std::function<ErrorCode()> battery_check = ok;
     std::function<ErrorCode()> check_hinges = ok;
     std::function<ErrorCode()> zero_position = ok;
+    // pmm
+    std::function<ErrorCode()> init_pmm = ok;
+    std::function<ErrorCode()> pmm_last_error = ok;
+    const TwoWire* pmm_bus = nullptr;  // the bus pmm::init() was given
+    int pmm_updates = 0;
 
     std::vector<std::string> calls;  // every fake call, in order, e.g. "HMI::set_image_audio(COMPRESSION)"
     uint32_t stop_at_ms = UINT32_MAX;
@@ -209,6 +216,10 @@ std::pair<ErrorCode, bool> both_buttons_pressed() {
 }  // namespace HMI
 
 namespace sensing {
+ErrorCode init_i2c3_bus() {
+    fake::record("sensing::init_i2c3_bus");
+    return fake::modules.init_i2c3_bus();
+}
 ErrorCode init_sensors() {
     fake::record("sensing::init_sensors");
     return fake::modules.init_sensors();
@@ -225,7 +236,25 @@ ErrorCode zero_position() {
     fake::record("sensing::zero_position");
     return fake::modules.zero_position();
 }
+TwoWire& get_i2c3_bus() {
+    static TwoWire bus(IMU_SDA_PIN, IMU_SCL_PIN);
+    return bus;
+}
 }  // namespace sensing
+
+namespace pmm {
+ErrorCode init(TwoWire& bus) {
+    fake::record("pmm::init");
+    fake::modules.pmm_bus = &bus;
+    return fake::modules.init_pmm();
+}
+void update() {
+    fake::modules.pmm_updates++;
+}
+ErrorCode get_last_error() {
+    return fake::modules.pmm_last_error();
+}
+}  // namespace pmm
 
 // Run main.cpp's state machine for ms of fake time from now. Returns its fatal error if it returned one, none if it
 // was still running

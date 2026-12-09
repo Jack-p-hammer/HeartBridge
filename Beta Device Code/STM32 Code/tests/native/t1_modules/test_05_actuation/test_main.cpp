@@ -116,9 +116,9 @@ void test_check_motor_passes_while_the_motor_follows() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::check_motor());
 }
 
-void test_check_motor_reports_any_motor_error_as_a_motor_failure() {
-    // No reply yet (motor::get_last_error() says ERROR_INIT_FAILURE)
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::check_motor());
+void test_check_motor_passes_the_motors_error_on_as_it_is() {
+    // No reply yet: motor::get_last_error()'s ERROR_INIT_FAILURE, not collapsed into another code
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, actuation::check_motor());
 
     // A fault
     reset_fakes();
@@ -305,6 +305,18 @@ void test_zeroing_motor_command_failure_is_a_motor_failure() {
 
     TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed on motor command"));
+}
+
+void test_zeroing_reports_a_failed_stop_over_why_it_stopped() {
+    // Timed out, but the hold command fails too: the plunger may still be descending, so the motor error is what's
+    // returned (an ERROR_ZEROING_FAILURE would hide it)
+    init_rig();
+    run_motor_ms(sec_to_ms(actuation::ZEROING_TIMEOUT_SEC) + 2);
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Failed to stop the zeroing descent: ERROR_MOTOR_FAILURE"));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing ended with ERROR_ZEROING_FAILURE, but the stop failed: "
+                                             "reporting ERROR_MOTOR_FAILURE"));
 }
 
 void test_zeroing_sensor_failure_stops_the_descent() {
@@ -613,7 +625,7 @@ int main() {
     RUN_TEST(test_init_motor_starts_the_motor);
     RUN_TEST(test_init_motor_failure_is_an_init_failure);
     RUN_TEST(test_check_motor_passes_while_the_motor_follows);
-    RUN_TEST(test_check_motor_reports_any_motor_error_as_a_motor_failure);
+    RUN_TEST(test_check_motor_passes_the_motors_error_on_as_it_is);
     RUN_TEST(test_init_zeroing_starts_the_timeout_contact_detection_and_checks_over);
     RUN_TEST(test_init_compressions_returns_its_start_time);
     RUN_TEST(test_zeroing_succeeds_when_sensors_healthy);
@@ -627,6 +639,7 @@ int main() {
     RUN_TEST(test_zeroing_times_out_and_holds);
     RUN_TEST(test_zeroing_motor_error_stops_and_is_a_motor_failure);
     RUN_TEST(test_zeroing_motor_command_failure_is_a_motor_failure);
+    RUN_TEST(test_zeroing_reports_a_failed_stop_over_why_it_stopped);
     RUN_TEST(test_zeroing_sensor_failure_stops_the_descent);
     RUN_TEST(test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent);
     RUN_TEST(test_compression_constants_follow_aha_guidelines);

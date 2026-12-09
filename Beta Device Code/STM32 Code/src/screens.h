@@ -35,7 +35,8 @@ ErrorCode send_to_all(CommandKind kind, const char* body);
 void update();
 
 // The first error since the last call, then cleared: ERROR_UNKNOWN_IMAGE if a screen doesn't have an image,
-// ERROR_SCREEN_FAILURE for any other failed command. NORMAL_OPERATION if none
+// ERROR_SCREEN_FAILURE for any other failed command. NORMAL_OPERATION if none. ERROR_UNKNOWN_IMAGE (fatal) wins over
+// an earlier ERROR_SCREEN_FAILURE
 ErrorCode get_last_error();
 
 // The latest AUD reply from a screen (index 0 or 1), see AudioReply

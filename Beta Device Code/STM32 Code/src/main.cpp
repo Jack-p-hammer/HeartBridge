@@ -10,6 +10,7 @@
 #include "HMI.h"
 #include "motor.h"
 #include "pins.h"
+#include "pmm.h"
 #include "sensing.h"
 #include "Enums/error_codes.h"
 #include "Enums/states.h"
@@ -39,6 +40,7 @@ constexpr ErrorRoute ERROR_STATE_MAP[] = {
     {ErrorCode::ERROR_LOW_BATTERY,       CPRState::ABORT},
     {ErrorCode::ERROR_MOTOR_FAILURE,     CPRState::ABORT},
     {ErrorCode::ERROR_SCREEN_FAILURE,    CPRState::ABORT},
+    {ErrorCode::ERROR_PMM_FAILURE,       CPRState::ABORT},
 };
 
 // Errors that end the main loop and halt
@@ -70,10 +72,11 @@ bool _is_fatal(ErrorCode error) {
 
 
 // Everything that runs on every pass of the main loop, not just once a tick: the motor's command cycle, the screens'
-// link and the status LED's blink
+// link, the PMM's polling and the status LED's blink
 void _service() {
     motor::update();
     HMI::update();
+    pmm::update();
     digitalWrite(STATUS_LED_PIN, (millis() / STATUS_LED_BLINK_MS) % 2 ? HIGH : LOW);
 }
 
@@ -102,19 +105,27 @@ ErrorCode run_state_machine() {
         const uint32_t loop_start_ms = millis();
         _service();
 
-        // Route a recoverable error to its state. States reach this by `continue`-ing on any error
-        if (const std::optional<CPRState> routed = _routed_state(error)) {
+        // Route a recoverable error to its state. States reach this by `continue`-ing on any error. An error that isn't
+        // in ERROR_STATE_MAP (fatal ones have left the loop already) aborts, so it can't be lost to the checks below
+        if (error != ErrorCode::NORMAL_OPERATION) {
+            std::optional<CPRState> routed = _routed_state(error);
+            if (!routed) {
+                LOG_ERROR("Error %s has no route in ERROR_STATE_MAP, aborting", error_name(error));
+                routed = CPRState::ABORT;
+            }
             LOG_WARNING("Error occurred: %s, forcing state to %s", error_name(error), state_name(*routed));
             state = *routed;
             error = ErrorCode::NORMAL_OPERATION;
         }
 
-        // The motor or a screen not responding aborts from every state. Skipped in INIT_STARTUP, before they're up
-        // (it only leaves once battery_check() passes, which needs a moteus reply), and in ABORT, where this leads
+        // The motor, a screen or the PMM not responding aborts from every state. Skipped in INIT_STARTUP, before
+        // they're up (it only leaves once init_sensors() has had a moteus reply), and in ABORT, where this leads
         if (state != CPRState::INIT_STARTUP && state != CPRState::ABORT) {
             error = actuation::check_motor();
             if (error != ErrorCode::NORMAL_OPERATION) continue;
             error = HMI::check_screens();
+            if (error != ErrorCode::NORMAL_OPERATION) continue;
+            error = pmm::get_last_error();
             if (error != ErrorCode::NORMAL_OPERATION) continue;
         }
 
@@ -143,6 +154,12 @@ ErrorCode run_state_machine() {
                     error = actuation::init_motor();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     error = HMI::init_HMI();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    // The PMM before the IMUs, on their I2C3: it waits out the PMM's battery authentication with the
+                    // bus quiet
+                    error = sensing::init_i2c3_bus();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    error = pmm::init(sensing::get_i2c3_bus());
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     error = sensing::init_sensors();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;

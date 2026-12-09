@@ -1,6 +1,6 @@
 // test_04_sensing
 // Tier 1 (the module on the real tier 0 modules, over the fake hardware): sensing.cpp, the two IMUs' kneel failure
-// checks (tilt and shove), chest contact by motor current, the rotary encoder and the battery, on the fake IMUs and
+// checks (tilt and shove), chest contact by motor current, the rotary encoder and I2C3, on the fake IMUs and
 // moteus. Ported from the Pi's test_sensing.py. Dropped with the hardware: the IMU log, the ToF and force sensor, and
 // the lead screw checks
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
@@ -66,17 +66,30 @@ void setUp() {
 
 void tearDown() {}
 
-// --- init_sensors() ---
+// --- init_i2c3_bus(), init_sensors() ---
+
+void test_init_i2c3_bus_starts_it_within_the_pmms_clock() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
+    TEST_ASSERT_TRUE(sensing::_imu_wire.begun);
+    TEST_ASSERT_TRUE(&sensing::get_i2c3_bus() == &sensing::_imu_wire);
+    // I2C3 is also J11's SMBus: the PMM35 and its battery take 10 to 100 kHz (PMM35 Spec 3.5)
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(10000, sensing::_imu_wire.clock_hz);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(100000, sensing::_imu_wire.clock_hz);
+    // Nothing on the bus yet: pmm::init() comes next, and waits out the PMM's battery authentication
+    for (const fake::Imu& imu : fake::imus) {
+        TEST_ASSERT_FALSE(imu.begun);
+    }
+}
 
 void test_init_sensors_starts_both_imus_and_captures_absolute_zero() {
     fake::moteus.position = 4.25f;
     init_motor_following();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
 
-    TEST_ASSERT_TRUE(sensing::_imu_wire.begun);
-    // I2C3 is also J11's SMBus: the PMM35 and its battery take 10 to 100 kHz (PMM35 Spec 3.5)
-    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(10000, sensing::_imu_wire.clock_hz);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(100000, sensing::_imu_wire.clock_hz);
+    // The bus is init_i2c3_bus()'s: not restarted or reclocked
+    TEST_ASSERT_EQUAL(1, sensing::_imu_wire.begin_calls);
+    TEST_ASSERT_EQUAL(1, sensing::_imu_wire.set_clock_calls);
     for (const fake::Imu& imu : fake::imus) {
         TEST_ASSERT_TRUE(imu.begun);
         TEST_ASSERT_TRUE(imu.accel_enabled);
@@ -722,21 +735,21 @@ void test_chest_contact_stays_reported_until_detection_restarts() {
     TEST_ASSERT_FALSE(sensing::_contact_baseline_a.has_value());
 }
 
-void test_read_sensors_reports_contact_only_while_zeroing_and_over_a_kneel_failure() {
+void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure() {
     start_descent_with_baseline(1.0f);
     run_current(3.0f, 100);
     // Outside zeroing, contact is ignored
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::read_sensors(ControlMode::COMPRESSIONS));
     TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, sensing::read_sensors(ControlMode::ZEROING));
 
-    // Tipped past the limit too: contact still finishes zeroing
+    // Tipped past the limit too: the kneel failure wins, so contact on the same read can't hide it
     take_tilt_baseline(ControlMode::COMPRESSIONS);
     set_tilt(sensing::zeroing_limits.tilt_deg + 5.0f);
-    TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, sensing::read_sensors(ControlMode::ZEROING));
-    TEST_ASSERT_TRUE(sensing::_imu_states[0].tilt_check_failing);  // its own verdict still printed
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_KNEEL_FAILURE, sensing::read_sensors(ControlMode::ZEROING));
+    TEST_ASSERT_TRUE(sensing::_imu_states[0].tilt_check_failing);
 }
 
-// --- Rotary encoder, battery, hinges ---
+// --- Rotary encoder, battery (through the PMM), hinges ---
 
 void test_zero_position_captures_the_current_position() {
     fake::moteus.position = 2.0f;
@@ -754,7 +767,15 @@ void test_zero_position_fails_without_a_motor_reply() {
     TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::zero_position());
 }
 
-void test_battery_check() {
+// The PMM up on sensing's I2C3, as main starts it, with the battery reading volts
+void init_pmm_with_battery_at(float volts) {
+    set_healthy_pmm();
+    fake::smbus.words[pmm35::BATTERY][pmm35::BATTERY_VOLTAGE] = static_cast<uint16_t>(lroundf(volts * 1000.0f));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::init(sensing::get_i2c3_bus()));
+}
+
+void test_battery_check_reads_the_batterys_voltage_through_the_pmm() {
     const float threshold = sensing::BATTERY_THRESHOLD_V;
     const struct {
         float volts;
@@ -762,18 +783,32 @@ void test_battery_check() {
     } cases[] = {{24.0f, ErrorCode::NORMAL_OPERATION},
                  {threshold, ErrorCode::NORMAL_OPERATION},
                  {threshold - 0.1f, ErrorCode::ERROR_LOW_BATTERY},
-                 {NAN, ErrorCode::ERROR_LOW_BATTERY}};
+                 {0.0f, ErrorCode::ERROR_LOW_BATTERY}};
     for (const auto& c : cases) {
         setUp();
-        fake::moteus.voltage = c.volts;
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
+        init_pmm_with_battery_at(c.volts);
         TEST_ASSERT_ERROR(c.expected, sensing::battery_check());
     }
-    // No voltage from the moteus is its failure
+    // Not the moteus's voltage
     setUp();
-    fake::moteus.replying = false;
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, sensing::battery_check());
+    fake::moteus.voltage = 10.0f;
+    init_motor_following();
+    init_pmm_with_battery_at(24.0f);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::battery_check());
+}
+
+void test_battery_check_without_a_battery_reading_is_a_pmm_failure() {
+    // Before pmm::init()
+    set_healthy_pmm();
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Battery voltage unknown"));
+
+    // The battery gone silent long enough for its reading to go stale
+    setUp();
+    init_pmm_with_battery_at(24.0f);
+    fake::smbus.status[pmm35::BATTERY] = 3;
+    run_pmm_ms(pmm::VALUE_STALE_MS + 1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
 }
 
 void test_check_hinges_is_a_placeholder_that_passes() {
@@ -782,6 +817,7 @@ void test_check_hinges_is_a_placeholder_that_passes() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_init_i2c3_bus_starts_it_within_the_pmms_clock);
     RUN_TEST(test_init_sensors_starts_both_imus_and_captures_absolute_zero);
     RUN_TEST(test_imu_rate_is_faster_than_the_main_loop_tick_and_one_the_sflp_runs_at);
     RUN_TEST(test_init_sensors_fails_when_an_imu_is_missing);
@@ -830,10 +866,11 @@ int main() {
     RUN_TEST(test_chest_contact_only_counts_samples_after_detection_starts);
     RUN_TEST(test_chest_contact_never_detected_without_a_baseline);
     RUN_TEST(test_chest_contact_stays_reported_until_detection_restarts);
-    RUN_TEST(test_read_sensors_reports_contact_only_while_zeroing_and_over_a_kneel_failure);
+    RUN_TEST(test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure);
     RUN_TEST(test_zero_position_captures_the_current_position);
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);
-    RUN_TEST(test_battery_check);
+    RUN_TEST(test_battery_check_reads_the_batterys_voltage_through_the_pmm);
+    RUN_TEST(test_battery_check_without_a_battery_reading_is_a_pmm_failure);
     RUN_TEST(test_check_hinges_is_a_placeholder_that_passes);
     return UNITY_END();
 }

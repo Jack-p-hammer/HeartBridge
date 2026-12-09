@@ -67,7 +67,6 @@ inline void reset_pmm() {
     i2c3_bus.begin_calls = 0;
     i2c3_bus.set_clock_calls = 0;
     pmm::_bus = nullptr;
-    pmm::_pmm_found = false;
     pmm::_status = pmm::PowerStatus{};
     pmm::_next_slot_ms = 0;
     pmm::_ac_candidate = false;
@@ -82,8 +81,9 @@ inline void reset_pmm() {
     pmm::_setting_step = pmm::SettingStep::READ;
     pmm::_setting_attempts = 0;
     pmm::_pmm_failures = 0;
+    pmm::_battery_failures = 0;
     pmm::_last_bus_status = 0;
-    pmm::_probe_warned = false;
+    pmm::_last_error = ErrorCode::NORMAL_OPERATION;
 }
 
 // A healthy PMM35 straight from the factory, with its battery: the wall supply plugged in (or not), the battery
@@ -111,16 +111,15 @@ inline void run_pmm_ms(uint32_t ms) {
     }
 }
 
-// I2C3 started as sensing.cpp starts it, then pmm::init() on it
-inline void init_pmm() {
+// I2C3 started as sensing.cpp starts it, then pmm::init() on it. Returns init()'s result
+inline ErrorCode init_pmm() {
     i2c3_bus.begin();
     i2c3_bus.setClock(I2C3_TEST_CLOCK_HZ);
-    pmm::init(i2c3_bus);
+    return pmm::init(i2c3_bus);
 }
 
-// pmm::init() at power-up, then until it's polling
+// pmm::init() at power-up, finding the PMM, so it's polling
 inline void init_pmm_ready() {
-    init_pmm();
-    run_pmm_ms(pmm::QUIET_AFTER_BOOT_MS);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     TEST_ASSERT_TRUE(pmm::ready());
 }

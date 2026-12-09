@@ -116,7 +116,9 @@ void test_error_state_map_routes_expected_errors_to_states() {
         {ErrorCode::ERROR_LOW_BATTERY, CPRState::ABORT},
         {ErrorCode::ERROR_MOTOR_FAILURE, CPRState::ABORT},
         {ErrorCode::ERROR_SCREEN_FAILURE, CPRState::ABORT},
-        // Not routed: success, results, and the fatal errors
+        {ErrorCode::ERROR_PMM_FAILURE, CPRState::ABORT},
+        // Not routed (an unrouted error that reaches the routing aborts anyway, see
+        // test_main_an_error_without_a_route_aborts): success, results, and the fatal errors
         {ErrorCode::NORMAL_OPERATION, std::nullopt},
         {ErrorCode::ZEROING_FINISHED, std::nullopt},
         {ErrorCode::EXIT_UNKNOWN, std::nullopt},
@@ -153,25 +155,34 @@ void test_fatal_errors_contains_expected_terminal_codes() {
 void test_main_starts_by_initializing_everything_in_order_then_waits() {
     fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     TEST_ASSERT_FALSE(run_ticks(5).has_value());
-    const std::vector<std::string> init = {"actuation::init_motor", "HMI::init_HMI", "sensing::init_sensors",
-                                           "sensing::battery_check"};
-    TEST_ASSERT_TRUE(std::vector<std::string>(fake::modules.calls.begin(), fake::modules.calls.begin() + 4) == init);
+    // I2C3, then the PMM before the IMUs (its init waits out the battery authentication with the bus quiet)
+    const std::vector<std::string> init = {"actuation::init_motor", "HMI::init_HMI",    "sensing::init_i2c3_bus",
+                                           "pmm::init",             "sensing::init_sensors", "sensing::battery_check"};
+    TEST_ASSERT_TRUE(std::vector<std::string>(fake::modules.calls.begin(), fake::modules.calls.begin() + 6) == init);
     // The buttons' GPIO isn't set up yet in INIT_STARTUP, so they're only touched once WAIT starts
-    TEST_ASSERT_EQUAL_STRING("HMI::disable_next_button", fake::modules.calls[4].c_str());
+    TEST_ASSERT_EQUAL_STRING("HMI::disable_next_button", fake::modules.calls[6].c_str());
     assert_states({"INIT_STARTUP", "WAIT"});
+}
+
+void test_main_gives_the_pmm_sensings_i2c3_bus() {
+    // J11 (the PMM port) is wired to I2C3, which init_i2c3_bus() starts
+    run_ticks(1);
+    TEST_ASSERT_TRUE(fake::modules.pmm_bus == &sensing::get_i2c3_bus());
 }
 
 void test_main_routes_each_init_failure_to_abort() {
     const struct {
         std::function<ErrorCode()> fake::MainModules::*step;
         ErrorCode error;
-        int calls_made;  // of the 4 init steps
+        int calls_made;  // of the 6 init steps
     } failures[] = {
         {&fake::MainModules::init_motor, ErrorCode::ERROR_INIT_FAILURE, 1},
         {&fake::MainModules::init_HMI, ErrorCode::ERROR_INIT_FAILURE, 2},
-        {&fake::MainModules::init_sensors, ErrorCode::ERROR_INIT_FAILURE, 3},
-        {&fake::MainModules::battery_check, ErrorCode::ERROR_LOW_BATTERY, 4},
-        {&fake::MainModules::battery_check, ErrorCode::ERROR_MOTOR_FAILURE, 4},
+        {&fake::MainModules::init_i2c3_bus, ErrorCode::ERROR_INIT_FAILURE, 3},
+        {&fake::MainModules::init_pmm, ErrorCode::ERROR_INIT_FAILURE, 4},
+        {&fake::MainModules::init_sensors, ErrorCode::ERROR_INIT_FAILURE, 5},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_LOW_BATTERY, 6},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_PMM_FAILURE, 6},
     };
     for (const auto& failure : failures) {
         setUp();
@@ -181,6 +192,7 @@ void test_main_routes_each_init_failure_to_abort() {
         TEST_ASSERT_FALSE(run_ticks(5).has_value());
         assert_states({"INIT_STARTUP", "ABORT"});
         const int init_calls = count_calls("actuation::init_motor") + count_calls("HMI::init_HMI") +
+                               count_calls("sensing::init_i2c3_bus") + count_calls("pmm::init") +
                                count_calls("sensing::init_sensors") + count_calls("sensing::battery_check");
         TEST_ASSERT_EQUAL(failure.calls_made, init_calls);
         TEST_ASSERT_EQUAL(1, count_logs("WARNING", (std::string("Error occurred: ") + error_name(error) +
@@ -212,37 +224,41 @@ void test_main_abort_state_is_terminal() {
     assert_states({"INIT_STARTUP", "ABORT"});
 }
 
-void test_main_motor_and_screen_checks_are_skipped_in_init_startup_and_abort() {
+void test_main_motor_screen_and_pmm_checks_are_skipped_in_init_startup_and_abort() {
     int checks = 0;
-    fake::modules.check_motor = [&checks] {
-        checks++;
-        return ErrorCode::NORMAL_OPERATION;
-    };
     int screen_checks = 0;
-    fake::modules.check_screens = [&screen_checks] {
-        screen_checks++;
-        return ErrorCode::NORMAL_OPERATION;
+    int pmm_checks = 0;
+    auto count_checks = [&] {
+        fake::modules.check_motor = [&checks] {
+            checks++;
+            return ErrorCode::NORMAL_OPERATION;
+        };
+        fake::modules.check_screens = [&screen_checks] {
+            screen_checks++;
+            return ErrorCode::NORMAL_OPERATION;
+        };
+        fake::modules.pmm_last_error = [&pmm_checks] {
+            pmm_checks++;
+            return ErrorCode::NORMAL_OPERATION;
+        };
     };
+    count_checks();
     run_ticks(6);
     TEST_ASSERT_EQUAL(5, checks);  // every tick but INIT_STARTUP's
     TEST_ASSERT_EQUAL(5, screen_checks);
+    TEST_ASSERT_EQUAL(5, pmm_checks);
 
     // Straight to ABORT: never checked
     setUp();
     checks = 0;
     screen_checks = 0;
-    fake::modules.check_motor = [&checks] {
-        checks++;
-        return ErrorCode::NORMAL_OPERATION;
-    };
-    fake::modules.check_screens = [&screen_checks] {
-        screen_checks++;
-        return ErrorCode::NORMAL_OPERATION;
-    };
+    pmm_checks = 0;
+    count_checks();
     fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
     run_ticks(20);
     TEST_ASSERT_EQUAL(0, checks);
     TEST_ASSERT_EQUAL(0, screen_checks);
+    TEST_ASSERT_EQUAL(0, pmm_checks);
 }
 
 void test_main_abort_keeps_retracting_every_tick_after_retract_failures() {
@@ -322,25 +338,44 @@ void test_setup_reports_a_failed_motor_abort() {
 
 // --- Failures mid-run ---
 
-void test_main_motor_or_screen_failure_routes_to_abort_from_any_state() {
-    for (int screen = 0; screen < 2; screen++) {
+void test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state() {
+    for (int source = 0; source < 3; source++) {
         setUp();
         cascade(true, false);  // into COMPRESSION, and stays
-        auto check = [] {
-            return fake::now_ms > 400 ? ErrorCode::ERROR_MOTOR_FAILURE : ErrorCode::NORMAL_OPERATION;
-        };
-        if (screen) {
+        if (source == 0) {
+            fake::modules.check_motor = [] {
+                return fake::now_ms > 400 ? ErrorCode::ERROR_MOTOR_FAILURE : ErrorCode::NORMAL_OPERATION;
+            };
+        } else if (source == 1) {
             fake::modules.check_screens = [] {
                 return fake::now_ms > 400 ? ErrorCode::ERROR_SCREEN_FAILURE : ErrorCode::NORMAL_OPERATION;
             };
         } else {
-            fake::modules.check_motor = check;
+            // The PMM stopped answering
+            fake::modules.pmm_last_error = [] {
+                return fake::now_ms > 400 ? ErrorCode::ERROR_PMM_FAILURE : ErrorCode::NORMAL_OPERATION;
+            };
         }
         TEST_ASSERT_FALSE(run_ticks(30).has_value());
         std::vector<std::string> expected = TO_COMPRESSION;
         expected.push_back("ABORT");
         assert_states(expected);
     }
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Error occurred: ERROR_PMM_FAILURE, forcing state to ABORT"));
+}
+
+void test_main_an_error_without_a_route_aborts() {
+    // Not in ERROR_STATE_MAP and not fatal (ZEROING_FINISHED, outside ZEROING): aborts instead of being overwritten by
+    // the next tick's checks
+    cascade(true, false);  // into COMPRESSION, and stays
+    fake::modules.compressions = [] {
+        return fake::now_ms > 400 ? ErrorCode::ZEROING_FINISHED : ErrorCode::NORMAL_OPERATION;
+    };
+    TEST_ASSERT_FALSE(run_ticks(30).has_value());
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("ABORT");
+    assert_states(expected);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Error ZEROING_FINISHED has no route in ERROR_STATE_MAP, aborting"));
 }
 
 // --- WAIT ---
@@ -824,10 +859,12 @@ void test_main_status_led_blinks_while_the_loop_runs() {
     TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[STATUS_LED_PIN]);
 }
 
-void test_main_motor_and_screens_are_serviced_on_every_pass() {
+void test_main_motor_screens_and_pmm_are_serviced_on_every_pass() {
     // The fake motor::update() is the clock, so a tick of 20 ms is 20 passes: one per millisecond of the tick
     run_ticks(3);
     TEST_ASSERT_EQUAL_UINT32(3 * TICK_MS, fake::now_ms);
+    // The PMM's polling too, on every pass (but the last, which stopped inside the fake motor::update())
+    TEST_ASSERT_EQUAL(3 * TICK_MS - 1, fake::modules.pmm_updates);
     TEST_ASSERT_EQUAL_UINT32(20, LOOP_TICK_MS);
 }
 
@@ -836,16 +873,18 @@ int main() {
     RUN_TEST(test_error_state_map_routes_expected_errors_to_states);
     RUN_TEST(test_fatal_errors_contains_expected_terminal_codes);
     RUN_TEST(test_main_starts_by_initializing_everything_in_order_then_waits);
+    RUN_TEST(test_main_gives_the_pmm_sensings_i2c3_bus);
     RUN_TEST(test_main_routes_each_init_failure_to_abort);
     RUN_TEST(test_main_abort_retracts_shows_abort_and_lights_the_fault_led);
     RUN_TEST(test_main_abort_state_is_terminal);
-    RUN_TEST(test_main_motor_and_screen_checks_are_skipped_in_init_startup_and_abort);
+    RUN_TEST(test_main_motor_screen_and_pmm_checks_are_skipped_in_init_startup_and_abort);
     RUN_TEST(test_main_abort_keeps_retracting_every_tick_after_retract_failures);
     RUN_TEST(test_main_abort_setup_fatal_error_exits);
     RUN_TEST(test_main_exits_on_unknown_image);
     RUN_TEST(test_setup_aborts_the_motor_on_a_fatal_error_then_halts_servicing_it);
     RUN_TEST(test_setup_reports_a_failed_motor_abort);
-    RUN_TEST(test_main_motor_or_screen_failure_routes_to_abort_from_any_state);
+    RUN_TEST(test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state);
+    RUN_TEST(test_main_an_error_without_a_route_aborts);
     RUN_TEST(test_main_wait_clears_screen_and_waits_for_a_dual_press);
     RUN_TEST(test_main_wait_buttons_wait_for_audio);
     RUN_TEST(test_main_wait_clear_screen_failure_routes_to_abort);
@@ -881,6 +920,6 @@ int main() {
     RUN_TEST(test_main_waits_out_the_rest_of_each_tick);
     RUN_TEST(test_main_doesnt_wait_after_a_tick_that_overran);
     RUN_TEST(test_main_status_led_blinks_while_the_loop_runs);
-    RUN_TEST(test_main_motor_and_screens_are_serviced_on_every_pass);
+    RUN_TEST(test_main_motor_screens_and_pmm_are_serviced_on_every_pass);
     return UNITY_END();
 }

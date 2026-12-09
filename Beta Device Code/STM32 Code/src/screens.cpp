@@ -60,9 +60,10 @@ uint8_t _checksum(const char* start, const char* end) {
 }
 
 
-// Latch an error for get_last_error(), keeping the first since it was last read
+// Latch an error for get_last_error(), keeping the first since it was last read, unless a fatal
+// ERROR_UNKNOWN_IMAGE comes after an ERROR_SCREEN_FAILURE: then the fatal one, so it isn't hidden
 void _fail(ErrorCode error) {
-    if (_last_error == ErrorCode::NORMAL_OPERATION) {
+    if (_last_error == ErrorCode::NORMAL_OPERATION || error == ErrorCode::ERROR_UNKNOWN_IMAGE) {
         _last_error = error;
     }
 }

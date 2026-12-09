@@ -1,12 +1,14 @@
 // with_sensing.h
-// The real sensing.cpp (and motor.cpp, which it reads the rotary encoder and motor current from), compiled into the
-// test so its file-local state can be set up and checked. reset_sensing() puts it back the way it is at power-up.
+// The real sensing.cpp (and motor.cpp, which it reads the rotary encoder and motor current from, and pmm.cpp, which it
+// reads the battery from, on with_pmm.h's fake PMM35), compiled into the test so its file-local state can be set up and
+// checked. reset_sensing() puts it (and pmm.cpp) back the way it is at power-up.
 //
 // The fake IMUs are set up in device axes (sensing.cpp's IMU_DEVICE_AXES: device_x along the body toward end A,
 // device_y up, device_z across), so the tests don't depend on how the IMUs are mounted
 #pragma once
 
 #include "with_motor.h"
+#include "with_pmm.h"
 #include "sensing.cpp"
 
 using sensing::Vec3;
@@ -26,6 +28,7 @@ inline void reset_sensing() {
     sensing::_imu_wire.clock_hz = 0;
     sensing::_imu_wire.begin_calls = 0;
     sensing::_imu_wire.set_clock_calls = 0;
+    reset_pmm();
 }
 
 // A vector in an IMU's device axes, in that IMU's own axes
@@ -102,8 +105,9 @@ inline void take_tilt_baseline(ControlMode mode = ControlMode::COMPRESSIONS) {
     TEST_FAIL_MESSAGE("the tilt baseline was never taken");
 }
 
-// The motor up and replying, then sensing::init_sensors()
+// The motor up and replying, then I2C3 and sensing::init_sensors(), as main starts them
 inline void init_sensing() {
     init_motor_following();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
 }

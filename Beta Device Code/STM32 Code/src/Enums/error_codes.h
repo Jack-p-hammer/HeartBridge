@@ -13,6 +13,7 @@
     X(ERROR_MOTOR_FAILURE) \
     X(ERROR_ZEROING_FAILURE) \
     X(ERROR_LOW_BATTERY) \
+    X(ERROR_PMM_FAILURE)        /* the PMM35 stopped answering on SMBus, see pmm::get_last_error() */ \
     X(ZEROING_FINISHED)
 
 enum class ErrorCode {

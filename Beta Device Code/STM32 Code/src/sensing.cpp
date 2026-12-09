@@ -9,6 +9,7 @@
 #include "debug_print.h"
 #include "motor.h"
 #include "pins.h"
+#include "pmm.h"
 
 namespace sensing {
 namespace {
@@ -17,8 +18,8 @@ using Vec3 = std::array<float, 3>;
 using Quaternion = std::array<float, 4>;  // (i, j, k, real)
 using Shove = std::array<float, 2>;  // m/s^2, (along device_x, along device_z)
 
-// Low battery threshold. TODO: Calibrate against actual battery performance
-constexpr float BATTERY_THRESHOLD_V = 21.6f;  // 6S LiPo at 3.6 V per cell (full is 25.2 V)
+// Low battery threshold, against the battery's Voltage() from the PMM. TODO: Calibrate against actual battery performance
+constexpr float BATTERY_THRESHOLD_V = 21.6f;  // 6S at 3.6 V per cell (full is 25.2 V)
 
 // Chest contact detection by motor current during the zeroing descent, see _chest_contact_detected(). TODO: Tune
 constexpr float CONTACT_SETTLE_SEC = 0.5f;  // seconds after the descent starts before the current is trusted (acceleration transient)
@@ -496,11 +497,16 @@ bool _chest_contact_detected() {
 }  // namespace
 
 
-ErrorCode init_sensors() {
-    LOG_DEBUG("Initializing sensors...");
-
+ErrorCode init_i2c3_bus() {
+    LOG_DEBUG("Starting I2C3 at %lu Hz", (unsigned long)IMU_I2C_CLOCK_HZ);
     _imu_wire.begin();
     _imu_wire.setClock(IMU_I2C_CLOCK_HZ);
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+ErrorCode init_sensors() {
+    LOG_DEBUG("Initializing sensors...");
 
     for (int index = 0; index < IMU_COUNT; index++) {
         ErrorCode error = _init_imu(index);
@@ -563,23 +569,25 @@ ErrorCode read_sensors(ControlMode control_mode) {
         shove[index] = _shove_mps2(state);
     }
 
-    // Defensive programming: default to error, but if all readings are valid return normal operation
-    ErrorCode validation_error = ErrorCode::ERROR_SENSOR_FAILURE;
-
-    // Check readings against limits for the current control mode
+    // Check readings against limits for the current control mode. A failed check is passed on as it is, and wins:
+    // chest contact on the same read can't hide it
     const ErrorCode check_result = check_sensor_error(*sensor_limits, tilt_deg, shove);
-    if (check_result == ErrorCode::NORMAL_OPERATION || check_result == ErrorCode::ERROR_IMU_KNEEL_FAILURE) {
-        // Pass through IMU kneel failure error code
-        validation_error = check_result;
+    if (check_result != ErrorCode::NORMAL_OPERATION) {
+        return check_result;
     }
 
-    // Zeroing case: chest contact finishes zeroing, whatever the checks found
+    // Zeroing case: chest contact finishes zeroing
     if (control_mode == ControlMode::ZEROING && _chest_contact_detected()) {
         LOG_INFO("Zeroing complete: chest contact detected");
         return ErrorCode::ZEROING_FINISHED;
     }
 
-    return validation_error;
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+TwoWire& get_i2c3_bus() {
+    return _imu_wire;
 }
 
 
@@ -606,14 +614,14 @@ float get_rotary_absolute_zero_position() {
 
 ErrorCode battery_check() {
     LOG_DEBUG("Checking battery voltage...");
-    if (motor::get_state().stale) {
-        // Motor failure because moteus let us down
-        LOG_ERROR("Battery voltage read failed: no reply from the moteus");
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+    const std::optional<float> battery_v = pmm::get_status().battery_v;
+    if (!battery_v) {
+        // PMM failure: the battery's voltage comes through it, and pmm::init() reads it
+        LOG_ERROR("Battery voltage unknown: no recent reading from the battery");
+        return ErrorCode::ERROR_PMM_FAILURE;
     }
-    const float battery_voltage = motor::get_battery_voltage();
-    if (!(battery_voltage >= BATTERY_THRESHOLD_V)) {
-        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", battery_voltage, BATTERY_THRESHOLD_V);
+    if (!(*battery_v >= BATTERY_THRESHOLD_V)) {
+        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", *battery_v, BATTERY_THRESHOLD_V);
         return ErrorCode::ERROR_LOW_BATTERY;
     }
     return ErrorCode::NORMAL_OPERATION;

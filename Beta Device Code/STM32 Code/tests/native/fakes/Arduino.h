@@ -93,8 +93,8 @@ namespace fake {
 // --- Clock ---
 inline uint32_t now_ms = 0;   // millis()
 inline uint32_t extra_us = 0;  // microseconds on top of now_ms, from delayMicroseconds()
-// Added to the clock after every millis() call, for code that busy-waits on millis() (screens::init(), the PMM's bus
-// recovery). 0 leaves the clock to the test
+// Added to the clock after every millis() call, for code that busy-waits on millis() (screens::init()).
+// 0 leaves the clock to the test
 inline uint32_t ms_per_millis_call = 0;
 
 // --- GPIO ---

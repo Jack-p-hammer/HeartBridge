@@ -20,6 +20,7 @@ struct SmbusTransaction {
     // address shifted left with the R/W bit (0x66 is 0x33 writing), then the bytes after it. A Read Word is the
     // command phase, then (after its repeated start) the read address byte and the bytes read
     std::vector<uint8_t> wire;
+    uint32_t at_ms;  // fake::now_ms when it went out
 };
 
 struct Smbus {
@@ -27,6 +28,8 @@ struct Smbus {
     // address -> what endTransmission() returns for it. Missing: 0. Only the codes the STM32 core returns: 3 for any
     // NACK (a device that isn't there, too), 4 for a timeout, a busy bus or lost arbitration
     std::map<uint8_t, uint8_t> status;
+    // address -> what endTransmission() returns for its next transactions, in order, before status applies again
+    std::map<uint8_t, std::vector<uint8_t>> next_statuses;
     // Addresses whose requestFrom() fails: the core's reads come back whole or not at all (0 bytes)
     std::set<uint8_t> failed_reads;
     std::vector<SmbusTransaction> log;  // every transaction, in order
@@ -77,7 +80,12 @@ public:
 
     uint8_t endTransmission(bool send_stop = true) {
         const auto status_entry = fake::smbus.status.find(_tx_address);
-        const uint8_t status = status_entry != fake::smbus.status.end() ? status_entry->second : 0;
+        uint8_t status = status_entry != fake::smbus.status.end() ? status_entry->second : 0;
+        std::vector<uint8_t>& next_statuses = fake::smbus.next_statuses[_tx_address];
+        if (!next_statuses.empty()) {
+            status = next_statuses.front();
+            next_statuses.erase(next_statuses.begin());
+        }
         const uint8_t command = _tx.empty() ? 0 : _tx[0];
         uint16_t value = 0;
         if (_tx.size() >= 3) {
@@ -85,7 +93,7 @@ public:
         }
         std::vector<uint8_t> wire = {static_cast<uint8_t>(_tx_address << 1)};
         wire.insert(wire.end(), _tx.begin(), _tx.end());
-        fake::smbus.log.push_back({_tx_address, command, _tx.size() >= 3, value, status, wire});
+        fake::smbus.log.push_back({_tx_address, command, _tx.size() >= 3, value, status, wire, fake::now_ms});
         _read_address = NO_READ;
         if (status != 0) {
             return status;

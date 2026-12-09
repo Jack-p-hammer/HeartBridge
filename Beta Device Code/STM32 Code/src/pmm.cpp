@@ -62,13 +62,21 @@ constexpr uint32_t QUIET_AFTER_BOOT_MS = 2500;
 constexpr uint32_t SLOT_MS = 125;
 constexpr uint32_t FLASH_WRITE_SETTLE_MS = 20;
 static_assert(SLOT_MS >= FLASH_WRITE_SETTLE_MS, "a slot must outlast the PMM's flash write");
-constexpr uint32_t PROBE_RETRY_MS = 1000;  // until the PMM first answers
+// init() reads the PMM's ChargerSpecInfo() and the battery's Voltage(), each up to INIT_READ_ATTEMPTS times,
+// INIT_READ_RETRY_MS apart, before it fails. Both are answering by QUIET_AFTER_BOOT_MS, so the retries only cover a
+// lost arbitration or two
+constexpr int INIT_READ_ATTEMPTS = 5;
+constexpr uint32_t INIT_READ_RETRY_MS = 200;
 // The wall flag changes once this many ChargerStatus() reads in a row agree. ChargerStatus() is every other slot, so
 // a change shows up 0.5 to 0.75 s after the PMM sees it
 constexpr int WALL_DEBOUNCE_READS = 3;
 constexpr uint32_t WALL_STALE_MS = 2000;   // no ChargerStatus() read this long: its flags are dropped
 constexpr uint32_t VALUE_STALE_MS = 5000;  // a PowerStatus value not read this long is dropped
-constexpr int FAILURE_LOG_COUNT = 10;      // failed PMM transactions in a row before an error is printed
+// Failed transactions in a row, with the PMM or with the battery (counted apart), that make ERROR_PMM_FAILURE: it has
+// stopped answering. Polling, 5 of every 8 slots are PMM transactions and 3 the battery's, so this is about 2 s of
+// silence from the PMM, 3.3 s from the battery. Far more than the occasional lost arbitration (the PMM and battery are
+// bus masters too)
+constexpr int FAILURE_LIMIT = 10;
 constexpr int CONFIG_ATTEMPTS = 5;         // tries at each setting before giving up on it
 
 // A flash setting, checked (and written if WRITE_CONFIG) once the PMM is found
@@ -94,10 +102,9 @@ static_assert(CUSTOM_CHARGING_CURRENT_MA == 0 ||
 // here, each is read every second
 enum class Poll { BATTERY_RSOC, BATTERY_VOLTAGE, BATTERY_CURRENT, PMM_ERROR, COUNT };
 
-TwoWire* _bus = nullptr;  // the IMUs' I2C3, see init(). nullptr before init(), so update() does nothing
-// Where the module is: waiting out QUIET_AFTER_BOOT_MS, then reading ChargerSpecInfo() until the PMM answers
-// (_pmm_found), then checking each flash setting (_setting_index up to SETTING_COUNT), then polling
-bool _pmm_found = false;
+// The IMUs' I2C3, set once init() has found the PMM. nullptr before that (or after init() failed), so update() does
+// nothing. Then update() checks each flash setting (_setting_index up to SETTING_COUNT), then polls
+TwoWire* _bus = nullptr;
 PowerStatus _status;
 uint32_t _next_slot_ms = 0;  // millis() of the next transaction
 
@@ -118,11 +125,11 @@ int _setting_index = SETTING_COUNT;
 SettingStep _setting_step = SettingStep::READ;
 int _setting_attempts = 0;
 
-// Failure tracking, for the prints. Only PMM transactions count: a battery that doesn't answer is just absent or
-// asleep, and ChargerStatus() BATTERY_PRESENT already says so
+// Failure tracking, for ERROR_PMM_FAILURE: failed transactions in a row, with the PMM and with the battery
 int _pmm_failures = 0;
+int _battery_failures = 0;
 uint8_t _last_bus_status = 0;  // Wire's code for the last failed transaction
-bool _probe_warned = false;
+ErrorCode _last_error = ErrorCode::NORMAL_OPERATION;  // for get_last_error(), kept until it's read
 
 
 // Wire's endTransmission() codes, as the STM32 core returns them for these transactions: a device that isn't there
@@ -178,20 +185,56 @@ bool _write_word(uint8_t address, uint8_t command, uint16_t value) {
 }
 
 
-// Count a PMM transaction's outcome, printing once when they start failing and once when they recover
-void _note_pmm_transaction(bool ok) {
+// Count a transaction's outcome in failures, the PMM's or the battery's count (device names it for the prints).
+// FAILURE_LIMIT failures in a row, and every one after, latch ERROR_PMM_FAILURE for get_last_error(). Printed once when
+// they reach it, and once if the device answers again
+void _note_transaction(int& failures, const char* device, bool ok) {
     if (ok) {
-        if (_pmm_failures >= FAILURE_LOG_COUNT) {
-            LOG_INFO("PMM35 answering again after %d failed transactions", _pmm_failures);
+        if (failures >= FAILURE_LIMIT) {
+            LOG_INFO("%s answering again after %d failed transactions", device, failures);
         }
-        _pmm_failures = 0;
+        failures = 0;
         return;
     }
-    _pmm_failures++;
-    if (_pmm_failures == FAILURE_LOG_COUNT) {
-        LOG_ERROR("PMM35 not answering: %d failed transactions in a row, last: %s", _pmm_failures,
+    failures++;
+    if (failures == FAILURE_LIMIT) {
+        LOG_ERROR("%s not answering: %d failed transactions in a row, last: %s", device, failures,
                   _bus_status_name(_last_bus_status));
     }
+    if (failures >= FAILURE_LIMIT) {
+        _last_error = ErrorCode::ERROR_PMM_FAILURE;
+    }
+}
+
+
+void _note_pmm_transaction(bool ok) {
+    _note_transaction(_pmm_failures, "PMM35", ok);
+}
+
+
+void _note_battery_transaction(bool ok) {
+    _note_transaction(_battery_failures, "Battery", ok);
+}
+
+
+// init()'s reads: a Read Word, tried up to INIT_READ_ATTEMPTS times, INIT_READ_RETRY_MS apart. Each failure is printed,
+// naming the register (what). Empty if every attempt failed
+std::optional<uint16_t> _init_read(uint8_t address, uint8_t command, const char* what) {
+    for (int attempt = 1; attempt <= INIT_READ_ATTEMPTS; attempt++) {
+        const std::optional<uint16_t> value = _read_word(address, command);
+        if (value) {
+            return value;
+        }
+        if (attempt == INIT_READ_ATTEMPTS) {
+            LOG_ERROR("%s read attempt %d/%d failed: %s", what, attempt, INIT_READ_ATTEMPTS,
+                      _bus_status_name(_last_bus_status));
+        } else {
+            LOG_WARNING("%s read attempt %d/%d failed: %s", what, attempt, INIT_READ_ATTEMPTS,
+                        _bus_status_name(_last_bus_status));
+            delay(INIT_READ_RETRY_MS);
+        }
+    }
+    return std::nullopt;
 }
 
 
@@ -271,27 +314,7 @@ void _expire_stale(uint32_t now_ms) {
 }
 
 
-// --- Probe, flash settings, polling ---------------------------------------------------------------------------------------------------------
-
-void _probe(uint32_t now_ms) {
-    const std::optional<uint16_t> spec_info = _read_word(CHARGER_ADDRESS, CMD_CHARGER_SPEC_INFO);
-    if (!spec_info) {
-        if (!_probe_warned) {
-            LOG_WARNING("No reply from the PMM35 (%s), retrying every %lu ms", _bus_status_name(_last_bus_status),
-                        (unsigned long)PROBE_RETRY_MS);
-            _probe_warned = true;
-        }
-        _next_slot_ms = now_ms + PROBE_RETRY_MS;
-        return;
-    }
-    if (*spec_info != CHARGER_SPEC_INFO_PMM35) {
-        LOG_WARNING("ChargerSpecInfo() is 0x%04X, a PMM35 reads 0x%04X. Carrying on", *spec_info,
-                    CHARGER_SPEC_INFO_PMM35);
-    }
-    LOG_INFO("PMM35 found");
-    _pmm_found = true;
-}
-
+// --- Flash settings, polling ---------------------------------------------------------------------------------------
 
 // Whether a setting's read-back matches its target. The PMM rounds down to its step, never up (Spec 5.1, 5.2)
 bool _setting_matches(const Setting& setting, uint16_t read_back) {
@@ -378,24 +401,33 @@ void _poll(uint32_t now_ms) {
     const Poll poll = static_cast<Poll>(_next_poll);
     _next_poll = (_next_poll + 1) % static_cast<int>(Poll::COUNT);
     switch (poll) {
-        case Poll::BATTERY_RSOC:
-            if (const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_RSOC)) {
+        case Poll::BATTERY_RSOC: {
+            const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_RSOC);
+            _note_battery_transaction(value.has_value());
+            if (value) {
                 _status.soc_pct = static_cast<uint8_t>(*value > 100 ? 100 : *value);
                 _poll_ms[static_cast<int>(poll)] = now_ms;
             }
             break;
-        case Poll::BATTERY_VOLTAGE:
-            if (const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_VOLTAGE)) {
+        }
+        case Poll::BATTERY_VOLTAGE: {
+            const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_VOLTAGE);
+            _note_battery_transaction(value.has_value());
+            if (value) {
                 _status.battery_v = *value * V_PER_MV;
                 _poll_ms[static_cast<int>(poll)] = now_ms;
             }
             break;
-        case Poll::BATTERY_CURRENT:
-            if (const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_CURRENT)) {
+        }
+        case Poll::BATTERY_CURRENT: {
+            const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_CURRENT);
+            _note_battery_transaction(value.has_value());
+            if (value) {
                 _status.battery_ma = static_cast<int16_t>(*value);
                 _poll_ms[static_cast<int>(poll)] = now_ms;
             }
             break;
+        }
         case Poll::PMM_ERROR: {
             const auto value = _read_word(EXTENDED_ADDRESS, CMD_ERROR);
             _note_pmm_transaction(value.has_value());
@@ -413,16 +445,14 @@ void _poll(uint32_t now_ms) {
 }  // namespace
 
 
-void init(TwoWire& bus) {
+ErrorCode init(TwoWire& bus) {
+    LOG_DEBUG("Initializing PMM35...");
     // PMM_RST stays high-impedance: the PMM holds its own NRST up, and pulling it low resets the PMM
     pinMode(PMM_RST_PIN, INPUT);
 
-    _bus = &bus;
     // Everything starts over, so a second init() is a clean restart
-    _pmm_found = false;
+    _bus = nullptr;
     _status = PowerStatus{};
-    _status.wall_since_ms = millis();
-    _next_slot_ms = millis();
     _ac_candidate = false;
     _ac_candidate_reads = 0;
     _charger_status_ms = 0;
@@ -435,32 +465,63 @@ void init(TwoWire& bus) {
     _setting_step = SettingStep::READ;
     _setting_attempts = 0;
     _pmm_failures = 0;
-    _probe_warned = false;
-    LOG_DEBUG("PMM35: first SMBus transaction %lu ms after power-up", (unsigned long)QUIET_AFTER_BOOT_MS);
+    _battery_failures = 0;
+    _last_bus_status = 0;
+    _last_error = ErrorCode::NORMAL_OPERATION;
+
+    // No SMBus traffic from here while the PMM authenticates the battery after power-up
+    const uint32_t boot_ms = millis();
+    if (boot_ms < QUIET_AFTER_BOOT_MS) {
+        LOG_DEBUG("PMM35: waiting %lu ms for it to authenticate the battery",
+                  (unsigned long)(QUIET_AFTER_BOOT_MS - boot_ms));
+        delay(QUIET_AFTER_BOOT_MS - boot_ms);
+    }
+
+    // The PMM must answer ChargerSpecInfo()
+    _bus = &bus;
+    const std::optional<uint16_t> spec_info = _init_read(CHARGER_ADDRESS, CMD_CHARGER_SPEC_INFO,
+                                                         "PMM35 ChargerSpecInfo()");
+    if (!spec_info) {
+        _bus = nullptr;
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+    if (*spec_info != CHARGER_SPEC_INFO_PMM35) {
+        LOG_WARNING("ChargerSpecInfo() is 0x%04X, a PMM35 reads 0x%04X. Carrying on", *spec_info,
+                    CHARGER_SPEC_INFO_PMM35);
+    }
+
+    // Then the battery its Voltage(), which sensing::battery_check() needs straight away
+    const std::optional<uint16_t> battery_mv = _init_read(BATTERY_ADDRESS, CMD_BATTERY_VOLTAGE, "Battery Voltage()");
+    if (!battery_mv) {
+        _bus = nullptr;
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+
+    const uint32_t now_ms = millis();
+    _status.battery_v = *battery_mv * V_PER_MV;
+    _poll_ms[static_cast<int>(Poll::BATTERY_VOLTAGE)] = now_ms;
+    _status.wall_since_ms = now_ms;
+    _next_slot_ms = now_ms + SLOT_MS;
+    LOG_INFO("PMM35 initialized");
+    return ErrorCode::NORMAL_OPERATION;
 }
 
 
 void update() {
-    // Nothing to do before init()
+    // Nothing to do before init() has found the PMM
     if (_bus == nullptr) {
         return;
     }
     const uint32_t now_ms = millis();
     _expire_stale(now_ms);
 
-    // No SMBus traffic while the PMM authenticates the battery after power-up
-    if (!_pmm_found && now_ms < QUIET_AFTER_BOOT_MS) {
-        return;
-    }
     // Signed, so it still works across millis() wrapping
     if (static_cast<int32_t>(now_ms - _next_slot_ms) < 0) {
         return;
     }
     _next_slot_ms = now_ms + SLOT_MS;
 
-    if (!_pmm_found) {
-        _probe(now_ms);
-    } else if (_setting_index < SETTING_COUNT) {
+    if (_setting_index < SETTING_COUNT) {
         _configure();
     } else {
         _poll(now_ms);
@@ -468,8 +529,15 @@ void update() {
 }
 
 
+ErrorCode get_last_error() {
+    const ErrorCode error = _last_error;
+    _last_error = ErrorCode::NORMAL_OPERATION;
+    return error;
+}
+
+
 bool ready() {
-    return _pmm_found && _setting_index >= SETTING_COUNT;
+    return _bus != nullptr && _setting_index >= SETTING_COUNT;
 }
 
 

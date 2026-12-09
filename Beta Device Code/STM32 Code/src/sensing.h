@@ -16,19 +16,29 @@
 #pragma once
 
 #include <Arduino.h>
+#include <Wire.h>
 #include "Enums/error_codes.h"
 #include "Enums/control_modes.h"
 
 namespace sensing {
 
-// Start I2C3 and both IMUs, check the IMU device axes, and take the rotary encoder's startup (absolute zero) position.
-// Call after motor::init(). Returns NORMAL_OPERATION if every sensor came up, ERROR_INIT_FAILURE otherwise
+// Start I2C3, the IMUs' bus, at 100 kHz: it's J11's SMBus too, so the PMM35 and its battery are on it. Its own step, so
+// pmm::init() can run (and wait out the PMM's battery authentication) before init_sensors() talks to the IMUs.
+// Returns NORMAL_OPERATION
+ErrorCode init_i2c3_bus();
+
+// Start both IMUs, check the IMU device axes, and take the rotary encoder's startup (absolute zero) position. Call
+// after motor::init(), init_i2c3_bus() and pmm::init(). Returns NORMAL_OPERATION if every sensor came up,
+// ERROR_INIT_FAILURE otherwise
 ErrorCode init_sensors();
 
 // Read and validate sensor readings for control mode-appropriate limits. Returns NORMAL_OPERATION if readings are
-// valid, ERROR_IMU_KNEEL_FAILURE (see check_sensor_error()), ZEROING_FINISHED on chest contact while zeroing (whatever
-// else was found), ERROR_SENSOR_FAILURE otherwise
+// valid, ERROR_IMU_KNEEL_FAILURE (see check_sensor_error()), ERROR_SENSOR_FAILURE otherwise. ZEROING_FINISHED on chest
+// contact while zeroing, only if the readings are valid: a failure on the same read wins
 ErrorCode read_sensors(ControlMode control_mode);
+
+// I2C3, started by init_i2c3_bus(). The main board's PMM port (J11) is on it too, so pmm::init() takes it
+TwoWire& get_i2c3_bus();
 
 // Set the rotary encoder's zeroed position. Call once zeroing is complete, with the plunger at the zeroed position.
 // Returns NORMAL_OPERATION, or ERROR_SENSOR_FAILURE if the motor hasn't replied yet
@@ -37,10 +47,11 @@ ErrorCode zero_position();
 float get_rotary_zero_position();           // Zeroed (chest contact) position of the rotary encoder, in rotations
 float get_rotary_absolute_zero_position();  // Startup (top of ball screw travel) position, in rotations
 
-// Ensure sufficient charge for operation. Returns NORMAL_OPERATION if the battery is sufficient, ERROR_LOW_BATTERY if
-// not, ERROR_MOTOR_FAILURE if the moteus hasn't replied with a voltage.
-// TODO: Split into a startup check with a higher threshold, so a run doesn't die midway, and continuous monitoring.
-// TODO: Read the battery from the RRC PMM35 (SMBus on J11) once it's implemented
+// Ensure sufficient charge for operation, from the battery's Voltage() through the PMM (pmm::get_status(), read by
+// pmm::init(), then polled). Returns NORMAL_OPERATION if the battery is sufficient, ERROR_LOW_BATTERY if not,
+// ERROR_PMM_FAILURE if there's no recent reading (before pmm::init(), or the battery silent for pmm.cpp's
+// VALUE_STALE_MS).
+// TODO: Split into a startup check with a higher threshold, so a run doesn't die midway, and continuous monitoring
 ErrorCode battery_check();
 
 // Whether every hinge of the frame closed when it was unfolded, from the hinge limit switches (pins.h).

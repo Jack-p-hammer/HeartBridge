@@ -26,7 +26,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 |---|---|---|
 | `src/main.cpp` | `main.py` | The state machine, ticking at 50 Hz. Each pass of the loop also services the motor and screens. |
 | `src/actuation.*` | `actuation.py` | Zeroing, compressions, pause, abort, retraction. |
-| `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check. |
+| `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check (the battery's voltage, through `pmm.*`), I2C3. |
 | `src/motor.*` | `moteus_thread.py` | The moteus over FDCAN1. The command loop is `motor::update()`, since there are no threads. |
 | `src/pmm.*` | | The RRC PMM35 battery module over SMBus: the "connected to wall" flag, and the battery's charge, voltage and current. |
 | `src/HMI.*` | `HMI.py` | Screens' images and audio, buttons, lasers. |
@@ -44,6 +44,9 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 - **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is one moteus descent: the plunger starts at the top of the ball screw and descends until the current spikes on chest contact, the travel limit, or a timeout. `retract_plunger()` takes the place of `retract_carriage()`.
 - **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP).
 - **The screens reply later.** A screen command is queued and the function returns. `HMI::check_screens()`, called every tick like `check_motor()`, reports a failed command on a later tick. A missing image (`ERROR_UNKNOWN_IMAGE`) is fatal, as on the Pi. Any other screen failure (`ERROR_SCREEN_FAILURE`) aborts.
+- **The PMM35 and battery abort too.** In INIT_STARTUP, `sensing::init_i2c3_bus()` starts I2C3, then `pmm::init()` runs before the IMUs are started (its wait for the PMM's battery authentication keeps the whole bus quiet). It fails if the PMM or the battery doesn't answer. Afterwards `pmm::get_last_error()`, checked every tick with `check_motor()` and `check_screens()`, reports `ERROR_PMM_FAILURE` once either stops answering. Both abort. The Pi had no PMM.
+- **Battery check** (`sensing::battery_check()`): the battery's own Voltage() through the PMM, not the moteus's supply voltage. No recent reading -> `ERROR_PMM_FAILURE`.
+- **Errors reach main as they are.** Modules pass a lower module's error on instead of collapsing it into their own code, and an error main has no route for aborts rather than being overwritten by the next tick's checks.
 - **Audio timing** comes from the prompt length each screen replies with.
 - **Fatal errors** halt rather than exit. The MCU keeps commanding the abort retract, with the red LED on. The green LED blinks while the loop runs.
 - **Dropped:** the IMU log, the deprecated streamed compressions and old waveform, `COMPRESSION_PREP`, the ToF and force sensor, and `reset_motor()` / `set_raw_target()` (used only by the demo).
@@ -54,5 +57,5 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 - **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
 - **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
 - **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
-- **RRC PMM35** (SMBus on J11): `src/pmm.*` is written but not called yet, so the battery is still read from the moteus. `pmm::init()` and `pmm::update()` go in `main.cpp`. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (it needs a way to hand it over). sensing.cpp runs I2C3 at 100 kHz for it, the PMM35's most (Spec 3.5): the PMM35 and battery sit on the bus whenever J11 is plugged in.
+- **RRC PMM35** (SMBus on J11): `src/pmm.*` runs from `main.cpp`. It watches the PMM and battery (aborting if either stops answering) and gives `sensing::battery_check()` the battery's voltage. The threshold (`BATTERY_THRESHOLD_V`, 21.6 V) is the one carried over from the moteus check: calibrate it against the battery. The wall flag and charge aren't used yet. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (`sensing::get_i2c3_bus()`). sensing.cpp runs I2C3 at 100 kHz for it, the PMM35's most (Spec 3.5): the PMM35 and battery sit on the bus whenever J11 is plugged in.
 - **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.

@@ -54,7 +54,7 @@ Some notes:
 
 ## Current test inventory
 
-294 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+310 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
 ### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
 - Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
@@ -72,28 +72,29 @@ Some notes:
 - Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The status check doesn't log. get_last_error() logs the reason.
 - get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
 
-### t0_drivers/test_02_screens (24), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
+### t0_drivers/test_02_screens (25), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
 - Framing: checksums and framing match the protocol's examples.
 - Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
 - Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
 - Unanswered -> retried, then ERROR_SCREEN_FAILURE. A reply to a retry succeeds. Replies for other commands, or with nothing in flight -> ignored. `\r` ignored, a reply can arrive in pieces, an overlong line is dropped whole.
-- ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared.
+- ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared, except that a later ERROR_UNKNOWN_IMAGE (fatal) replaces an ERROR_SCREEN_FAILURE.
 - AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
 - init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
 
-### t0_drivers/test_03_pmm (43), new: the PMM35 battery module over SMBus
+### t0_drivers/test_03_pmm (53), new: the PMM35 battery module over SMBus
 The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boards, not from pmm.cpp: factory defaults (InputCurrentLimit 8000 mA, CustomChargingCurrent off), the full ChargerStatus() word (Level 3, polling, Power Fail when unplugged), on J11's real bus (the IMUs' I2C3), and only the codes the STM32 core's Wire returns (3 for any NACK, 4 for a timeout or lost arbitration, reads whole or nothing).
 - Board: J11 is wired to I2C3 (PC9/PC8) and PMM_RST to PC11. The PMM's and battery's addresses don't clash with the IMUs' (0x6A, 0x6B).
-- init(): update() before it -> nothing. Uses I2C3 as it is (not restarted or reclocked, no pins driven), reset left high-impedance. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
-- Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
-- Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read, kept until stale. A silent battery drops its values and keeps the wall flag.
+- init(): update() before it -> nothing. Uses I2C3 as it is (not restarted or reclocked, no pins driven), reset left high-impedance. Waits out the battery authentication after boot before its first transaction, or probes straight away when init is later. Polling starts a slot after. A second init starts over.
+- init()'s reads: the PMM's ChargerSpecInfo(), then the battery's Voltage() (kept, for battery_check(), and stale on time like a polled one). Either not answering (NACK or a failed read) -> ERROR_INIT_FAILURE after its attempts, a retry period apart, and nothing more on the bus. A lost arbitration or two, with either -> ridden out. Unexpected spec info -> carries on.
+- Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read (the voltage read by init()), kept until stale. A silent battery drops its values and keeps the wall flag.
 - Wall flag (wall_connected): follows AC present after three reads in a row, a glitch doesn't change it, empty when charger status stops. battery_present follows charger status. Only their own bits count (not Power Fail, Level 3 or polling).
-- Prints: error bits named when set and cleared, every bit has a name. Failures printed when they start and stop, fewer than the print count not printed. A failed read -> failed transaction. A lost arbitration (the PMM and battery are bus masters too) -> just retried, nothing printed. Bus status names.
-- Settings: a match allows rounding down to its step only, constants in range. Not ready() until they're checked. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. From the factory defaults -> writes only those two settings, never the LED/alert pin, pull-ups, reset, low power, power path or address registers. WRITE_CONFIG false -> the flash is never written.
+- Error() bits named when set and cleared, every bit has a name. Bus status names.
+- ERROR_PMM_FAILURE: the failure limit of PMM transactions failed in a row (about 2 s of silence), or of battery transactions (about 3.3 s), counted apart -> latched for get_last_error() until read, and again on every failure after; printed once, and once when it answers again. Fewer -> nothing. A failed read -> failed transaction. A lost arbitration (the PMM and battery are bus masters too) -> just retried, nothing printed. A second init clears it.
+- Settings: a match allows rounding down to its step only, constants in range. Not ready() until they're checked. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts (and failing transactions count towards ERROR_PMM_FAILURE). From the factory defaults -> writes only those two settings, never the LED/alert pin, pull-ups, reset, low power, power path or address registers. WRITE_CONFIG false -> the flash is never written.
 - Against the PMM35 Specification Rev D: pmm.cpp's addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, and the 20 ms flash wait pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, a Read Word of InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
 
-### t1_modules/test_04_sensing (53), from `test_sensing.py`
-- init_sensors(): both IMUs started on I2C3 within the PMM35's 10 to 100 kHz (J11 shares it), absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
+### t1_modules/test_04_sensing (55), from `test_sensing.py`
+- init_i2c3_bus(): I2C3 started within the PMM35's 10 to 100 kHz (J11 shares it), no IMU touched yet. init_sensors(): both IMUs started, the bus not restarted or reclocked, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
 - IMU device axes: bad axes fail the check, sensing's are valid, the real mount turns readings into device axes.
 - read_imu(): acceleration and the latest quaternion. Any read failing -> failure.
 - Tilt maths: up is the world's z in the IMU's axes, independent of heading and quaternion sign. Angle between vectors, NaN -> NaN.
@@ -101,16 +102,16 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - read_sensors(): NORMAL_OPERATION within limits in every mode. Invalid mode -> rejected. IMU failure mid-operation -> ERROR_SENSOR_FAILURE. Tilt limit in every direction on either IMU -> ERROR_IMU_KNEEL_FAILURE, limits per control mode.
 - Shove: none while the baseline is taken or when still. A shove reads the push then the stop, across the body along device z. A slow lean isn't a shove. A shove doesn't move the tilt. The average carries on across a wait. Limits both ways along both axes.
 - reset_kneel_failure_checks() starts over. Each check change is logged once, and again after a reset. A tilt and a shove on one read log both.
-- Chest contact: not before detection starts. Ignores settling, compares to the baseline average, needs spike samples in a row, uses every kept sample, only samples after detection starts. No baseline -> never. Stays reported until detection restarts. read_sensors() reports contact only while zeroing, also over a kneel failure.
+- Chest contact: not before detection starts. Ignores settling, compares to the baseline average, needs spike samples in a row, uses every kept sample, only samples after detection starts. No baseline -> never. Stays reported until detection restarts. read_sensors() reports contact only while zeroing, and not over a kneel failure (the failure wins).
 - zero_position(): captures the position. No motor reply -> ERROR_SENSOR_FAILURE.
-- battery_check(), check_hinges() (placeholder) -> NORMAL_OPERATION.
+- battery_check(): the battery's voltage through the PMM (on the fake PMM35), not the moteus's. Threshold and above -> NORMAL_OPERATION, below -> ERROR_LOW_BATTERY. No reading (before pmm::init(), or the battery silent until it's stale) -> ERROR_PMM_FAILURE. check_hinges() (placeholder) -> NORMAL_OPERATION.
 
-### t1_modules/test_05_actuation (40), from `test_actuation.py`
-- init_motor(): starts the motor. Failure -> ERROR_INIT_FAILURE. check_motor(): any motor error -> ERROR_MOTOR_FAILURE.
+### t1_modules/test_05_actuation (41), from `test_actuation.py`
+- init_motor(): starts the motor. Failure -> ERROR_INIT_FAILURE. check_motor(): the motor's error, passed on as it is.
 - init_zeroing() starts the timeout, chest contact detection and the kneel checks over. init_compressions() returns its start time and restarts the waveform at the down stroke.
 - Zeroing descent: from the top on the first tick, constant velocity with a force cap well under the plunger limit. Plunger travel limit -> ERROR_ZEROING_FAILURE and hold. Limits come from the ball screw and compression constants. Chest contact -> ZEROING_FINISHED and hold. End to end on the plant, the chest is found by the current spike. A restart clears earlier contact.
 - Zeroing timeout: 1.5x the longest descent -> ERROR_ZEROING_FAILURE and hold.
-- Zeroing failures: motor error or refused command -> ERROR_MOTOR_FAILURE. Sensor failure -> ERROR_SENSOR_FAILURE. Kneel failure passed through. Each stops the descent.
+- Zeroing failures: motor error or refused command -> ERROR_MOTOR_FAILURE. Sensor failure -> ERROR_SENSOR_FAILURE. Kneel failure passed through. Each stops the descent. A stop that fails -> its motor error, over why zeroing stopped.
 - Compressions: constants follow the AHA guidelines. The caps make each stroke take STROKE_SEC. The setpoint flips between stroke ends and carries on across millis() wrapping. Each tick sends the stroke extreme with its caps. Sensor, motor or refused command -> its failure. Kneel failure passed through.
 - pause_compressions(): returns to the zeroed position. Sensor, motor or refused command -> its failure.
 - abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> ERROR_MOTOR_FAILURE.
@@ -127,12 +128,12 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - check_screens(): a screen failure reported once.
 - audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. The trailing silence is under every prompt waited on.
 
-### t2_state_machine/test_07_main (49), from `test_main.py`
-- ERROR_STATE_MAP routes each error to its state. FATAL_ERRORS holds the terminal codes.
-- INIT_STARTUP: init_motor, init_HMI, init_sensors, battery_check in order, then WAIT. Each init failure -> ABORT.
-- ABORT: retracts, shows ABORT, fault LED on, terminal. Retracts again every tick after a failure. Motor and screen checks skipped in INIT_STARTUP and ABORT. A fatal error in its setup, or an unknown image -> run_state_machine() returns it.
+### t2_state_machine/test_07_main (51), from `test_main.py`
+- ERROR_STATE_MAP routes each error to its state (ERROR_PMM_FAILURE -> ABORT). FATAL_ERRORS holds the terminal codes. An error with no route -> ABORT, not overwritten.
+- INIT_STARTUP: init_motor, init_HMI, init_i2c3_bus, pmm::init (on sensing's I2C3, before the IMUs), init_sensors, battery_check in order, then WAIT. Each init failure -> ABORT.
+- ABORT: retracts, shows ABORT, fault LED on, terminal. Retracts again every tick after a failure. Motor, screen and PMM checks skipped in INIT_STARTUP and ABORT. A fatal error in its setup, or an unknown image -> run_state_machine() returns it.
 - setup(): a fatal error aborts the motor, then stops servicing it. A failed motor abort is reported.
-- Motor or screen failure -> ABORT from any state.
+- Motor, screen or PMM failure -> ABORT from any state.
 - WAIT: clears the screen, waits for a dual press (Pause lit every tick), buttons wait for audio. Clear failure -> ABORT.
 - Full flow: WAIT, STARTUP, UNFOLD_CUT_CLOTHES, ALIGNMENT, KNEELING, ZEROING, COMPRESSION, PAUSE. STARTUP waits for its audio. UNFOLD checks the hinges on Next (sensor failure -> ABORT), cycles the animation frames without restarting the audio. ALIGNMENT turns the lasers on at entry, off on Next. Buttons wait for audio before enabling. Every state change disables both buttons.
 - ZEROING: stays while not finished. Finished -> zero_position() then COMPRESSION. Failures route by their error (kneel failure -> KNEEL_FAILURE).
@@ -140,4 +141,4 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - PAUSE: holds at the zeroed position, Pause resumes after the audio, Next alone doesn't. Dual press -> RESET_DEVICE, which stays until the plunger is home, then WAIT. Failures route by their error.
 - KNEEL_FAILURE: retracts the plunger to the top every tick (so the next zeroing starts there), Next -> ALIGNMENT only once it's home, stays without Next, no ongoing monitoring. A retract failure -> ABORT.
 - CPR timer: holds while paused and resumes from the total, redraws only when the second changes, holds through a kneel failure and resumes, RESET_DEVICE zeroes it.
-- Loop timing: waits out each 20 ms tick, no wait after a tick that overran. The status LED blinks while the loop runs. Motor and screens serviced on every pass.
+- Loop timing: waits out each 20 ms tick, no wait after a tick that overran. The status LED blinks while the loop runs. Motor, screens and PMM serviced on every pass.

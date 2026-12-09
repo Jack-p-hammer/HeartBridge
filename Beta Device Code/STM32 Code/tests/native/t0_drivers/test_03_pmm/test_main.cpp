@@ -86,6 +86,14 @@ void run_slot() {
     run_pmm_ms(pmm::SLOT_MS);
 }
 
+// Run until n PMM transactions in a row have failed
+void run_until_pmm_failures(int n) {
+    for (int ms = 0; ms < 60000 && pmm::_pmm_failures < n; ms++) {
+        run_pmm_ms(1);
+    }
+    TEST_ASSERT_EQUAL(n, pmm::_pmm_failures);
+}
+
 }  // namespace
 
 void setUp() {
@@ -103,6 +111,7 @@ void test_update_does_nothing_before_init() {
     TEST_ASSERT_TRUE(fake::smbus.log.empty());
     TEST_ASSERT_FALSE(pmm::ready());
     TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
 }
 
 void test_j11_is_wired_to_i2c3_and_pc11() {
@@ -115,7 +124,7 @@ void test_j11_is_wired_to_i2c3_and_pc11() {
 
 void test_init_uses_i2c3_as_it_is_and_leaves_reset_alone() {
     set_healthy_pmm();
-    init_pmm();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     TEST_ASSERT_TRUE(pmm::_bus == &i2c3_bus);
     // sensing.cpp's bus: not restarted or reclocked (only init_pmm()'s own begin() and setClock(), as sensing.cpp's)
     TEST_ASSERT_EQUAL(1, i2c3_bus.begin_calls);
@@ -126,7 +135,6 @@ void test_init_uses_i2c3_as_it_is_and_leaves_reset_alone() {
     TEST_ASSERT_EQUAL(0, count_writes(PMM_RST_PIN, LOW));
     // I2C3's pins are the bus's own: nothing bit-banged on them
     TEST_ASSERT_TRUE(fake::pin_writes.empty());
-    run_pmm_ms(pmm::QUIET_AFTER_BOOT_MS);
     TEST_ASSERT_TRUE(pmm::ready());
 }
 
@@ -142,53 +150,124 @@ void test_the_pmm_and_battery_addresses_dont_clash_with_the_imus() {
     }
 }
 
-void test_no_smbus_traffic_while_the_pmm_authenticates_the_battery() {
+void test_init_waits_out_the_battery_authentication_before_its_first_transaction() {
     set_healthy_pmm();
-    init_pmm();
-    run_pmm_ms(pmm::QUIET_AFTER_BOOT_MS - 1);
-    TEST_ASSERT_TRUE(fake::smbus.log.empty());
-    TEST_ASSERT_FALSE(pmm::ready());
-    run_pmm_ms(1);
-    TEST_ASSERT_EQUAL(1, fake::smbus.log.size());
+    fake::now_ms = 1000;  // the MCU's other init took this long
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
+    TEST_ASSERT_EQUAL(2, fake::smbus.log.size());  // the PMM's ChargerSpecInfo(), then the battery's Voltage()
+    TEST_ASSERT_EQUAL_UINT32(pmm::QUIET_AFTER_BOOT_MS, fake::smbus.log[0].at_ms);
     TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 initialized"));
 }
 
 void test_init_later_than_the_boot_wait_probes_straight_away() {
     set_healthy_pmm();
     fake::now_ms = 60000;
-    init_pmm();
-    run_pmm_ms(1);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
+    TEST_ASSERT_EQUAL_UINT32(60000, fake::smbus.log[0].at_ms);
+    TEST_ASSERT_EQUAL_UINT32(60000, fake::now_ms);
     TEST_ASSERT_TRUE(pmm::ready());
+}
+
+void test_polling_starts_a_slot_after_init() {
+    set_healthy_pmm();
+    init_pmm_ready();
+    fake::smbus.log.clear();
+    run_pmm_ms(pmm::SLOT_MS - 1);
+    TEST_ASSERT_TRUE(fake::smbus.log.empty());
+    run_pmm_ms(1);
+    TEST_ASSERT_EQUAL(1, count_transactions(CHARGER, pmm35::CHARGER_STATUS));
 }
 
 void test_a_second_init_starts_over() {
     init_pmm_settled();
-    pmm::init(i2c3_bus);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::init(i2c3_bus));
     TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
     TEST_ASSERT_FALSE(pmm::get_status().soc_pct.has_value());
-    TEST_ASSERT_FALSE(pmm::ready());
     TEST_ASSERT_EQUAL_UINT32(fake::now_ms, pmm::get_status().wall_since_ms);
-    run_pmm_ms(1);
     TEST_ASSERT_TRUE(pmm::ready());
 }
 
 // --- Probe ---
 
-void test_probe_retries_every_second_until_the_pmm_answers() {
+void test_init_fails_if_the_pmm_doesnt_answer() {
     set_healthy_pmm();
     fake::smbus.status[CHARGER] = 3;  // not there: the STM32 core reports its address NACK as 3
-    init_pmm();
-    run_pmm_ms(pmm::QUIET_AFTER_BOOT_MS + 3 * pmm::PROBE_RETRY_MS);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_pmm());
 
-    TEST_ASSERT_EQUAL(4, count_transactions(CHARGER, pmm35::CHARGER_SPEC_INFO));
-    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "No reply from the PMM35 (NACK), retrying every 1000 ms"));
+    // Every attempt, PROBE_RETRY_MS apart
+    const std::vector<fake::SmbusTransaction> probes = fake::smbus_transactions(CHARGER);
+    TEST_ASSERT_EQUAL(pmm::INIT_READ_ATTEMPTS, probes.size());
+    for (size_t i = 0; i < probes.size(); i++) {
+        TEST_ASSERT_EQUAL_HEX8(pmm35::CHARGER_SPEC_INFO, probes[i].command);
+        TEST_ASSERT_EQUAL_UINT32(pmm::QUIET_AFTER_BOOT_MS + i * pmm::INIT_READ_RETRY_MS, probes[i].at_ms);
+    }
+    TEST_ASSERT_EQUAL(pmm::INIT_READ_ATTEMPTS - 1, count_logs("WARNING", "PMM35 ChargerSpecInfo() read attempt"));
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "PMM35 ChargerSpecInfo() read attempt 1/5 failed: NACK"));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "PMM35 ChargerSpecInfo() read attempt 5/5 failed: NACK"));
     TEST_ASSERT_FALSE(pmm::ready());
-    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
 
-    fake::smbus.status.erase(CHARGER);
-    run_pmm_ms(pmm::PROBE_RETRY_MS);
+    // Then nothing more on the bus, not even the battery: main aborts on the init failure
+    run_pmm_ms(10000);
+    TEST_ASSERT_EQUAL(pmm::INIT_READ_ATTEMPTS, fake::smbus.log.size());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());  // returned by init(), not latched
+}
+
+void test_init_rides_out_a_lost_arbitration_or_two() {
+    // The PMM35 and battery are bus masters too, so the probe can lose arbitration (the core's 4)
+    set_healthy_pmm();
+    fake::smbus.next_statuses[CHARGER] = {4, 4};
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
+    TEST_ASSERT_EQUAL(3, count_transactions(CHARGER, pmm35::CHARGER_SPEC_INFO));
+    TEST_ASSERT_EQUAL(2, count_logs("WARNING", "failed: bus error or timeout"));
+    TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35"));
     TEST_ASSERT_TRUE(pmm::ready());
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 found"));
+}
+
+void test_init_fails_on_a_failed_read_too() {
+    set_healthy_pmm();
+    fake::smbus.failed_reads.insert(CHARGER);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_pmm());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "PMM35 ChargerSpecInfo() read attempt 5/5 failed: bus error or timeout"));
+}
+
+void test_init_reads_the_batterys_voltage() {
+    // sensing::battery_check() runs straight after init(), before the polling has read the battery
+    set_healthy_pmm();
+    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 23456;  // mV
+    init_pmm_ready();
+    TEST_ASSERT_EQUAL(1, count_transactions(BATTERY, pmm35::BATTERY_VOLTAGE));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 23.456f, *pmm::get_status().battery_v);
+    // Fresh from init(): kept for VALUE_STALE_MS like a polled one
+    fake::smbus.status[BATTERY] = 3;
+    run_pmm_ms(pmm::VALUE_STALE_MS);
+    TEST_ASSERT_TRUE(pmm::get_status().battery_v.has_value());
+    run_pmm_ms(1);
+    TEST_ASSERT_FALSE(pmm::get_status().battery_v.has_value());
+}
+
+void test_init_fails_if_the_battery_doesnt_answer() {
+    set_healthy_pmm();
+    fake::smbus.status[BATTERY] = 3;  // not there, or not answering
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_pmm());
+    const std::vector<fake::SmbusTransaction> reads = fake::smbus_transactions(BATTERY);
+    TEST_ASSERT_EQUAL(pmm::INIT_READ_ATTEMPTS, reads.size());
+    for (size_t i = 1; i < reads.size(); i++) {
+        TEST_ASSERT_EQUAL_UINT32(pmm::INIT_READ_RETRY_MS, reads[i].at_ms - reads[i - 1].at_ms);
+    }
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Battery Voltage() read attempt 5/5 failed: NACK"));
+    TEST_ASSERT_FALSE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::get_status().battery_v.has_value());
+    run_pmm_ms(10000);
+    TEST_ASSERT_EQUAL(1 + pmm::INIT_READ_ATTEMPTS, fake::smbus.log.size());  // nothing after
+}
+
+void test_init_rides_out_a_lost_arbitration_with_the_battery() {
+    set_healthy_pmm();
+    fake::smbus.next_statuses[BATTERY] = {4};
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Battery Voltage() read attempt 1/5 failed: bus error or timeout"));
+    TEST_ASSERT_TRUE(pmm::get_status().battery_v.has_value());
 }
 
 void test_probe_carries_on_with_an_unexpected_spec_info() {
@@ -277,8 +356,8 @@ void test_values_are_empty_until_read() {
     set_healthy_pmm();
     init_pmm_ready();
     const pmm::PowerStatus& status = pmm::get_status();
+    TEST_ASSERT_TRUE(status.battery_v.has_value());  // init() reads it
     TEST_ASSERT_FALSE(status.soc_pct.has_value());
-    TEST_ASSERT_FALSE(status.battery_v.has_value());
     TEST_ASSERT_FALSE(status.battery_ma.has_value());
     TEST_ASSERT_FALSE(status.errors.has_value());
     TEST_ASSERT_FALSE(status.wall_connected.has_value());
@@ -355,7 +434,7 @@ void test_battery_present_follows_charger_status() {
 
 // --- Staleness ---
 
-void test_a_silent_battery_drops_its_values_and_keeps_the_wall_flag() {
+void test_a_silent_battery_drops_its_values_and_is_a_pmm_failure() {
     init_pmm_settled();
     run_pmm_ms(10 * pmm::SLOT_MS);  // every value read
     TEST_ASSERT_TRUE(pmm::get_status().soc_pct.has_value());
@@ -369,8 +448,45 @@ void test_a_silent_battery_drops_its_values_and_keeps_the_wall_flag() {
     // The PMM's own values and the wall flag stay
     TEST_ASSERT_TRUE(status.errors.has_value());
     TEST_ASSERT_TRUE(status.wall_connected == true);
-    // A silent battery is absent or asleep, not a PMM failure
+    // The device can't run without its battery: a PMM failure, though the PMM itself still answers
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Battery not answering: 10 failed transactions in a row, last: NACK"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35 not answering"));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
+
+    // Answering again: printed, and no more errors
+    fake::smbus.status.clear();
+    run_until_reads(BATTERY, pmm35::BATTERY_RSOC);
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Battery answering again after"));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
+}
+
+void test_battery_and_pmm_failures_are_counted_apart() {
+    // The PMM answering between the battery's failed reads doesn't reset the battery's count, and the other way round
+    init_pmm_settled();
+    fake::smbus.status[BATTERY] = 3;
+    run_until_reads(BATTERY, pmm35::BATTERY_RSOC, 2);
+    TEST_ASSERT_TRUE(pmm::_battery_failures >= 2);
+    TEST_ASSERT_EQUAL(0, pmm::_pmm_failures);
+
+    fake::smbus.status.clear();
+    fake::smbus.status[CHARGER] = 3;
+    fake::smbus.status[EXTENDED] = 3;
+    run_until_reads(BATTERY, pmm35::BATTERY_RSOC);
+    TEST_ASSERT_EQUAL(0, pmm::_battery_failures);
+    TEST_ASSERT_TRUE(pmm::_pmm_failures >= 2);
+}
+
+void test_a_battery_failure_is_about_three_seconds_of_silence() {
+    // FAILURE_LIMIT is counted in battery transactions, 3 of every 8 slots while polling
+    init_pmm_settled();
+    const uint32_t silent_from_ms = fake::now_ms;
+    fake::smbus.status[BATTERY] = 4;
+    for (int ms = 0; ms < 60000 && pmm::_battery_failures < pmm::FAILURE_LIMIT; ms++) {
+        run_pmm_ms(1);
+    }
+    const uint32_t silent_ms = fake::now_ms - silent_from_ms;
+    TEST_ASSERT_TRUE_MESSAGE(silent_ms >= 2800 && silent_ms <= 3800, std::to_string(silent_ms).c_str());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
 }
 
 void test_a_value_is_kept_until_it_goes_stale() {
@@ -408,29 +524,43 @@ void test_every_defined_error_bit_has_a_name() {
     TEST_ASSERT_EQUAL_STRING(pmm::ERROR_BIT_NAMES[6], pmm::ERROR_BIT_NAMES[7]);  // both corrupted flash
 }
 
-// --- Failure prints ---
+// --- ERROR_PMM_FAILURE ---
 
-void test_pmm_failures_are_printed_once_when_they_start_and_when_they_stop() {
+void test_a_pmm_that_stops_answering_is_a_pmm_failure() {
     init_pmm_settled();
     fake::smbus.status[CHARGER] = 3;  // NACK
     fake::smbus.status[EXTENDED] = 3;
-    run_pmm_ms(30 * pmm::SLOT_MS);
+    run_until_pmm_failures(pmm::FAILURE_LIMIT - 1);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
+    run_until_pmm_failures(pmm::FAILURE_LIMIT);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "PMM35 not answering: 10 failed transactions in a row, last: NACK"));
 
+    // Latched until read, then cleared
+    run_pmm_ms(pmm::SLOT_MS / 2);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
+    // Every failure after keeps reporting it, printed only the once
+    run_until_pmm_failures(pmm::FAILURE_LIMIT + 1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "PMM35 not answering"));
+
+    // Answering again: printed, and no more errors
     fake::smbus.status.clear();
     run_pmm_ms(2 * pmm::SLOT_MS);
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 answering again after"));
     TEST_ASSERT_EQUAL(0, pmm::_pmm_failures);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
 }
 
-void test_fewer_failures_than_the_print_count_arent_printed() {
+void test_fewer_failures_than_the_limit_arent_an_error() {
     init_pmm_settled();
     fake::smbus.status[CHARGER] = 3;
-    run_until_charger_status_reads(pmm::FAILURE_LOG_COUNT - 3);
+    run_until_charger_status_reads(pmm::FAILURE_LIMIT - 3);
     fake::smbus.status.clear();
     run_pmm_ms(10 * pmm::SLOT_MS);
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35 not answering"));
     TEST_ASSERT_EQUAL(0, count_logs("INFO", "PMM35 answering again"));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
 }
 
 void test_a_failed_read_is_a_failed_transaction() {
@@ -440,6 +570,29 @@ void test_a_failed_read_is_a_failed_transaction() {
     run_pmm_ms(30 * pmm::SLOT_MS);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR",
                                     "PMM35 not answering: 10 failed transactions in a row, last: bus error or timeout"));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
+}
+
+void test_a_pmm_failure_is_about_two_seconds_of_silence() {
+    // FAILURE_LIMIT is counted in PMM transactions, 5 of every 8 slots while polling
+    init_pmm_settled();
+    const uint32_t silent_from_ms = fake::now_ms;
+    fake::smbus.status[CHARGER] = 4;
+    fake::smbus.status[EXTENDED] = 4;
+    run_until_pmm_failures(pmm::FAILURE_LIMIT);
+    const uint32_t silent_ms = fake::now_ms - silent_from_ms;
+    TEST_ASSERT_TRUE_MESSAGE(silent_ms >= 1500 && silent_ms <= 2500, std::to_string(silent_ms).c_str());
+}
+
+void test_a_second_init_clears_a_pmm_failure() {
+    init_pmm_settled();
+    fake::smbus.status[CHARGER] = 3;
+    fake::smbus.status[EXTENDED] = 3;
+    run_until_pmm_failures(pmm::FAILURE_LIMIT);
+    fake::smbus.status.clear();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::init(i2c3_bus));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
+    TEST_ASSERT_EQUAL(0, pmm::_pmm_failures);
 }
 
 void test_a_lost_arbitration_is_just_retried() {
@@ -454,6 +607,7 @@ void test_a_lost_arbitration_is_just_retried() {
     TEST_ASSERT_EQUAL(0, pmm::_pmm_failures);
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35"));
     TEST_ASSERT_EQUAL(0, count_logs("WARNING", "PMM35"));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, pmm::get_last_error());
 }
 
 void test_the_wall_and_battery_flags_read_only_their_bits() {
@@ -581,6 +735,9 @@ void test_configure_gives_up_on_a_setting_after_its_attempts() {
     TEST_ASSERT_EQUAL(1, count_logs("ERROR",
                                     "PMM35 CustomChargingCurrent: couldn't read it (bus error or timeout), leaving it"));
     TEST_ASSERT_TRUE(pmm::ready());
+    // Those were FAILURE_LIMIT PMM transactions failed in a row: the PMM has stopped answering
+    TEST_ASSERT_EQUAL(pmm::FAILURE_LIMIT, 2 * pmm::CONFIG_ATTEMPTS);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, pmm::get_last_error());
 }
 
 void test_configure_from_the_factory_defaults_writes_only_the_two_settings() {
@@ -731,10 +888,16 @@ int main() {
     RUN_TEST(test_j11_is_wired_to_i2c3_and_pc11);
     RUN_TEST(test_init_uses_i2c3_as_it_is_and_leaves_reset_alone);
     RUN_TEST(test_the_pmm_and_battery_addresses_dont_clash_with_the_imus);
-    RUN_TEST(test_no_smbus_traffic_while_the_pmm_authenticates_the_battery);
+    RUN_TEST(test_init_waits_out_the_battery_authentication_before_its_first_transaction);
     RUN_TEST(test_init_later_than_the_boot_wait_probes_straight_away);
+    RUN_TEST(test_polling_starts_a_slot_after_init);
     RUN_TEST(test_a_second_init_starts_over);
-    RUN_TEST(test_probe_retries_every_second_until_the_pmm_answers);
+    RUN_TEST(test_init_fails_if_the_pmm_doesnt_answer);
+    RUN_TEST(test_init_rides_out_a_lost_arbitration_or_two);
+    RUN_TEST(test_init_fails_on_a_failed_read_too);
+    RUN_TEST(test_init_reads_the_batterys_voltage);
+    RUN_TEST(test_init_fails_if_the_battery_doesnt_answer);
+    RUN_TEST(test_init_rides_out_a_lost_arbitration_with_the_battery);
     RUN_TEST(test_probe_carries_on_with_an_unexpected_spec_info);
     RUN_TEST(test_without_write_config_the_flash_is_never_written);
     RUN_TEST(test_poll_reads_charger_status_every_other_slot_and_the_rest_in_turn);
@@ -746,13 +909,17 @@ int main() {
     RUN_TEST(test_a_glitch_in_ac_present_doesnt_change_the_wall_flag);
     RUN_TEST(test_wall_flag_goes_unknown_when_charger_status_stops_coming);
     RUN_TEST(test_battery_present_follows_charger_status);
-    RUN_TEST(test_a_silent_battery_drops_its_values_and_keeps_the_wall_flag);
+    RUN_TEST(test_a_silent_battery_drops_its_values_and_is_a_pmm_failure);
+    RUN_TEST(test_battery_and_pmm_failures_are_counted_apart);
+    RUN_TEST(test_a_battery_failure_is_about_three_seconds_of_silence);
     RUN_TEST(test_a_value_is_kept_until_it_goes_stale);
     RUN_TEST(test_error_bits_are_named_when_set_and_when_cleared);
     RUN_TEST(test_every_defined_error_bit_has_a_name);
-    RUN_TEST(test_pmm_failures_are_printed_once_when_they_start_and_when_they_stop);
-    RUN_TEST(test_fewer_failures_than_the_print_count_arent_printed);
+    RUN_TEST(test_a_pmm_that_stops_answering_is_a_pmm_failure);
+    RUN_TEST(test_fewer_failures_than_the_limit_arent_an_error);
     RUN_TEST(test_a_failed_read_is_a_failed_transaction);
+    RUN_TEST(test_a_pmm_failure_is_about_two_seconds_of_silence);
+    RUN_TEST(test_a_second_init_clears_a_pmm_failure);
     RUN_TEST(test_a_lost_arbitration_is_just_retried);
     RUN_TEST(test_the_wall_and_battery_flags_read_only_their_bits);
     RUN_TEST(test_bus_status_names);

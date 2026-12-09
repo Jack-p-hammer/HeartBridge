@@ -15,12 +15,14 @@
 
 namespace actuation {
 
-// Start the moteus-x1 over CAN-FD. Returns NORMAL_OPERATION if successful, ERROR_INIT_FAILURE if failed
+// Start the moteus-x1 over CAN-FD. Returns NORMAL_OPERATION if successful, motor::init()'s error (ERROR_INIT_FAILURE)
+// if failed. Like everything here, a module's error is passed on as it is, so main sees what actually failed
 ErrorCode init_motor();
 
 // Check the motor is responding (replying and following commands, see motor::get_last_error()). Non-blocking. Call
 // every tick once the motor is up, so the motor not responding aborts from any state. Returns NORMAL_OPERATION if the
-// motor is responding, ERROR_MOTOR_FAILURE otherwise
+// motor is responding, motor::get_last_error()'s error otherwise (ERROR_INIT_FAILURE before its first reply,
+// ERROR_MOTOR_FAILURE)
 ErrorCode check_motor();
 
 // Start zeroing: its timeout, and chest contact detection, clearing any earlier detection (e.g. from a zeroing before a
@@ -33,30 +35,31 @@ ErrorCode init_zeroing();
 // current spike on chest contact, then holds there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first, or
 // ZEROING_TIMEOUT_SEC passes. Sensors are read every tick, so a kneel or sensor failure stops zeroing too.
 // Returns NORMAL_OPERATION while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_FAILURE if failed (timed out,
-// or the plunger reached its travel limit), ERROR_MOTOR_FAILURE on a motor failure, or read_sensors()'s failure
+// or the plunger reached its travel limit), the motor's error on a motor failure, or read_sensors()'s failure. Whatever
+// ends zeroing, the descent is stopped: if that stop fails, its motor error is returned instead, since the plunger
+// may still be descending
 ErrorCode zeroing();
 
 // Restart the compression waveform from the start of a down stroke. Returns NORMAL_OPERATION, and the start of the
 // compressions (millis())
 std::pair<ErrorCode, uint32_t> init_compressions();
 
-// Perform compressions. Returns NORMAL_OPERATION while compressing, ERROR_IMU_KNEEL_FAILURE on a kneel failure,
-// ERROR_SENSOR_FAILURE on any other sensor failure, ERROR_MOTOR_FAILURE on a motor failure
+// Perform compressions. Returns NORMAL_OPERATION while compressing, read_sensors()'s failure (ERROR_IMU_KNEEL_FAILURE,
+// ERROR_SENSOR_FAILURE), or the motor's error on a motor failure
 ErrorCode compressions();
 
 // Pause compressions by returning the plunger to the zeroed position. Returns NORMAL_OPERATION if successful,
-// ERROR_IMU_KNEEL_FAILURE on a kneel failure, ERROR_SENSOR_FAILURE on any other sensor failure, ERROR_MOTOR_FAILURE on
-// a motor failure
+// read_sensors()'s failure (ERROR_IMU_KNEEL_FAILURE, ERROR_SENSOR_FAILURE), or the motor's error on a motor failure
 ErrorCode pause_compressions();
 
 // Return the plunger to the top of its ball screw travel for an abort, as fast as possible: doesn't read sensors. Can
-// be called every tick. Returns NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE if the motor command fails
+// be called every tick. Returns NORMAL_OPERATION if successful, motor::set_target()'s error if the command fails
 ErrorCode abort_compressions();
 
 // Retract the plunger home, to the top of its ball screw travel (its startup position), the same way as
 // abort_compressions(). Call every tick until home. Like abort_compressions(), doesn't read sensors. Takes the place of
 // the Pi's retract_carriage(), since the ball screw is the only axis.
-// Returns NORMAL_OPERATION if successful, ERROR_MOTOR_FAILURE if failed, and whether the plunger is home
+// Returns NORMAL_OPERATION if successful, motor::set_target()'s error if failed, and whether the plunger is home
 std::pair<ErrorCode, bool> retract_plunger();
 
 }  // namespace actuation

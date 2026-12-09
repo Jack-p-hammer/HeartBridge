@@ -104,7 +104,8 @@ MotorState get_state();
 // Whether the motor is following commands (replying in position mode). Motor failures:
 // - a fault: reported straight away, and its reason printed
 // - no reply in position mode for MOTOR_RESPONSE_TOLERANCE_MS, for any reason (lost replies, stuck in position
-//   timeout or stopped): reported, and its reason printed. Shorter gaps are tolerated
+//   timeout or stopped): reported, and its reason printed. Shorter gaps are tolerated. Counted from update()'s first
+//   command, not from init(), so the blocking inits that run between them don't count
 // Returns NORMAL_OPERATION, ERROR_INIT_FAILURE (no reply yet), or ERROR_MOTOR_FAILURE as above
 ErrorCode get_last_error();
 

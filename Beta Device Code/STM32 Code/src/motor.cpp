@@ -63,11 +63,14 @@ size_t _history_count = 0;
 
 // Latest command cycle's communication error. Not the moteus's own fault register (MotorState::fault)
 ErrorCode _last_error = ErrorCode::ERROR_INIT_FAILURE;
-// millis() of the latest reply in MODE_POSITION. Also set at the first reply, so the moteus gets
-// MOTOR_RESPONSE_TOLERANCE_MS from then to reach position mode
+// millis() of the latest reply in MODE_POSITION. Also set at the first reply and at update()'s first command, so the
+// moteus gets MOTOR_RESPONSE_TOLERANCE_MS from then to reach position mode
 uint32_t _last_following_ms = 0;
 
 bool _initialized = false;  // init() has started CAN-FD, so update() can use it
+// update() has sent its first command since init(). Until then the moteus is stopped (init()'s startup stop) and isn't
+// expected to follow: main's other inits block for seconds between init() and the command loop's start
+bool _command_loop_started = false;
 uint32_t _last_send_ms = 0;  // millis() of the latest command
 bool _awaiting_reply = false;  // a command is out and its reply hasn't come back yet
 
@@ -263,6 +266,7 @@ ErrorCode init() {
 
     _last_send_ms = millis();
     _initialized = true;
+    _command_loop_started = false;
     return ErrorCode::NORMAL_OPERATION;
 }
 
@@ -301,6 +305,12 @@ void update() {
         }
     }
 
+    // The command loop's first command: the moteus gets the tolerance from now to reach position mode, not from
+    // init()'s stop reply
+    if (!_command_loop_started) {
+        _command_loop_started = true;
+        _last_following_ms = now_ms;
+    }
     _send_command();
     _awaiting_reply = true;
 }

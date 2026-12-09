@@ -517,6 +517,24 @@ void test_first_reply_starts_the_response_tolerance() {
     TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
 }
 
+// main.cpp's INIT_STARTUP: motor::init() (the startup stop, answered in stopped mode), then the screens', PMM's and
+// IMUs' inits block for seconds with no motor::update(), then the first tick services the motor once and checks it
+// before the reply to its first command is in. The tolerance runs from that first command, not from the stop's reply
+void test_response_tolerance_starts_with_the_command_loop_not_init() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
+    TEST_ASSERT_EQUAL_INT(0, motor::get_state().mode);  // stopped
+    fake::now_ms += 3000;  // the other inits
+    motor::update();       // the first command goes out
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
+
+    // From then on it's the usual tolerance: a moteus that never follows fails once it's passed
+    fake::moteus.replying = false;
+    fake::now_ms += motor::MOTOR_RESPONSE_TOLERANCE_MS;
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
+    fake::now_ms++;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+}
+
 void test_status_check_does_not_log_but_get_last_error_logs_the_reason() {
     init_motor_following();
     fake::moteus.mode = 1;
@@ -647,6 +665,7 @@ int main() {
     RUN_TEST(test_fault_is_reported_straight_away);
     RUN_TEST(test_replying_but_not_following_is_a_motor_failure_after_tolerance);
     RUN_TEST(test_first_reply_starts_the_response_tolerance);
+    RUN_TEST(test_response_tolerance_starts_with_the_command_loop_not_init);
     RUN_TEST(test_status_check_does_not_log_but_get_last_error_logs_the_reason);
     RUN_TEST(test_get_states_since_is_empty_when_nothing_is_newer);
     RUN_TEST(test_get_states_since_returns_newer_replies_oldest_first);

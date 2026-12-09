@@ -17,6 +17,7 @@ inline void reset_motor() {
     motor::_last_error = ErrorCode::ERROR_INIT_FAILURE;
     motor::_last_following_ms = 0;
     motor::_initialized = false;
+    motor::_command_loop_started = false;
     motor::_last_send_ms = 0;
     motor::_awaiting_reply = false;
     motor::_stop_pending = false;

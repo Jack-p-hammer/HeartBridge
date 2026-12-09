@@ -18,6 +18,10 @@ test_08_usb_cdc's echo over the board's USB serial port, which this script runs 
 Everything goes into results/<board uid>_<date>-<time>.csv, and each test's build output and serial log into
 results/logs/. Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
 
+From tier 1 on, each test lists what must be plugged in for it, in a "// Needs:" paragraph at the top of its
+test_main.cpp. Before each of those tests the script shows that list and waits for Enter, so the hardware can be swapped
+between tests: only what a test needs is plugged in while it runs.
+
 Needs pyserial. PlatformIO's own Python has it: ~/.platformio/penv/bin/python tests/host/run_bench.py ...
 """
 import argparse
@@ -50,6 +54,8 @@ LIMITS_FILE = HOST_DIR / "limits.csv"
 
 # PlatformIO environment for each tier, see platformio.ini, and for tests that need their own
 TIER_ENVS = {0: "real_hw_t0", 1: "real_hw", 2: "real_hw"}
+PAUSE_FROM_TIER = 1           # from this tier on, pause before each test for its hardware (its "// Needs:" paragraph)
+NEEDS_TAG = "Needs:"
 TEST_ENVS = {"test_08_usb_cdc": "real_hw_t0_usb"}
 BAUD = 115200                 # bench::CONSOLE_BAUD
 START_BYTE = b"S"             # bench::HOST_START_BYTE
@@ -108,6 +114,23 @@ class Test:
     @property
     def pio_name(self) -> str:
         return f"real_hw/{self.tier_dir}/{self.name}"
+
+    @property
+    def needs(self) -> str:
+        """The "// Needs:" paragraph of the test's header comment: what must be plugged in for it. Empty if none"""
+        source = REAL_HW_DIR / self.tier_dir / self.name / "test_main.cpp"
+        lines = []
+        for line in source.read_text(encoding="utf-8").splitlines():
+            if not line.startswith("//"):
+                break  # the end of the header comment
+            text = line[2:].strip()
+            if text.startswith(NEEDS_TAG):
+                lines.append(text[len(NEEDS_TAG):].strip())
+            elif lines and text:
+                lines.append(text)
+            elif lines:
+                break  # a blank comment line ends the paragraph
+        return " ".join(lines)
 
 
 @dataclass
@@ -517,6 +540,17 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
     return passed
 
 
+def pause_for_hardware(test: Test) -> None:
+    """Show what the test needs plugged in, and wait for the operator to plug it in"""
+    needs = test.needs or "(the test doesn't say: see its test_main.cpp)"
+    print(f"\n[{test.name}] needs: {needs}")
+    print("  Plug in only that. Unplug the rest.")
+    if not sys.stdin.isatty():
+        print("  (no keyboard: not waiting)")
+        return
+    input("  Press Enter when it's ready (Ctrl+C stops the run) ")
+
+
 def judge_metric(test: str, name: str, value_text: str, unit: str, limits: dict) -> Row:
     row = Row(test, "metric", name, value=value_text, unit=unit)
     limit = limits.get((test, name))
@@ -583,6 +617,8 @@ def main() -> int:
     if args.list:
         for test in tests:
             print(f"tier {test.tier}  {test.name:28}  ({test.env})")
+            if test.tier >= PAUSE_FROM_TIER:
+                print(f"        needs: {test.needs or '?'}")
         return 0
     if args.only:
         wanted = [name.strip() for name in args.only.split(",") if name.strip()]
@@ -612,6 +648,8 @@ def main() -> int:
     try:
         with serial.Serial(port_name, BAUD, timeout=0.25) as port:
             for test in tests:
+                if test.tier >= PAUSE_FROM_TIER:
+                    pause_for_hardware(test)
                 passed.append(run_test(port, pio, test, run, limits, args.timeout))
     except serial.SerialException as error:
         print(f"Serial port error: {error}")

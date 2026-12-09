@@ -54,7 +54,7 @@ Some notes:
 
 ## Current test inventory
 
-314 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+315 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
 ### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
 - Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
@@ -62,14 +62,14 @@ Some notes:
 - USB from HSI48, trimmed by the CRS from the host's start-of-frame packets (CRS clock on first, reload and error limit the HAL defaults). HSI48 starts at the middle of its trim (64).
 - Failures: a crystal that doesn't start, or any failing HAL step -> Error_Handler(), with nothing after it run.
 
-### t0_drivers/test_01_motor (35), from `test_moteus_thread.py`
+### t0_drivers/test_01_motor (36), from `test_moteus_thread.py`
 - Timing constants: command period, watchdog and lost-reply gaps fit together. Torque limit = the ideal ball screw conversion of the plunger force limit. Retracting is faster than the zeroing descent.
 - init: FDCAN starts at the bit timing -> NORMAL_OPERATION. FDCAN fails to start -> ERROR_INIT_FAILURE. Startup stop sent and its reply waited for. No reply -> carries on.
 - update() before init -> nothing sent.
 - set_target(): passed straight through and resent every cycle. Command contents per mode. No mode commands more than the plunger force limit. Position outside the ball screw travel, invalid mode, DESCENT without a positive speed or with a force cap out of range, COMPRESSIONS without both caps -> rejected, not raised. Gear ratio sign sets the direction.
 - Position-timeout mode -> cleared with a stop. Stuck in position-timeout -> ERROR_MOTOR_FAILURE.
 - Stop sequence: retries then carries on, stops retrying once one succeeds. request_stop_sequence() resets the target then stops next cycle. A request during a reset stop gets its own stop (the bug fix in `motor.cpp`).
-- Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The status check doesn't log. get_last_error() logs the reason.
+- Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The tolerance starts at the command loop's first command, not at init()'s stop reply, so main's blocking inits in between don't trip it. The status check doesn't log. get_last_error() logs the reason.
 - get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
 
 ### t0_drivers/test_02_screens (25), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))

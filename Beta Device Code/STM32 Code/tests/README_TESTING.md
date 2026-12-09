@@ -11,8 +11,8 @@ Each tier needs the one before it to pass on the same board.
 | Tier | Folder | What's plugged in | PlatformIO env | Status |
 |---|---|---|---|---|
 | 0 | `real_hw/t0_mcu/` | The bare MCU board, powered through J2, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
-| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing external | `real_hw` | not started |
-| 2 | `real_hw/t2_system/` | Full system: moteus, both screens, PMM | `real_hw` | not started |
+| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_13` written, not yet run on hardware |
+| 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_25` written, not yet run on hardware |
 
 `real_hw_t0` builds only `src/system_clock.cpp` from the firmware, so tier 0 still works when the rest of the firmware is broken. `real_hw` builds all of `src/` except `main.cpp`, so tier 1 and 2 tests can call the firmware's modules (`motor`, `sensing`, `HMI`, `screens`, `pmm`) from their own `setup()`.
 
@@ -22,6 +22,8 @@ Each tier needs the one before it to pass on the same board.
 - **Power for the MCU board.** The ST-LINK doesn't power it, and neither does its USB-C port: USB VBUS only goes to the protection diode D1. The board's 3.3 V regulator runs from J2's +5 V (pins 2 and 4). Either seat the MCU board on the main board and power that, or, for a bare board, feed 5 V from a bench supply (current limit about 100 mA) into J2 pin 2, with ground on J2 pin 6. The green LED1 lights when the 3.3 V rail is up.
 - PlatformIO. The first build downloads the toolchain and libraries (a few minutes).
 - pyserial for `run_bench.py`. PlatformIO's own Python already has it, so the simplest is to run the script with `~/.platformio/penv/bin/python` (on Windows, `%USERPROFILE%\.platformio\penv\Scripts\python`).
+
+From tier 1 on, `run_bench.py` pauses before each test, shows what that test needs plugged in, and waits for Enter. Plug in only that: each test needs only its own hardware, so you swap hardware between tests rather than setting up the whole device first.
 
 ## Tier 0 tests
 
@@ -41,6 +43,30 @@ The bare MCU board: powered through J2 (see Setup), nothing else on J2 or J3. `t
 
 `test_05` and `test_07` must run on the bare board: on the main board, J2's pins carry the main board's circuits (test_05 would report them as shorts) and PB14 drives the lasers.
 
+## Tier 1 tests
+
+The MCU board seated on the main board (J2), the main board powered on J1 (Battery IN) from a bench supply at about 22 V (a 6S battery's range is 18 to 25.2 V), and the ST-LINK on the MCU board. Nothing plugged into J7 to J16. About 1 min.
+
+| Test | What it checks | Needs you to |
+|---|---|---|
+| `test_10_board_signals` | Each main-board signal's idle level: the enables' and laser's 10k pull-downs (R26, R17, R30), the buttons' 0.1 uF filter capacitors (timed charging), the 12 hinge inputs and PMM_RST free of shorts, the 5 V buck's PGOOD, the CAN transceiver driving RXD | |
+| `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22) and rise times, its clock (at most 100 kHz for the PMM), and a scan that finds the two IMUs and nothing else | |
+| `test_12_imus` | Both LSM6DSV16X IMUs set up as `sensing.cpp` does: WHO_AM_I, the game rotation vector, 1 g at rest, the gyro's offset, no failed reads | Leave the board still |
+| `test_13_can_transceiver` | FDCAN1 through the CAN transceiver (U8) and back at 1 Mbps / 5 Mbps: with no other node every frame should reach the acknowledge slot intact, and none should in standby (PD3) | |
+
+## Tier 2 tests
+
+Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` says which before it starts (see each test's `// Needs:` line). The tier takes about 10 min, mostly answering questions and swapping hardware.
+
+| Test | What it checks | Needs you to |
+|---|---|---|
+| `test_20_buttons` | The Go and Stop buttons through `HMI.cpp`: each LED lights only while enabled, a held button reads only while enabled, and HMI's readers see a release of each and both held | Answer 5 questions, hold and press the buttons |
+| `test_21_lasers` | `HMI::enable_lasers()` and `disable_lasers()` | Answer 3 questions |
+| `test_22_moteus` | `motor.cpp` with the real moteus: the startup stop, 5 s of the 100 Hz command loop (a reply to every command, position mode, holding still, no CAN errors), and the moteus's watchdog tripping when the loop stalls and `motor.cpp` recovering from it. The motor is energized but doesn't move | |
+| `test_23_screens` | Both screens through `HMI.cpp`: the pings, every image and audio prompt on both SD cards, a missing image reported as `ERROR_UNKNOWN_IMAGE` | Answer 4 questions about what the screens show and play |
+| `test_24_pmm` | The PMM35 and battery through `pmm.cpp` and `sensing.cpp`: `pmm::init()`, every status value, the battery check, and the wall flag following the wall supply | Unplug the PMM's wall supply and plug it back in |
+| `test_25_full_startup` | Everything together: `main.cpp`'s INIT_STARTUP in its order, then 15 s of its loop in WAIT with the per-tick checks and the IMUs read every tick (so they share I2C3 with the PMM as during CPR). No errors, and every tick's work done within its 20 ms | Plug in everything |
+
 ## Running
 
 From `Beta Device Code/STM32 Code/`:
@@ -50,7 +76,10 @@ python tests/host/run_bench.py --list                    # the tests, by tier
 python tests/host/run_bench.py --tier 0                  # every tier 0 test
 python tests/host/run_bench.py --only test_00_identity   # one test (or several, comma-separated)
 python tests/host/run_bench.py --tier 0 --port /dev/cu.usbmodem14203   # if it can't pick the ST-LINK's port
+python tests/host/run_bench.py --tier 2                  # pauses before each test for its hardware
 ```
+
+`--list` also shows what each tier 1 and 2 test needs plugged in.
 
 For each test, `run_bench.py` builds and flashes it, starts it, asks you any yes/no questions it has (e.g. "is the green LED blinking?"), and judges its measurements against `tests/host/limits.csv`. At the end it prints a summary and writes:
 
@@ -105,6 +134,7 @@ void loop() {}
 ```
 
 - **Asserts or limits?** Use Unity asserts for facts that are simply right or wrong (a chip ID, a frame that came back). Print numbers with `bench::metric()` and put their pass range in `limits.csv`, so it can be tuned without reflashing. A metric with no row in `limits.csv` is recorded but not judged, which is the way to collect a baseline before choosing a limit.
+- **What it needs plugged in** (tier 1 and up): a paragraph in the header comment starting `// Needs:`, ended by a blank `//` line, e.g. `// Needs: the moteus on J14 (CAN-FD), powered.` `run_bench.py` shows it and waits before the test runs. List only what this test uses, so the operator plugs in nothing else.
 - **Questions for the operator:** `bench::prompt_yes_no("id", "Is the red LED on?", 60000, answer)` returns false if nobody answered (e.g. under plain `pio test`).
 - **Tests that reset the board** (watchdog, faults): keep the phase in `bench::keep_read()` / `keep_write()`, which survive a reset but not a power cycle. Call `bench::expect_fault()` before faulting on purpose, and read the record on the next boot with `bench::last_fault()` (see `test_04_faults`). `run_bench.py` sends the start byte on every boot.
 - **Clocks:** `bench::measure_tim16_input_hz()` times an internal clock (LSI, HSE/32, MCO) against the crystal; `bench::measure_lsi_hz()` for the watchdog's clock.
@@ -118,5 +148,5 @@ void loop() {}
 | `platformio.ini` (`[env:real_hw_t0]`, `[env:real_hw_t0_usb]`, `[env:real_hw]`, `[bench]`) | The test builds. `[bench]` force-includes `lib/bench/bench_error.h`, so the core's `Error_Handler()` (an endless loop, since the core is built with `NDEBUG`) reports and resets instead. |
 | `tests/unity_config.{h,cpp}` | Unity prints to `Serial`, the ST-LINK's virtual COM port. PlatformIO compiles these into every test. In the native unit tests they fall back to Unity's default, stdout. |
 | `lib/bench/` | Shared by every test: the start handshake, `METRIC` and `PROMPT` lines, the cycle counter, the board's ID and reset cause, words kept across a reset, and the HardFault and `Error_Handler()` replacements. |
-| `tests/host/run_bench.py` | Flashes and runs the tests, answers prompts, judges metrics, writes the results. Also checks `test_03`'s flash CRC against the flashed firmware and runs `test_08`'s USB echo. |
+| `tests/host/run_bench.py` | Flashes and runs the tests, answers prompts, judges metrics, writes the results. Pauses before each tier 1 and 2 test for its hardware (its `// Needs:` paragraph). Also checks `test_03`'s flash CRC against the flashed firmware and runs `test_08`'s USB echo. |
 | `tests/host/limits.csv` | Pass ranges for the metrics. |

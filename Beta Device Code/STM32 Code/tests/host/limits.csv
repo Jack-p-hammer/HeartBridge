@@ -57,3 +57,99 @@ test_08_usb_cdc,usb_echo_bytes_ok,65536,65536,bytes,checked by run_bench.py
 test_08_usb_cdc,usb_echo_kib_per_s,50,,KiB/s,"USB full speed; record the first boards' values, then tighten"
 test_08_usb_cdc,crs_sync_ok,1,1,bit,HSI48 trimmed from the host's start-of-frame packets
 test_08_usb_cdc,crs_sync_errors,0,0,bit,
+test_10_board_signals,pgood,1,1,bit,the 5 V buck's (U4) power-good
+test_10_board_signals,output_pull_downs_ok,3,3,count,"R26, R17, R30 (10k) beat the ~40k internal pull-up"
+test_10_board_signals,go_button_rise_ms,1,10,ms,"C14 (0.1 uF) through the 25-55k internal pull-up: about 2-5 ms. Microseconds means no capacitor or no trace"
+test_10_board_signals,stop_button_rise_ms,1,10,ms,"C10, as Go"
+test_10_board_signals,hinge_inputs_tested,12,12,count,
+test_10_board_signals,hinge_stuck_low,0,0,count,
+test_10_board_signals,hinge_stuck_high,0,0,count,
+test_10_board_signals,pmm_rst_free,1,1,bit,
+test_10_board_signals,can_rxd_idle_high,1,1,bit,U8 drives RXD recessive
+test_11_i2c3_bus,scl_pull_up,1,1,bit,R16 (2.2k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,sda_pull_up,1,1,bit,R22 (2.2k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,scl_rise_ns,,1000,ns,"I2C standard mode allows 1000 ns; 2.2k with ~50 pF is ~100 ns"
+test_11_i2c3_bus,sda_rise_ns,,1000,ns,
+test_11_i2c3_bus,scl_hz_from_timingr,,,Hz,"not judged: the formula leaves out the sync and rise times, so the bus runs a little slower. The PMM35 needs 100 kHz or less"
+test_11_i2c3_bus,bus_idle_high,1,1,bit,
+test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with J11 empty
+test_11_i2c3_bus,imu_u5_found,1,1,bit,0x6B
+test_11_i2c3_bus,imu_u6_found,1,1,bit,0x6A
+test_12_imus,u5_who_am_i,0x70,0x70,hex,LSM6DSV16X
+test_12_imus,u6_who_am_i,0x70,0x70,hex,LSM6DSV16X
+test_12_imus,u5_first_rotation_ms,,200,ms,sensing.cpp's IMU_FIRST_READ_TIMEOUT_MS
+test_12_imus,u6_first_rotation_ms,,200,ms,
+test_12_imus,u5_failed_reads,0,0,count,
+test_12_imus,u6_failed_reads,0,0,count,
+test_12_imus,u5_accel_magnitude_g,0.95,1.05,g,"1 g at rest, with room for the zero-g offset and sensitivity tolerance"
+test_12_imus,u6_accel_magnitude_g,0.95,1.05,g,
+test_12_imus,u5_gyro_offset_dps,,5,dps,zero-rate level at rest
+test_12_imus,u6_gyro_offset_dps,,5,dps,
+test_12_imus,u5_rotation_vectors,1,,count,
+test_12_imus,u6_rotation_vectors,1,,count,
+test_12_imus,u5_rotation_norm_error,,0.02,,a unit quaternion
+test_12_imus,u6_rotation_norm_error,,0.02,,
+test_13_can_transceiver,classic_round_trips,5,5,count,every frame reached the acknowledge slot through U8
+test_13_can_transceiver,fd_round_trips,5,5,count,
+test_13_can_transceiver,fd_brs_round_trips,5,5,count,with the 5 Mbps data phase
+test_13_can_transceiver,classic_bit_errors,0,0,count,
+test_13_can_transceiver,fd_bit_errors,0,0,count,
+test_13_can_transceiver,fd_brs_bit_errors,0,0,count,
+test_13_can_transceiver,classic_data_phase_errors,0,0,count,
+test_13_can_transceiver,fd_data_phase_errors,0,0,count,
+test_13_can_transceiver,fd_brs_data_phase_errors,0,0,count,
+test_13_can_transceiver,standby_bit_errors,5,5,count,standby (PD3 high) stops U8 driving the bus
+test_13_can_transceiver,standby_round_trips,0,0,count,
+test_13_can_transceiver,bus_off,0,0,bit,
+test_20_buttons,go_led_ok,1,1,bit,
+test_20_buttons,stop_led_ok,1,1,bit,
+test_20_buttons,leds_off_ok,1,1,bit,
+test_20_buttons,go_reads_when_enabled,1,1,bit,
+test_20_buttons,go_ignored_when_disabled,1,1,bit,Q3 switches the button's ground
+test_20_buttons,stop_reads_when_enabled,1,1,bit,
+test_20_buttons,stop_ignored_when_disabled,1,1,bit,Q2 switches the button's ground
+test_20_buttons,go_release_seen,1,1,bit,
+test_20_buttons,stop_release_seen,1,1,bit,
+test_20_buttons,both_held_seen,1,1,bit,
+test_21_lasers,off_pin_high_samples,0,0,count,
+test_21_lasers,on_pin_high_samples,1000,1000,count,HMI.cpp's 100% duty: steady high
+test_21_lasers,lasers_off_ok,1,1,bit,
+test_21_lasers,lasers_on_ok,1,1,bit,
+test_21_lasers,lasers_off_again_ok,1,1,bit,
+test_22_moteus,supply_voltage_v,18,25.5,V,"a 6S battery (or a bench supply in its range)"
+test_22_moteus,startup_fault,0,0,code,
+test_22_moteus,reply_rate_hz,95,101,Hz,"motor.cpp's 100 Hz command loop, a reply to each command"
+test_22_moteus,max_reply_gap_ms,,30,ms,"3 command periods; motor.cpp tolerates 200 ms"
+test_22_moteus,not_position_mode_replies,0,0,count,
+test_22_moteus,fault_replies,0,0,count,
+test_22_moteus,position_span_rot,,0.01,rot,holding still
+test_22_moteus,max_speed_rps,,0.1,rot/s,holding still
+test_22_moteus,min_supply_voltage_v,18,,V,
+test_22_moteus,tx_error_count,0,0,count,FDCAN1's error counters after the run
+test_22_moteus,rx_error_count,0,0,count,
+test_22_moteus,stall_reported,1,1,bit,motor::get_last_error() after 300 ms without commands
+test_22_moteus,watchdog_tripped,1,1,bit,the moteus's position timeout (servo.default_timeout_s)
+test_22_moteus,recovery_ms,,500,ms,"motor.cpp's stop, then position mode again"
+test_23_screens,images_ok,12,12,count,every image in HMI.h's IMAGE_LIST
+test_23_screens,audio_prompts_ok,9,9,count,every prompt in HMI.h's AUDIO_PROMPT_LIST
+test_23_screens,audio_length_mismatches,0,0,count,both SD cards hold the same files
+test_23_screens,slowest_audio_reply_ms,,1000,ms,AUD to both screens until both replied
+test_23_screens,missing_image_reported,1,1,bit,ERR NOFILE comes back as ERROR_UNKNOWN_IMAGE
+test_23_screens,image_ok,1,1,bit,
+test_23_screens,audio_ok,1,1,bit,
+test_23_screens,timer_ok,1,1,bit,
+test_23_screens,voltage_ok,1,1,bit,
+test_24_pmm,init_ms,,5000,ms,pmm.cpp's 2.5 s quiet after power-up plus two reads
+test_24_pmm,ready,1,1,bit,
+test_24_pmm,wall_connected,1,1,bit,
+test_24_pmm,battery_present,1,1,bit,
+test_24_pmm,battery_v,21.6,25.3,V,"6S, from sensing.cpp's 21.6 V threshold to full (25.2 V)"
+test_24_pmm,pmm_errors,0,0,hex,the PMM's Error() bits (Spec 5.2 Table 11)
+test_24_pmm,battery_check_ok,1,1,bit,
+test_24_pmm,off_wall_seen,1,1,bit,what takes main out of WAIT
+test_24_pmm,on_wall_seen,1,1,bit,
+test_25_full_startup,ticks,700,760,count,"15 s of 20 ms ticks: 750"
+test_25_full_startup,tick_errors,0,0,count,
+test_25_full_startup,off_wall_ticks,0,0,count,
+test_25_full_startup,tick_overruns,0,0,count,
+test_25_full_startup,max_tick_work_us,,20000,us,main.cpp's LOOP_TICK_MS

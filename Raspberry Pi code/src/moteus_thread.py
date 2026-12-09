@@ -48,7 +48,7 @@ RAW_TRAFFIC_LOG_DIR: Path = Path(__file__).resolve().parent.parent / "Logs"  # s
 BALL_SCREW_LEAD_M: float = 0.0254*0.5  # meters of plunger travel per ball screw revolution
 # Signed: the 1:1 gear train reverses rotation. This sign is the only place the BLDC's direction is set; flip it to
 # reverse the motor. Plunger travel is always positive down
-BLDC_GEAR_RATIO: float = -1.0  # motor revolutions per ball screw revolution
+BLDC_GEAR_RATIO: float = 1.0  # motor revolutions per ball screw revolution
 BLDC_ROTATIONS_PER_M: float = BLDC_GEAR_RATIO / BALL_SCREW_LEAD_M  # motor rotations per meter of plunger travel, signed
 # Ball screw travel covers compressions plus safety room at either end; the steppers (stepper.py) move the carriage
 BALL_SCREW_TOP_CLEARANCE_M: float = 0.01  # meters below the top of travel the plunger holds at while zeroing

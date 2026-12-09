@@ -1,3 +1,4 @@
 {
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "cmake.sourceDirectory": "/Users/adonisserrano/dev/occam/HeartBridge-code-In-Progress/Beta Device Code/Smart Screen Code"
 }

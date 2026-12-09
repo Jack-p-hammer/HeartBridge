@@ -54,7 +54,7 @@ Some notes:
 
 ## Current test inventory
 
-299 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+294 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
 ### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
 - Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
@@ -81,17 +81,16 @@ Some notes:
 - AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
 - init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
 
-### t0_drivers/test_03_pmm (48), new: the PMM35 battery module over SMBus
+### t0_drivers/test_03_pmm (43), new: the PMM35 battery module over SMBus
 The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boards, not from pmm.cpp: factory defaults (InputCurrentLimit 8000 mA, CustomChargingCurrent off), the full ChargerStatus() word (Level 3, polling, Power Fail when unplugged), on J11's real bus (the IMUs' I2C3), and only the codes the STM32 core's Wire returns (3 for any NACK, 4 for a timeout or lost arbitration, reads whole or nothing).
 - Board: J11 is wired to I2C3 (PC9/PC8) and PMM_RST to PC11. The PMM's and battery's addresses don't clash with the IMUs' (0x6A, 0x6B).
 - init(): update() before it -> nothing. Uses I2C3 as it is (not restarted or reclocked, no pins driven), reset left high-impedance. No SMBus traffic during the battery authentication wait after boot, or straight away when init is later. A second init starts over.
 - Probe: retries every second until the PMM answers, warns once. Unexpected spec info -> carries on.
 - Polling: charger status every other slot, the rest in turn, one transaction per slot. Values converted, charge capped at 100%, empty until read, kept until stale. A silent battery drops its values and keeps the wall flag.
-- Wall flag: follows AC present after three reads in a row, a glitch doesn't change it, unknown when charger status stops. battery_present follows charger status. Only their own bits count (not Power Fail, Level 3 or polling).
-- Power source: follows the wall and the battery current (-100 mA threshold). Unknown until the wall flag is known.
-- Prints: error bits named when set and cleared, every bit has a name. Input voltage disagreeing with AC present twice in a row -> printed once, not compared without charger status. Failures printed when they start and stop, fewer than the print count not printed. A failed read -> failed transaction. A lost arbitration (the PMM and battery are bus masters too) -> just retried, nothing printed. Bus status and enum names.
-- Settings: a match allows rounding down to its step only, constants in range. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. From the factory defaults -> writes only those two settings, never the LED/alert pin, pull-ups, reset, low power, power path or address registers. WRITE_CONFIG false -> the flash is never written.
-- Against the PMM35 Specification Rev D: pmm.cpp's addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, the 20 ms flash wait and the 12 V wall threshold pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, reading InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
+- Wall flag (wall_connected): follows AC present after three reads in a row, a glitch doesn't change it, empty when charger status stops. battery_present follows charger status. Only their own bits count (not Power Fail, Level 3 or polling).
+- Prints: error bits named when set and cleared, every bit has a name. Failures printed when they start and stop, fewer than the print count not printed. A failed read -> failed transaction. A lost arbitration (the PMM and battery are bus masters too) -> just retried, nothing printed. Bus status names.
+- Settings: a match allows rounding down to its step only, constants in range. Not ready() until they're checked. Already matching -> left. Off -> written, then verified a slot later. Doesn't take -> reported. Gives up after its attempts. From the factory defaults -> writes only those two settings, never the LED/alert pin, pull-ups, reset, low power, power path or address registers. WRITE_CONFIG false -> the flash is never written.
+- Against the PMM35 Specification Rev D: pmm.cpp's addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, and the 20 ms flash wait pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, a Read Word of InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
 
 ### t1_modules/test_04_sensing (53), from `test_sensing.py`
 - init_sensors(): both IMUs started on I2C3 within the PMM35's 10 to 100 kHz (J11 shares it), absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.

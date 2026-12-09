@@ -15,7 +15,6 @@ constexpr uint8_t EXTENDED_ADDRESS = 0x33;  // the PMM's extended registers (fac
 // --- PMM standard registers, at CHARGER_ADDRESS (Spec 5.1, Tables 6 and 7) ---
 constexpr uint8_t CMD_CHARGER_SPEC_INFO = 0x11;    // always 0x0003 on a PMM35
 constexpr uint8_t CMD_CHARGER_STATUS = 0x13;
-constexpr uint8_t CMD_INPUT_VOLTAGE = 0x3E;        // mV
 constexpr uint8_t CMD_INPUT_CURRENT_LIMIT = 0x3F;  // mA, flash
 
 // --- PMM extended registers, at EXTENDED_ADDRESS (Spec 5.2, Table 10) ---
@@ -26,6 +25,7 @@ constexpr uint8_t CMD_ERROR = 0x64;
 constexpr uint8_t CMD_BATTERY_VOLTAGE = 0x09;  // mV
 constexpr uint8_t CMD_BATTERY_CURRENT = 0x0A;  // mA, signed: positive charging
 constexpr uint8_t CMD_BATTERY_RSOC = 0x0D;     // percent of full charge capacity
+constexpr float V_PER_MV = 1e-3f;  // the battery's Voltage() reads in mV
 
 constexpr uint16_t CHARGER_SPEC_INFO_PMM35 = 0x0003;
 
@@ -66,25 +66,12 @@ constexpr uint32_t PROBE_RETRY_MS = 1000;  // until the PMM first answers
 // The wall flag changes once this many ChargerStatus() reads in a row agree. ChargerStatus() is every other slot, so
 // a change shows up 0.5 to 0.75 s after the PMM sees it
 constexpr int WALL_DEBOUNCE_READS = 3;
-constexpr uint32_t WALL_STALE_MS = 2000;   // no ChargerStatus() read this long: the flag goes UNKNOWN
+constexpr uint32_t WALL_STALE_MS = 2000;   // no ChargerStatus() read this long: its flags are dropped
 constexpr uint32_t VALUE_STALE_MS = 5000;  // a PowerStatus value not read this long is dropped
 constexpr int FAILURE_LOG_COUNT = 10;      // failed PMM transactions in a row before an error is printed
 constexpr int CONFIG_ATTEMPTS = 5;         // tries at each setting before giving up on it
-// Battery current below this while the wall is connected means the battery is still powering the device (the PMM
-// hasn't switched over yet). Well above the battery's measurement noise, well below the device's draw
-constexpr int16_t SOURCE_DISCHARGE_MA = -100;
-// The PMM counts the wall supply as unplugged below 12 V (Spec 3.6.2). Only used to flag a disagreement in the prints
-constexpr float WALL_PRESENT_INPUT_V = 12.0f;
 
-enum class Phase {
-    OFF,        // before init()
-    BOOT_WAIT,  // waiting out QUIET_AFTER_BOOT_MS
-    PROBE,      // reading ChargerSpecInfo() until the PMM answers
-    CONFIGURE,  // checking (and, if needed, writing) the flash settings
-    RUN,        // polling
-};
-
-// A flash setting written in CONFIGURE
+// A flash setting, checked (and written if WRITE_CONFIG) once the PMM is found
 struct Setting {
     const char* name;
     uint8_t address;
@@ -103,13 +90,14 @@ static_assert(CUSTOM_CHARGING_CURRENT_MA == 0 ||
                   (CUSTOM_CHARGING_CURRENT_MA >= 612 && CUSTOM_CHARGING_CURRENT_MA <= 6000),
               "CUSTOM_CHARGING_CURRENT_MA must be 0 (off) or 612 to 6000 mA");
 
-// What RUN reads in the odd slots, in turn. The even slots are all ChargerStatus(), for the wall flag. With 5 here,
-// each is read every 1.25 s
-enum class Poll { BATTERY_RSOC, BATTERY_VOLTAGE, BATTERY_CURRENT, PMM_ERROR, INPUT_VOLTAGE, COUNT };
+// What the polling reads in the odd slots, in turn. The even slots are all ChargerStatus(), for the wall flag. With 4
+// here, each is read every second
+enum class Poll { BATTERY_RSOC, BATTERY_VOLTAGE, BATTERY_CURRENT, PMM_ERROR, COUNT };
 
-TwoWire* _bus = nullptr;  // the IMUs' I2C3, see init()
-
-Phase _phase = Phase::OFF;
+TwoWire* _bus = nullptr;  // the IMUs' I2C3, see init(). nullptr before init(), so update() does nothing
+// Where the module is: waiting out QUIET_AFTER_BOOT_MS, then reading ChargerSpecInfo() until the PMM answers
+// (_pmm_found), then checking each flash setting (_setting_index up to SETTING_COUNT), then polling
+bool _pmm_found = false;
 PowerStatus _status;
 uint32_t _next_slot_ms = 0;  // millis() of the next transaction
 
@@ -123,9 +111,10 @@ uint32_t _poll_ms[static_cast<int>(Poll::COUNT)] = {};
 int _next_poll = 0;
 bool _even_slot = true;
 
-// CONFIGURE progress: each setting is read, written only if it's off, then read back, a slot apart
+// Flash setting progress: each setting is read, written only if it's off, then read back, a slot apart. SETTING_COUNT
+// once they're done, or straight away without WRITE_CONFIG
 enum class SettingStep { READ, WRITE, VERIFY };
-int _setting_index = 0;
+int _setting_index = SETTING_COUNT;
 SettingStep _setting_step = SettingStep::READ;
 int _setting_attempts = 0;
 
@@ -134,19 +123,16 @@ int _setting_attempts = 0;
 int _pmm_failures = 0;
 uint8_t _last_bus_status = 0;  // Wire's code for the last failed transaction
 bool _probe_warned = false;
-int _input_disagreements = 0;  // InputVoltage() reads in a row that disagree with AC_PRESENT
 
 
-// Wire's endTransmission() codes, as the STM32 core returns them: a device that isn't there NACKs its address, but
-// the core reports every NACK as 3, and a timeout, a busy bus or lost arbitration as 4
+// Wire's endTransmission() codes, as the STM32 core returns them for these transactions: a device that isn't there
+// NACKs its address, but the core reports every NACK as 3, and a timeout, a busy bus or lost arbitration as 4
 const char* _bus_status_name(uint8_t status) {
     switch (status) {
         case 0: return "OK";
         case 1: return "data too long";
-        case 2: return "NACK on address";
         case 3: return "NACK";
         case 4: return "bus error or timeout";
-        case 5: return "timeout";
         default: return "unknown error";
     }
 }
@@ -211,40 +197,23 @@ void _note_pmm_transaction(bool ok) {
 
 // --- Status ---------------------------------------------------------------------------------------------------------
 
-void _set_wall(WallState wall, uint32_t now_ms) {
-    if (wall == _status.wall) {
+// For the prints
+const char* _wall_name(std::optional<bool> wall_connected) {
+    return !wall_connected ? "unknown" : *wall_connected ? "connected" : "disconnected";
+}
+
+
+void _set_wall(std::optional<bool> wall_connected, uint32_t now_ms) {
+    if (wall_connected == _status.wall_connected) {
         return;
     }
-    LOG_INFO("Wall power: %s (was %s)", wall_state_name(wall), wall_state_name(_status.wall));
-    _status.wall = wall;
+    LOG_INFO("Wall power: %s (was %s)", _wall_name(wall_connected), _wall_name(_status.wall_connected));
+    _status.wall_connected = wall_connected;
     _status.wall_since_ms = now_ms;
 }
 
 
-// PowerSource from the wall flag and the battery current. See SOURCE_DISCHARGE_MA
-void _update_source() {
-    PowerSource source = PowerSource::UNKNOWN;
-    switch (_status.wall) {
-        case WallState::UNKNOWN:
-            source = PowerSource::UNKNOWN;
-            break;
-        case WallState::DISCONNECTED:
-            source = PowerSource::BATTERY;
-            break;
-        case WallState::CONNECTED:
-            source = _status.battery_ma && *_status.battery_ma < SOURCE_DISCHARGE_MA ? PowerSource::BATTERY
-                                                                                     : PowerSource::WALL;
-            break;
-    }
-    if (source != _status.source) {
-        LOG_DEBUG("Power source: %s", power_source_name(source));
-        _status.source = source;
-    }
-}
-
-
 void _on_charger_status(uint16_t charger_status, uint32_t now_ms) {
-    _status.charger_status = charger_status;
     _charger_status_ms = now_ms;
 
     const bool battery_present = charger_status & STATUS_BATTERY_PRESENT;
@@ -262,9 +231,8 @@ void _on_charger_status(uint16_t charger_status, uint32_t now_ms) {
         _ac_candidate_reads = 1;
     }
     if (_ac_candidate_reads >= WALL_DEBOUNCE_READS) {
-        _set_wall(_ac_candidate ? WallState::CONNECTED : WallState::DISCONNECTED, now_ms);
+        _set_wall(_ac_candidate, now_ms);
     }
-    _update_source();
 }
 
 
@@ -284,52 +252,26 @@ void _on_errors(uint16_t errors) {
 }
 
 
-void _on_input_voltage(float input_v) {
-    _status.input_v = input_v;
-    // The PMM's own threshold, as a cross-check on the latest AC_PRESENT (raw, not the debounced flag, which lags).
-    // Printed, never acted on. Two reads in a row, so a plug or unplug between the two reads doesn't count
-    if (!_status.charger_status) {
-        return;
-    }
-    const bool ac_present = *_status.charger_status & STATUS_AC_PRESENT;
-    const bool input_present = input_v >= WALL_PRESENT_INPUT_V;
-    if (ac_present == input_present) {
-        _input_disagreements = 0;
-        return;
-    }
-    if (++_input_disagreements == 2) {
-        LOG_WARNING("PMM input at %.1f V, but its ChargerStatus() says the wall supply is %s", input_v,
-                    ac_present ? "present" : "absent");
-    }
-}
-
-
-// Drop values that haven't been read for a while, and the wall flag if ChargerStatus() hasn't
+// Drop values that haven't been read for a while, and the ChargerStatus() flags if it hasn't
 void _expire_stale(uint32_t now_ms) {
-    const bool status_known = _status.charger_status.has_value() || _status.wall != WallState::UNKNOWN;
+    const bool status_known = _status.battery_present.has_value() || _status.wall_connected.has_value();
     if (status_known && now_ms - _charger_status_ms > WALL_STALE_MS) {
         LOG_WARNING("No ChargerStatus() from the PMM35 for %lu ms", (unsigned long)(now_ms - _charger_status_ms));
-        _set_wall(WallState::UNKNOWN, now_ms);
-        _status.charger_status.reset();
-        _status.battery_present = false;
+        _set_wall(std::nullopt, now_ms);
+        _status.battery_present.reset();
         _ac_candidate_reads = 0;
-        _update_source();
     }
     auto expired = [&](Poll poll) {
         return now_ms - _poll_ms[static_cast<int>(poll)] > VALUE_STALE_MS;
     };
     if (_status.soc_pct && expired(Poll::BATTERY_RSOC)) _status.soc_pct.reset();
     if (_status.battery_v && expired(Poll::BATTERY_VOLTAGE)) _status.battery_v.reset();
-    if (_status.battery_ma && expired(Poll::BATTERY_CURRENT)) {
-        _status.battery_ma.reset();
-        _update_source();
-    }
+    if (_status.battery_ma && expired(Poll::BATTERY_CURRENT)) _status.battery_ma.reset();
     if (_status.errors && expired(Poll::PMM_ERROR)) _status.errors.reset();
-    if (_status.input_v && expired(Poll::INPUT_VOLTAGE)) _status.input_v.reset();
 }
 
 
-// --- Phases ---------------------------------------------------------------------------------------------------------
+// --- Probe, flash settings, polling ---------------------------------------------------------------------------------------------------------
 
 void _probe(uint32_t now_ms) {
     const std::optional<uint16_t> spec_info = _read_word(CHARGER_ADDRESS, CMD_CHARGER_SPEC_INFO);
@@ -347,7 +289,7 @@ void _probe(uint32_t now_ms) {
                     CHARGER_SPEC_INFO_PMM35);
     }
     LOG_INFO("PMM35 found");
-    _phase = WRITE_CONFIG ? Phase::CONFIGURE : Phase::RUN;
+    _pmm_found = true;
 }
 
 
@@ -364,13 +306,10 @@ void _next_setting() {
     _setting_index++;
     _setting_step = SettingStep::READ;
     _setting_attempts = 0;
-    if (_setting_index >= SETTING_COUNT) {
-        _phase = Phase::RUN;
-    }
 }
 
 
-// A failed CONFIGURE transaction: try again next slot, up to CONFIG_ATTEMPTS
+// A failed flash setting transaction: try again next slot, up to CONFIG_ATTEMPTS
 void _setting_failed(const Setting& setting, const char* action) {
     if (++_setting_attempts >= CONFIG_ATTEMPTS) {
         LOG_ERROR("PMM35 %s: couldn't %s it (%s), leaving it", setting.name, action, _bus_status_name(_last_bus_status));
@@ -379,7 +318,7 @@ void _setting_failed(const Setting& setting, const char* action) {
 }
 
 
-// One transaction of CONFIGURE: READ the setting; WRITE it if it's off; then VERIFY it by reading it back. The PMM
+// One transaction of the flash settings: READ the setting; WRITE it if it's off; then VERIFY it by reading it back. The PMM
 // needs FLASH_WRITE_SETTLE_MS after a write before the next command, and VERIFY is a slot later
 void _configure() {
     const Setting& setting = SETTINGS[_setting_index];
@@ -423,7 +362,7 @@ void _configure() {
 }
 
 
-// One transaction of RUN: ChargerStatus() in the even slots, the next Poll in the odd ones
+// One transaction of the polling: ChargerStatus() in the even slots, the next Poll in the odd ones
 void _poll(uint32_t now_ms) {
     if (_even_slot) {
         _even_slot = false;
@@ -447,7 +386,7 @@ void _poll(uint32_t now_ms) {
             break;
         case Poll::BATTERY_VOLTAGE:
             if (const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_VOLTAGE)) {
-                _status.battery_v = *value / 1000.0f;
+                _status.battery_v = *value * V_PER_MV;
                 _poll_ms[static_cast<int>(poll)] = now_ms;
             }
             break;
@@ -455,7 +394,6 @@ void _poll(uint32_t now_ms) {
             if (const auto value = _read_word(BATTERY_ADDRESS, CMD_BATTERY_CURRENT)) {
                 _status.battery_ma = static_cast<int16_t>(*value);
                 _poll_ms[static_cast<int>(poll)] = now_ms;
-                _update_source();
             }
             break;
         case Poll::PMM_ERROR: {
@@ -463,15 +401,6 @@ void _poll(uint32_t now_ms) {
             _note_pmm_transaction(value.has_value());
             if (value) {
                 _on_errors(*value);
-                _poll_ms[static_cast<int>(poll)] = now_ms;
-            }
-            break;
-        }
-        case Poll::INPUT_VOLTAGE: {
-            const auto value = _read_word(CHARGER_ADDRESS, CMD_INPUT_VOLTAGE);
-            _note_pmm_transaction(value.has_value());
-            if (value) {
-                _on_input_voltage(*value / 1000.0f);
                 _poll_ms[static_cast<int>(poll)] = now_ms;
             }
             break;
@@ -490,8 +419,10 @@ void init(TwoWire& bus) {
 
     _bus = &bus;
     // Everything starts over, so a second init() is a clean restart
+    _pmm_found = false;
     _status = PowerStatus{};
     _status.wall_since_ms = millis();
+    _next_slot_ms = millis();
     _ac_candidate = false;
     _ac_candidate_reads = 0;
     _charger_status_ms = 0;
@@ -500,30 +431,26 @@ void init(TwoWire& bus) {
     }
     _next_poll = 0;
     _even_slot = true;
-    _setting_index = 0;
+    _setting_index = WRITE_CONFIG ? 0 : SETTING_COUNT;
     _setting_step = SettingStep::READ;
     _setting_attempts = 0;
     _pmm_failures = 0;
     _probe_warned = false;
-    _input_disagreements = 0;
-    _phase = Phase::BOOT_WAIT;
     LOG_DEBUG("PMM35: first SMBus transaction %lu ms after power-up", (unsigned long)QUIET_AFTER_BOOT_MS);
 }
 
 
 void update() {
-    if (_phase == Phase::OFF) {
+    // Nothing to do before init()
+    if (_bus == nullptr) {
         return;
     }
     const uint32_t now_ms = millis();
     _expire_stale(now_ms);
 
-    if (_phase == Phase::BOOT_WAIT) {
-        if (now_ms < QUIET_AFTER_BOOT_MS) {
-            return;
-        }
-        _phase = Phase::PROBE;
-        _next_slot_ms = now_ms;  // probe now
+    // No SMBus traffic while the PMM authenticates the battery after power-up
+    if (!_pmm_found && now_ms < QUIET_AFTER_BOOT_MS) {
+        return;
     }
     // Signed, so it still works across millis() wrapping
     if (static_cast<int32_t>(now_ms - _next_slot_ms) < 0) {
@@ -531,55 +458,23 @@ void update() {
     }
     _next_slot_ms = now_ms + SLOT_MS;
 
-    switch (_phase) {
-        case Phase::PROBE:
-            _probe(now_ms);
-            break;
-        case Phase::CONFIGURE:
-            _configure();
-            break;
-        case Phase::RUN:
-            _poll(now_ms);
-            break;
-        case Phase::OFF:
-        case Phase::BOOT_WAIT:
-            break;
+    if (!_pmm_found) {
+        _probe(now_ms);
+    } else if (_setting_index < SETTING_COUNT) {
+        _configure();
+    } else {
+        _poll(now_ms);
     }
 }
 
 
 bool ready() {
-    return _phase == Phase::RUN;
+    return _pmm_found && _setting_index >= SETTING_COUNT;
 }
 
 
-WallState wall_state() {
-    return _status.wall;
-}
-
-
-const PowerStatus& get_status() {
+PowerStatus get_status() {
     return _status;
-}
-
-
-const char* wall_state_name(WallState state) {
-    switch (state) {
-        case WallState::UNKNOWN: return "UNKNOWN";
-        case WallState::CONNECTED: return "CONNECTED";
-        case WallState::DISCONNECTED: return "DISCONNECTED";
-    }
-    return "UNKNOWN_WALL_STATE";
-}
-
-
-const char* power_source_name(PowerSource source) {
-    switch (source) {
-        case PowerSource::UNKNOWN: return "UNKNOWN";
-        case PowerSource::WALL: return "WALL";
-        case PowerSource::BATTERY: return "BATTERY";
-    }
-    return "UNKNOWN_POWER_SOURCE";
 }
 
 }  // namespace pmm

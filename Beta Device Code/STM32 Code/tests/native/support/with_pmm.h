@@ -21,7 +21,7 @@ constexpr uint8_t EXTENDED = 0x33;  // factory default
 constexpr uint8_t CHARGER_SPEC_INFO = 0x11;
 constexpr uint8_t CHARGER_STATUS = 0x13;
 constexpr uint8_t EXT_CONFIG_ADDRESS = 0x3C;
-constexpr uint8_t INPUT_VOLTAGE = 0x3E;        // mV
+constexpr uint8_t INPUT_VOLTAGE = 0x3E;        // mV, the Spec's Read Word example (Spec 6.5)
 constexpr uint8_t INPUT_CURRENT_LIMIT = 0x3F;  // mA, flash
 
 // Extended registers (Spec 5.2, Table 10)
@@ -67,7 +67,7 @@ inline void reset_pmm() {
     i2c3_bus.begin_calls = 0;
     i2c3_bus.set_clock_calls = 0;
     pmm::_bus = nullptr;
-    pmm::_phase = pmm::Phase::OFF;
+    pmm::_pmm_found = false;
     pmm::_status = pmm::PowerStatus{};
     pmm::_next_slot_ms = 0;
     pmm::_ac_candidate = false;
@@ -78,13 +78,12 @@ inline void reset_pmm() {
     }
     pmm::_next_poll = 0;
     pmm::_even_slot = true;
-    pmm::_setting_index = 0;
+    pmm::_setting_index = pmm::SETTING_COUNT;
     pmm::_setting_step = pmm::SettingStep::READ;
     pmm::_setting_attempts = 0;
     pmm::_pmm_failures = 0;
     pmm::_last_bus_status = 0;
     pmm::_probe_warned = false;
-    pmm::_input_disagreements = 0;
 }
 
 // A healthy PMM35 straight from the factory, with its battery: the wall supply plugged in (or not), the battery

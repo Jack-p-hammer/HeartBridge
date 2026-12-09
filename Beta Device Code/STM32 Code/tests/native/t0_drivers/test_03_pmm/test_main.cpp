@@ -13,9 +13,6 @@
 #include <set>
 #include "with_pmm.h"
 
-using pmm::PowerSource;
-using pmm::WallState;
-
 namespace {
 
 constexpr uint8_t CHARGER = pmm35::CHARGER;
@@ -66,7 +63,7 @@ void init_pmm_settled(bool wall_connected = true) {
     set_healthy_pmm(wall_connected);
     init_pmm_ready();
     run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS);
-    TEST_ASSERT_TRUE(pmm::wall_state() == (wall_connected ? WallState::CONNECTED : WallState::DISCONNECTED));
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == wall_connected);
 }
 
 size_t count_writes(uint32_t pin, int level) {
@@ -77,9 +74,8 @@ size_t count_writes(uint32_t pin, int level) {
     return count;
 }
 
-// CONFIGURE from its first setting, as WRITE_CONFIG would start it after the probe
+// The flash settings from the first, as WRITE_CONFIG would start them after the probe
 void start_configure() {
-    pmm::_phase = pmm::Phase::CONFIGURE;
     pmm::_setting_index = 0;
     pmm::_setting_step = pmm::SettingStep::READ;
     pmm::_setting_attempts = 0;
@@ -106,7 +102,7 @@ void test_update_does_nothing_before_init() {
     run_pmm_ms(5000);
     TEST_ASSERT_TRUE(fake::smbus.log.empty());
     TEST_ASSERT_FALSE(pmm::ready());
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
 }
 
 void test_j11_is_wired_to_i2c3_and_pc11() {
@@ -168,7 +164,7 @@ void test_init_later_than_the_boot_wait_probes_straight_away() {
 void test_a_second_init_starts_over() {
     init_pmm_settled();
     pmm::init(i2c3_bus);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
     TEST_ASSERT_FALSE(pmm::get_status().soc_pct.has_value());
     TEST_ASSERT_FALSE(pmm::ready());
     TEST_ASSERT_EQUAL_UINT32(fake::now_ms, pmm::get_status().wall_since_ms);
@@ -187,7 +183,7 @@ void test_probe_retries_every_second_until_the_pmm_answers() {
     TEST_ASSERT_EQUAL(4, count_transactions(CHARGER, pmm35::CHARGER_SPEC_INFO));
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "No reply from the PMM35 (NACK), retrying every 1000 ms"));
     TEST_ASSERT_FALSE(pmm::ready());
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
 
     fake::smbus.status.erase(CHARGER);
     run_pmm_ms(pmm::PROBE_RETRY_MS);
@@ -219,24 +215,23 @@ void test_poll_reads_charger_status_every_other_slot_and_the_rest_in_turn() {
     set_healthy_pmm();
     init_pmm_ready();
     fake::smbus.log.clear();
-    run_pmm_ms(10 * pmm::SLOT_MS);
+    run_pmm_ms(8 * pmm::SLOT_MS);
 
     const std::pair<uint8_t, uint8_t> expected[] = {
         {CHARGER, pmm35::CHARGER_STATUS}, {BATTERY, pmm35::BATTERY_RSOC},
         {CHARGER, pmm35::CHARGER_STATUS}, {BATTERY, pmm35::BATTERY_VOLTAGE},
         {CHARGER, pmm35::CHARGER_STATUS}, {BATTERY, pmm35::BATTERY_CURRENT},
         {CHARGER, pmm35::CHARGER_STATUS}, {EXTENDED, pmm35::ERROR},
-        {CHARGER, pmm35::CHARGER_STATUS}, {CHARGER, pmm35::INPUT_VOLTAGE},
     };
-    TEST_ASSERT_EQUAL(10, fake::smbus.log.size());
-    for (size_t i = 0; i < 10; i++) {
+    TEST_ASSERT_EQUAL(8, fake::smbus.log.size());
+    for (size_t i = 0; i < 8; i++) {
         TEST_ASSERT_EQUAL_HEX8(expected[i].first, fake::smbus.log[i].address);
         TEST_ASSERT_EQUAL_HEX8(expected[i].second, fake::smbus.log[i].command);
         TEST_ASSERT_FALSE(fake::smbus.log[i].write);
     }
     // Then round again
     run_pmm_ms(2 * pmm::SLOT_MS);
-    TEST_ASSERT_EQUAL_HEX8(pmm35::BATTERY_RSOC, fake::smbus.log[11].command);
+    TEST_ASSERT_EQUAL_HEX8(pmm35::BATTERY_RSOC, fake::smbus.log[9].command);
 }
 
 void test_one_transaction_per_slot() {
@@ -256,7 +251,6 @@ void test_status_values_are_converted() {
     fake::smbus.words[BATTERY][pmm35::BATTERY_RSOC] = 64;
     fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 25234;
     fake::smbus.words[BATTERY][pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(-1234);
-    fake::smbus.words[CHARGER][pmm35::INPUT_VOLTAGE] = 24120;
     fake::smbus.words[EXTENDED][pmm35::ERROR] = 0x4000;  // reserved bit: kept raw, not named
     init_pmm_ready();
     run_pmm_ms(10 * pmm::SLOT_MS);
@@ -265,10 +259,9 @@ void test_status_values_are_converted() {
     TEST_ASSERT_EQUAL_UINT8(64, *status.soc_pct);
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 25.234f, *status.battery_v);
     TEST_ASSERT_EQUAL_INT16(-1234, *status.battery_ma);
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 24.12f, *status.input_v);
-    TEST_ASSERT_EQUAL_HEX16(0xC032, *status.charger_status);  // raw: AC, battery, Level 3, polling
     TEST_ASSERT_EQUAL_HEX16(0x4000, *status.errors);
-    TEST_ASSERT_TRUE(status.battery_present);
+    TEST_ASSERT_TRUE(status.wall_connected == true);
+    TEST_ASSERT_TRUE(status.battery_present == true);
     TEST_ASSERT_EQUAL(0, count_logs("WARNING", "PMM error"));
 }
 
@@ -287,10 +280,9 @@ void test_values_are_empty_until_read() {
     TEST_ASSERT_FALSE(status.soc_pct.has_value());
     TEST_ASSERT_FALSE(status.battery_v.has_value());
     TEST_ASSERT_FALSE(status.battery_ma.has_value());
-    TEST_ASSERT_FALSE(status.input_v.has_value());
-    TEST_ASSERT_FALSE(status.charger_status.has_value());
     TEST_ASSERT_FALSE(status.errors.has_value());
-    TEST_ASSERT_FALSE(status.battery_present);
+    TEST_ASSERT_FALSE(status.wall_connected.has_value());
+    TEST_ASSERT_FALSE(status.battery_present.has_value());
 }
 
 // --- The wall flag ---
@@ -299,22 +291,22 @@ void test_wall_flag_follows_ac_present_after_three_reads_in_a_row() {
     set_healthy_pmm();
     init_pmm_ready();
     run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS - 1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
     run_until_charger_status_reads(1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
     TEST_ASSERT_EQUAL_UINT32(fake::now_ms, pmm::get_status().wall_since_ms);
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power: CONNECTED (was UNKNOWN)"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power: connected (was unknown)"));
 
     // Unplugged
     const uint32_t connected_ms = fake::now_ms;
     set_charger_status(false);
     run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS - 1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
     TEST_ASSERT_EQUAL_UINT32(connected_ms, pmm::get_status().wall_since_ms);
     run_until_charger_status_reads(1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::DISCONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == false);
     TEST_ASSERT_EQUAL_UINT32(fake::now_ms, pmm::get_status().wall_since_ms);
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power: DISCONNECTED (was CONNECTED)"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power: disconnected (was connected)"));
 }
 
 void test_a_glitch_in_ac_present_doesnt_change_the_wall_flag() {
@@ -324,7 +316,7 @@ void test_a_glitch_in_ac_present_doesnt_change_the_wall_flag() {
         run_until_charger_status_reads(glitch_reads);
         set_charger_status(true);
         run_until_charger_status_reads(1);
-        TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+        TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
     }
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power"));
 }
@@ -336,12 +328,10 @@ void test_wall_flag_goes_unknown_when_charger_status_stops_coming() {
     const uint32_t last_read_ms = pmm::_charger_status_ms;
 
     run_pmm_ms(last_read_ms + pmm::WALL_STALE_MS - fake::now_ms);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
     run_pmm_ms(1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
-    TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::UNKNOWN);
-    TEST_ASSERT_FALSE(pmm::get_status().charger_status.has_value());
-    TEST_ASSERT_FALSE(pmm::get_status().battery_present);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
+    TEST_ASSERT_FALSE(pmm::get_status().battery_present.has_value());
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "No ChargerStatus() from the PMM35"));
 
     // Once only, and back again (debounced afresh) when the PMM answers
@@ -349,54 +339,18 @@ void test_wall_flag_goes_unknown_when_charger_status_stops_coming() {
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "No ChargerStatus() from the PMM35"));
     fake::smbus.status.clear();
     run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS - 1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
+    TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
     run_until_charger_status_reads(1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
 }
 
 void test_battery_present_follows_charger_status() {
     init_pmm_settled();
-    TEST_ASSERT_TRUE(pmm::get_status().battery_present);
+    TEST_ASSERT_TRUE(pmm::get_status().battery_present == true);
     set_charger_status(true, false);
     run_until_charger_status_reads(1);  // not debounced
-    TEST_ASSERT_FALSE(pmm::get_status().battery_present);
+    TEST_ASSERT_TRUE(pmm::get_status().battery_present == false);
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Battery not present"));
-}
-
-// --- Power source ---
-
-void test_power_source_follows_the_wall_and_the_battery_current() {
-    init_pmm_settled(false);
-    TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::BATTERY);
-
-    // Plugged in: the battery still runs the device until the PMM switches over
-    set_charger_status(true);
-    run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
-    TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::BATTERY);  // still discharging at -1500 mA
-
-    // Switched over: the battery charging, or idle within its noise
-    const int16_t wall_currents[] = {500, 0, -50};
-    for (int16_t current_ma : wall_currents) {
-        fake::smbus.words[BATTERY][pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(current_ma);
-        run_until_reads(BATTERY, pmm35::BATTERY_CURRENT);
-        TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::WALL);
-    }
-    fake::smbus.words[BATTERY][pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(-150);
-    run_until_reads(BATTERY, pmm35::BATTERY_CURRENT);
-    TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::BATTERY);
-}
-
-void test_power_source_is_unknown_until_the_wall_flag_is_known() {
-    set_healthy_pmm();
-    init_pmm_ready();
-    // A battery current read before the wall flag settles (it's read after three ChargerStatus() reads, so set here)
-    for (int16_t current_ma : {static_cast<int16_t>(-1500), static_cast<int16_t>(500)}) {
-        pmm::_status.battery_ma = current_ma;
-        pmm::_update_source();
-        TEST_ASSERT_TRUE(pmm::wall_state() == WallState::UNKNOWN);
-        TEST_ASSERT_TRUE(pmm::get_status().source == PowerSource::UNKNOWN);
-    }
 }
 
 // --- Staleness ---
@@ -413,10 +367,8 @@ void test_a_silent_battery_drops_its_values_and_keeps_the_wall_flag() {
     TEST_ASSERT_FALSE(status.battery_v.has_value());
     TEST_ASSERT_FALSE(status.battery_ma.has_value());
     // The PMM's own values and the wall flag stay
-    TEST_ASSERT_TRUE(status.input_v.has_value());
     TEST_ASSERT_TRUE(status.errors.has_value());
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
-    TEST_ASSERT_TRUE(status.source == PowerSource::WALL);  // no current to say otherwise
+    TEST_ASSERT_TRUE(status.wall_connected == true);
     // A silent battery is absent or asleep, not a PMM failure
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35 not answering"));
 }
@@ -432,7 +384,7 @@ void test_a_value_is_kept_until_it_goes_stale() {
     TEST_ASSERT_FALSE(pmm::get_status().soc_pct.has_value());
 }
 
-// --- Error() and InputVoltage() ---
+// --- Error() ---
 
 void test_error_bits_are_named_when_set_and_when_cleared() {
     init_pmm_settled();
@@ -454,31 +406,6 @@ void test_error_bits_are_named_when_set_and_when_cleared() {
 void test_every_defined_error_bit_has_a_name() {
     TEST_ASSERT_EQUAL(14, pmm::ERROR_BIT_COUNT);  // bits 14 and 15 are reserved
     TEST_ASSERT_EQUAL_STRING(pmm::ERROR_BIT_NAMES[6], pmm::ERROR_BIT_NAMES[7]);  // both corrupted flash
-}
-
-void test_input_voltage_disagreeing_with_ac_present_twice_in_a_row_is_printed_once() {
-    init_pmm_settled();
-    fake::smbus.words[CHARGER][pmm35::INPUT_VOLTAGE] = 5000;  // below the PMM's 12 V, but AC_PRESENT
-    run_until_reads(CHARGER, pmm35::INPUT_VOLTAGE);
-    TEST_ASSERT_EQUAL(0, count_logs("WARNING", "PMM input"));
-    run_until_reads(CHARGER, pmm35::INPUT_VOLTAGE, 3);
-    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "PMM input at 5.0 V, but its ChargerStatus() says the wall supply is present"));
-
-    // Agreeing again starts the count over
-    fake::smbus.words[CHARGER][pmm35::INPUT_VOLTAGE] = 24000;
-    run_until_reads(CHARGER, pmm35::INPUT_VOLTAGE);
-    fake::smbus.words[CHARGER][pmm35::INPUT_VOLTAGE] = 5000;
-    run_until_reads(CHARGER, pmm35::INPUT_VOLTAGE);
-    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "PMM input"));
-}
-
-void test_input_voltage_with_no_charger_status_isnt_compared() {
-    set_healthy_pmm();
-    init_pmm_ready();  // no ChargerStatus() read yet
-    pmm::_on_input_voltage(5.0f);
-    pmm::_on_input_voltage(5.0f);
-    TEST_ASSERT_EQUAL(0, count_logs("WARNING", "PMM input"));
-    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 5.0f, *pmm::get_status().input_v);
 }
 
 // --- Failure prints ---
@@ -523,7 +450,7 @@ void test_a_lost_arbitration_is_just_retried() {
     run_until_charger_status_reads(1);
     fake::smbus.status.clear();
     run_until_charger_status_reads(1);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
     TEST_ASSERT_EQUAL(0, pmm::_pmm_failures);
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35"));
     TEST_ASSERT_EQUAL(0, count_logs("WARNING", "PMM35"));
@@ -532,23 +459,23 @@ void test_a_lost_arbitration_is_just_retried() {
 void test_the_wall_and_battery_flags_read_only_their_bits() {
     // Unplugged, a PMM35 also sets Power Fail, and always Level 3 and polling: none of those is the wall or battery
     init_pmm_settled(false);
-    TEST_ASSERT_TRUE(pmm::get_status().battery_present);
-    TEST_ASSERT_EQUAL_HEX16(0x6032, *pmm::get_status().charger_status);
+    TEST_ASSERT_TRUE(pmm::get_status().battery_present == true);
     set_charger_status(true, false);
     run_until_charger_status_reads(pmm::WALL_DEBOUNCE_READS);
-    TEST_ASSERT_TRUE(pmm::wall_state() == WallState::CONNECTED);
-    TEST_ASSERT_FALSE(pmm::get_status().battery_present);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
+    TEST_ASSERT_TRUE(pmm::get_status().battery_present == false);
 }
 
 void test_bus_status_names() {
-    const char* const names[] = {"OK", "data too long", "NACK on address", "NACK", "bus error or timeout", "timeout"};
-    for (uint8_t status = 0; status < 6; status++) {
-        TEST_ASSERT_EQUAL_STRING(names[status], pmm::_bus_status_name(status));
-    }
+    // The codes the STM32 core's endTransmission() returns for a Read Word or Write Word
+    TEST_ASSERT_EQUAL_STRING("OK", pmm::_bus_status_name(0));
+    TEST_ASSERT_EQUAL_STRING("data too long", pmm::_bus_status_name(1));
+    TEST_ASSERT_EQUAL_STRING("NACK", pmm::_bus_status_name(3));
+    TEST_ASSERT_EQUAL_STRING("bus error or timeout", pmm::_bus_status_name(4));
     TEST_ASSERT_EQUAL_STRING("unknown error", pmm::_bus_status_name(9));
 }
 
-// --- Flash settings (CONFIGURE) ---
+// --- Flash settings ---
 
 void test_setting_matches_allows_rounding_down_to_its_step_only() {
     const pmm::Setting limit = {"InputCurrentLimit", CHARGER, pmm35::INPUT_CURRENT_LIMIT, 5000, 240};
@@ -578,8 +505,10 @@ void test_configure_leaves_settings_that_already_match() {
     set_pmm_configured();
     init_pmm_ready();
     start_configure();
+    TEST_ASSERT_FALSE(pmm::ready());  // not until the settings are checked
 
     run_slot();
+    TEST_ASSERT_FALSE(pmm::ready());
     run_slot();
     TEST_ASSERT_TRUE(pmm::ready());
     TEST_ASSERT_EQUAL(2, fake::smbus.log.size());
@@ -696,7 +625,6 @@ void test_addresses_and_command_codes_are_the_specs() {
     // Spec 5.1, Tables 6 and 7
     TEST_ASSERT_EQUAL_HEX8(0x11, pmm::CMD_CHARGER_SPEC_INFO);
     TEST_ASSERT_EQUAL_HEX8(0x13, pmm::CMD_CHARGER_STATUS);
-    TEST_ASSERT_EQUAL_HEX8(0x3E, pmm::CMD_INPUT_VOLTAGE);
     TEST_ASSERT_EQUAL_HEX8(0x3F, pmm::CMD_INPUT_CURRENT_LIMIT);
     TEST_ASSERT_EQUAL_HEX16(0x0003, pmm::CHARGER_SPEC_INFO_PMM35);  // "will always respond with the value 0x0003"
     // Spec 5.2, Table 10
@@ -740,8 +668,6 @@ void test_flash_settings_and_timing_are_the_specs() {
     TEST_ASSERT_EQUAL(48, pmm::SETTINGS[1].step_ma);
     // "wait 20 ms before sending the next SMBus command" after a flash write
     TEST_ASSERT_EQUAL(20, pmm::FLASH_WRITE_SETTLE_MS);
-    // Spec 3.6.2: the PMM counts the wall supply as unplugged below 12 V
-    TEST_ASSERT_EQUAL_FLOAT(12.0f, pmm::WALL_PRESENT_INPUT_V);
 }
 
 void test_write_word_is_the_specs_example() {
@@ -754,16 +680,17 @@ void test_write_word_is_the_specs_example() {
     TEST_ASSERT_EQUAL_STRING("66 60 D0 07", wire_hex(fake::smbus.log[0].wire).c_str());
 }
 
-void test_reading_input_voltage_is_the_specs_example() {
+void test_read_word_is_the_specs_example() {
     // Spec 6.5: InputVoltage() returning 18.75 V is S 0x12 A 0x3E A S 0x13 A 0x3E A 0x49 /A P
     set_healthy_pmm();
     fake::smbus.words[CHARGER][pmm35::INPUT_VOLTAGE] = 18750;
     init_pmm_ready();
-    run_until_reads(CHARGER, pmm35::INPUT_VOLTAGE);
-    const fake::SmbusTransaction& read = fake::smbus.log.back();
-    TEST_ASSERT_EQUAL_STRING("12 3E 13 3E 49", wire_hex(read.wire).c_str());
-    TEST_ASSERT_TRUE(pmm::get_status().input_v.has_value());
-    TEST_ASSERT_FLOAT_WITHIN(0.001f, 18.75f, *pmm::get_status().input_v);
+    fake::smbus.log.clear();
+    const std::optional<uint16_t> value = pmm::_read_word(pmm35::CHARGER, pmm35::INPUT_VOLTAGE);
+    TEST_ASSERT_TRUE(value.has_value());
+    TEST_ASSERT_EQUAL_UINT16(18750, *value);
+    TEST_ASSERT_EQUAL(1, fake::smbus.log.size());
+    TEST_ASSERT_EQUAL_STRING("12 3E 13 3E 49", wire_hex(fake::smbus.log[0].wire).c_str());
 }
 
 void test_every_poll_is_a_read_word_to_the_specs_addresses() {
@@ -798,19 +725,6 @@ void test_a_read_word_without_its_repeated_start_reads_nothing() {
     TEST_ASSERT_TRUE(pmm::_read_word(pmm35::CHARGER, pmm35::CHARGER_STATUS).has_value());
 }
 
-// --- Names ---
-
-void test_names_for_the_prints() {
-    TEST_ASSERT_EQUAL_STRING("UNKNOWN", pmm::wall_state_name(WallState::UNKNOWN));
-    TEST_ASSERT_EQUAL_STRING("CONNECTED", pmm::wall_state_name(WallState::CONNECTED));
-    TEST_ASSERT_EQUAL_STRING("DISCONNECTED", pmm::wall_state_name(WallState::DISCONNECTED));
-    TEST_ASSERT_EQUAL_STRING("UNKNOWN_WALL_STATE", pmm::wall_state_name(static_cast<WallState>(99)));
-    TEST_ASSERT_EQUAL_STRING("UNKNOWN", pmm::power_source_name(PowerSource::UNKNOWN));
-    TEST_ASSERT_EQUAL_STRING("WALL", pmm::power_source_name(PowerSource::WALL));
-    TEST_ASSERT_EQUAL_STRING("BATTERY", pmm::power_source_name(PowerSource::BATTERY));
-    TEST_ASSERT_EQUAL_STRING("UNKNOWN_POWER_SOURCE", pmm::power_source_name(static_cast<PowerSource>(99)));
-}
-
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_update_does_nothing_before_init);
@@ -832,14 +746,10 @@ int main() {
     RUN_TEST(test_a_glitch_in_ac_present_doesnt_change_the_wall_flag);
     RUN_TEST(test_wall_flag_goes_unknown_when_charger_status_stops_coming);
     RUN_TEST(test_battery_present_follows_charger_status);
-    RUN_TEST(test_power_source_follows_the_wall_and_the_battery_current);
-    RUN_TEST(test_power_source_is_unknown_until_the_wall_flag_is_known);
     RUN_TEST(test_a_silent_battery_drops_its_values_and_keeps_the_wall_flag);
     RUN_TEST(test_a_value_is_kept_until_it_goes_stale);
     RUN_TEST(test_error_bits_are_named_when_set_and_when_cleared);
     RUN_TEST(test_every_defined_error_bit_has_a_name);
-    RUN_TEST(test_input_voltage_disagreeing_with_ac_present_twice_in_a_row_is_printed_once);
-    RUN_TEST(test_input_voltage_with_no_charger_status_isnt_compared);
     RUN_TEST(test_pmm_failures_are_printed_once_when_they_start_and_when_they_stop);
     RUN_TEST(test_fewer_failures_than_the_print_count_arent_printed);
     RUN_TEST(test_a_failed_read_is_a_failed_transaction);
@@ -857,9 +767,8 @@ int main() {
     RUN_TEST(test_status_and_error_bits_are_the_specs);
     RUN_TEST(test_flash_settings_and_timing_are_the_specs);
     RUN_TEST(test_write_word_is_the_specs_example);
-    RUN_TEST(test_reading_input_voltage_is_the_specs_example);
+    RUN_TEST(test_read_word_is_the_specs_example);
     RUN_TEST(test_every_poll_is_a_read_word_to_the_specs_addresses);
     RUN_TEST(test_a_read_word_without_its_repeated_start_reads_nothing);
-    RUN_TEST(test_names_for_the_prints);
     return UNITY_END();
 }

@@ -9,7 +9,7 @@
 // PID 0x5740), opens it, and sends ECHO_BYTES, which the board echoes back. run_bench.py checks every byte and records
 // the throughput. The USB clock (HSI48) trimmed by the host's start-of-frame packets (CRS) is checked too.
 //
-// The USB-C cable carries data only here: the MCU board takes its power from J2.
+// The USB-C cable carries data only here: the MCU board takes its power from the MCU connector.
 #include <Arduino.h>
 #include <unity.h>
 

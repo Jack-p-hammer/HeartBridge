@@ -30,7 +30,7 @@ constexpr uint8_t ENABLE_PULLUPS = 0x63;
 constexpr uint8_t ERROR = 0x64;
 constexpr uint8_t RESET = 0x66;
 constexpr uint8_t LOW_POWER_CONSUMPTION_MODE = 0x67;
-constexpr uint8_t SWITCH_SMBUS_ALERT = 0x68;  // J11 pin 5: LED5 on the main board, so it must stay an LED output
+constexpr uint8_t SWITCH_SMBUS_ALERT = 0x68;  // PMM port pin 5: LED5 on the main board, so it must stay an LED output
 constexpr uint8_t POWER_PATH_CONTROL = 0x70;
 
 // Smart battery registers
@@ -57,7 +57,7 @@ inline uint16_t charger_status(bool ac_present, bool battery_present = true) {
 
 }  // namespace pmm35
 
-// J11's SMBus on today's main board: the IMUs' I2C3, started by sensing.cpp before pmm::init()
+// The PMM port's SMBus on today's main board: the IMUs' I2C3, started by sensing.cpp before pmm::init()
 inline TwoWire i2c3_bus(IMU_SDA_PIN, IMU_SCL_PIN);
 constexpr uint32_t I2C3_TEST_CLOCK_HZ = 100000;  // the PMM35's most (Spec 3.5)
 
@@ -99,7 +99,7 @@ inline void set_healthy_pmm(bool wall_connected = true) {
     extended[pmm35::ERROR] = 0;
     std::map<uint8_t, uint16_t>& battery = fake::smbus.words[pmm35::BATTERY];
     battery[pmm35::BATTERY_RSOC] = 80;  // percent
-    battery[pmm35::BATTERY_VOLTAGE] = 25200;  // mV
+    battery[pmm35::BATTERY_VOLTAGE] = 29400;  // mV, the RRC3570 (7S) full
     battery[pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(wall_connected ? 500 : -1500);  // mA
 }
 

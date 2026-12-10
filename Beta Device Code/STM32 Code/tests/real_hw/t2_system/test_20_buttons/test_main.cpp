@@ -6,7 +6,7 @@
 // - HMI's readers see a press and release of each, and both held together
 // The operator answers questions and presses the buttons when asked.
 //
-// Needs: the Go button on J12 and the Stop button on J10.
+// Needs: the Go button on the Go Button port and the Stop button on the Stop Button port.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -95,8 +95,8 @@ void test_leds() {
     bench::metric("go_led_ok", go_only ? 1 : 0, "bit");
     bench::metric("stop_led_ok", stop_only ? 1 : 0, "bit");
     bench::metric("leds_off_ok", both_off ? 1 : 0, "bit");
-    TEST_ASSERT_TRUE_MESSAGE(go_only, "Go's LED (Go_Enable, PB12, Q3, J12) didn't look right");
-    TEST_ASSERT_TRUE_MESSAGE(stop_only, "Stop's LED (Stop_Enable, PB13, Q2, J10) didn't look right");
+    TEST_ASSERT_TRUE_MESSAGE(go_only, "Go's LED (Go_Enable, PB12, Q3, the Go Button port) didn't look right");
+    TEST_ASSERT_TRUE_MESSAGE(stop_only, "Stop's LED (Stop_Enable, PB13, Q2, the Stop Button port) didn't look right");
     TEST_ASSERT_TRUE_MESSAGE(both_off, "an LED stays on with its button disabled");
 }
 

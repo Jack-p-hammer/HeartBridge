@@ -1,16 +1,17 @@
 // test_24_pmm
-// Tier 2: the RRC PMM35 and its battery over SMBus (I2C3, through J11), through pmm.cpp and sensing.cpp, as the
-// firmware starts them: sensing::init_i2c3_bus(), then pmm::init(), then pmm::update() on every pass.
+// Tier 2: the RRC PMM35 and its battery over SMBus (I2C3, through the PMM port), through pmm.cpp and
+// sensing.cpp, as the firmware starts them: sensing::init_i2c3_bus(), then pmm::init(), then pmm::update() on every
+// pass.
 // - pmm::init() finds the PMM35 (ChargerSpecInfo()) and the battery (Voltage())
 // - the polling fills in every PowerStatus value: on the wall, battery present, its charge, voltage and current, and
 //   the PMM's Error() bits (none)
-// - sensing::battery_check() passes: the battery is above sensing.cpp's 21.6 V
+// - sensing::battery_check() passes: the battery is above sensing.cpp's 25.2 V
 // - the operator unplugs the wall supply: sensing::off_wall_power() reports it (what takes main out of WAIT), and the
 //   battery takes over. Then plugs it back in, and the PMM reports the wall again
 // - pmm::get_last_error() stays clear throughout: no run of failed SMBus transactions
 //
-// Needs: the PMM35 on J11, with its battery fitted and its wall supply plugged in. You'll be asked to unplug the wall
-// supply and plug it back in.
+// Needs: the PMM35 on the PMM port, with its battery fitted and its wall supply plugged in. You'll be asked to unplug
+// the wall supply and plug it back in.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -69,7 +70,7 @@ void test_init() {
     const ErrorCode error = pmm::init(sensing::get_i2c3_bus());
     bench::metric("init_ms", millis() - start_ms, "ms");
     TEST_ASSERT_EQUAL_STRING_MESSAGE("NORMAL_OPERATION", error_name(error), "pmm::init(): the PMM35 or its battery "
-                                     "didn't answer (see the console log): J11, the battery, the PMM's power");
+                                     "didn't answer (see the console log): the PMM port, the battery, the PMM's power");
     _started = true;
 }
 

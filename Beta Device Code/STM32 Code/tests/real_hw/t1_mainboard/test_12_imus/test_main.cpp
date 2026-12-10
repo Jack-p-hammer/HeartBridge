@@ -9,7 +9,7 @@
 // - READS reads of each, with no failed I2C transaction
 // sensing::init_sensors() can't be used here: it also needs the moteus (tier 2's test_25_full_startup runs it).
 //
-// Needs: the main board only, nothing plugged into J7 to J16. The board lying still on the bench.
+// Needs: the main board only, nothing plugged into the main board's ports. The board lying still on the bench.
 #include <Arduino.h>
 #include <LSM6DSV16XSensor.h>
 #include <math.h>

@@ -12,7 +12,7 @@
 // - PGOOD (PE4), the 5 V buck's power-good (U4, R4 pull-up), reads high
 // - RX_CAN (PD0) reads high with the internal pull-down on: the CAN transceiver (U8) drives it, recessive
 //
-// Needs: the main board only, nothing plugged into J7 to J16.
+// Needs: the main board only, nothing plugged into the main board's ports.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -37,12 +37,12 @@ const Signal ENABLE_OUTPUTS[] = {
 };
 
 const Signal HINGE_INPUTS[] = {
-    {HINGE_SWITCH_PINS[0], "Knee 1 (PA3, J7 pin 8)"},   {HINGE_SWITCH_PINS[1], "Knee 2 (PD13, J7 pin 6)"},
-    {HINGE_SWITCH_PINS[2], "Knee 3 (PC7, J7 pin 4)"},   {HINGE_SWITCH_PINS[3], "Knee 4 (PD12, J7 pin 2)"},
-    {HINGE_SWITCH_PINS[4], "Hip 1 1 (PD10, J9 pin 8)"}, {HINGE_SWITCH_PINS[5], "Hip 1 2 (PD11, J9 pin 6)"},
-    {HINGE_SWITCH_PINS[6], "Hip 2 1 (PE0, J9 pin 4)"},  {HINGE_SWITCH_PINS[7], "Hip 2 2 (PD2, J9 pin 2)"},
-    {HINGE_SWITCH_PINS[8], "Pad 1 (PD14, J8 pin 8)"},   {HINGE_SWITCH_PINS[9], "Pad 2 (PC6, J8 pin 6)"},
-    {HINGE_SWITCH_PINS[10], "Pad 3 (PC1, J8 pin 4)"},   {HINGE_SWITCH_PINS[11], "Pad 4 (PA5, J8 pin 2)"},
+    {HINGE_SWITCH_PINS[0], "Knee 1 (PA3, Knee port pin 8)"},   {HINGE_SWITCH_PINS[1], "Knee 2 (PD13, Knee port pin 6)"},
+    {HINGE_SWITCH_PINS[2], "Knee 3 (PC7, Knee port pin 4)"},   {HINGE_SWITCH_PINS[3], "Knee 4 (PD12, Knee port pin 2)"},
+    {HINGE_SWITCH_PINS[4], "Hip 1 1 (PD10, Hip port pin 8)"}, {HINGE_SWITCH_PINS[5], "Hip 1 2 (PD11, Hip port pin 6)"},
+    {HINGE_SWITCH_PINS[6], "Hip 2 1 (PE0, Hip port pin 4)"},  {HINGE_SWITCH_PINS[7], "Hip 2 2 (PD2, Hip port pin 2)"},
+    {HINGE_SWITCH_PINS[8], "Pad 1 (PD14, Pads port pin 8)"},   {HINGE_SWITCH_PINS[9], "Pad 2 (PC6, Pads port pin 6)"},
+    {HINGE_SWITCH_PINS[10], "Pad 3 (PC1, Pads port pin 4)"},   {HINGE_SWITCH_PINS[11], "Pad 4 (PA5, Pads port pin 2)"},
 };
 constexpr int HINGE_COUNT = sizeof(HINGE_INPUTS) / sizeof(HINGE_INPUTS[0]);
 static_assert(HINGE_COUNT == sizeof(HINGE_SWITCH_PINS) / sizeof(HINGE_SWITCH_PINS[0]), "a hinge pin is missing");
@@ -128,7 +128,7 @@ void test_hinge_inputs_free() {
 }
 
 
-// Nothing on PMM_RST with J11 empty. Left high-impedance afterwards, as pins.h asks
+// Nothing on PMM_RST with the PMM port empty. Left high-impedance afterwards, as pins.h asks
 void test_pmm_reset_line_free() {
     const int with_pull_up = _read_with(PMM_RST_PIN, INPUT_PULLUP);
     const int with_pull_down = _read_with(PMM_RST_PIN, INPUT_PULLDOWN);

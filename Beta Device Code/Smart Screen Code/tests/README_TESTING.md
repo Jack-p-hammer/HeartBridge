@@ -22,7 +22,7 @@ Both screens together with the main board are the main board's `test_23_screens`
 
 ## Setup
 
-- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the port marked "USB"). It powers the board, flashes it and carries the console.
+- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the other USB-C, "USB1.1 FS"). It powers the board, flashes it and carries the console.
 - PlatformIO, set up for this project (see [../README.md](../README.md)). The first test build compiles ESP-IDF (several minutes); later tests reuse it.
 - pyserial for `run_bench.py`: PlatformIO's own Python has it (`%USERPROFILE%\.platformio\penv\Scripts\python` on Windows).
 - For tier 1 and 2: the screen's SD card, loaded with its side's files.
@@ -75,7 +75,7 @@ python tests/host/run_bench.py --tier 1 --port COM7      # if it can't pick the 
 
 For each test, `run_bench.py` builds it, closes the console port while esptool flashes it through that port, then opens it again and resets the board (through the port's RTS line, as esptool does) so it sees the test from its first line. Then it starts the test, asks you its yes/no questions, and judges its measurements against `tests/host/limits.csv`. It writes:
 
-- `tests/host/results/<board MAC>_<date>-<time>.csv`: every result, measurement and check, with the board's MAC address and the git commit. Commit these: they're the board's test record.
+- `tests/host/results/<board MAC>_<date>-<time>.csv`: every result, measurement and check, with the board's MAC address and the git commit. They stay on this computer: `tests/host/results/` is in the repo's `.gitignore`.
 - `tests/host/results/logs/`: each test's build output and raw serial log, with ESP-IDF's own log lines (gitignored).
 
 It exits 0 if everything passed, 1 if anything failed.

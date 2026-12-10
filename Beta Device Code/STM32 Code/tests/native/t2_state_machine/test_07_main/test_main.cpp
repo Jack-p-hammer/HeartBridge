@@ -165,7 +165,7 @@ void test_main_starts_by_initializing_everything_in_order_then_waits() {
 }
 
 void test_main_gives_the_pmm_sensings_i2c3_bus() {
-    // J11 (the PMM port) is wired to I2C3, which init_i2c3_bus() starts
+    // The PMM port is wired to I2C3, which init_i2c3_bus() starts
     run_ticks(1);
     TEST_ASSERT_TRUE(fake::modules.pmm_bus == &sensing::get_i2c3_bus());
 }

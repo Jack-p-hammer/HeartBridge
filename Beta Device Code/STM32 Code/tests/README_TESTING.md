@@ -10,7 +10,7 @@ Each tier needs the one before it to pass on the same board.
 
 | Tier | Folder | What's plugged in | PlatformIO env | Status |
 |---|---|---|---|---|
-| 0 | `real_hw/t0_mcu/` | The bare MCU board, powered through J2, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
+| 0 | `real_hw/t0_mcu/` | The bare MCU board, powered through its MCU connector, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
 | 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_13` written, not yet run on hardware |
 | 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_25` written, not yet run on hardware |
 
@@ -19,7 +19,7 @@ Each tier needs the one before it to pass on the same board.
 ## Setup
 
 - An STLINK-V3 on the MCU board's DEBUG1 connector (14-pin 1.27 mm STDC14 cable). It flashes the board and carries the console (its virtual COM port).
-- **Power for the MCU board.** The ST-LINK doesn't power it, and neither does its USB-C port: USB VBUS only goes to the protection diode D1. The board's 3.3 V regulator runs from J2's +5 V (pins 2 and 4). Either seat the MCU board on the main board and power that, or, for a bare board, feed 5 V from a bench supply (current limit about 100 mA) into J2 pin 2, with ground on J2 pin 6. The green LED1 lights when the 3.3 V rail is up.
+- **Power for the MCU board.** The ST-LINK doesn't power it, and neither does its USB-C port: USB VBUS only goes to the protection diode D1. The board's 3.3 V regulator runs from the MCU connector's +5 V (pins 2 and 4), the 50-pin header that seats it on the main board. Either seat the MCU board on the main board and power that, or, for a bare board, feed 5 V from a bench supply (current limit about 100 mA) into the MCU connector's pin 2, with ground on its pin 6. The green LED1 lights when the 3.3 V rail is up.
 - PlatformIO. The first build downloads the toolchain and libraries (a few minutes).
 - pyserial for `run_bench.py`. PlatformIO's own Python already has it, so the simplest is to run the script with `~/.platformio/penv/bin/python` (on Windows, `%USERPROFILE%\.platformio\penv\Scripts\python`).
 
@@ -27,25 +27,25 @@ From tier 1 on, `run_bench.py` pauses before each test, shows what that test nee
 
 ## Tier 0 tests
 
-The bare MCU board: powered through J2 (see Setup), nothing else on J2 or J3. `test_08` also needs the board's USB-C plugged into the computer. The whole tier takes about 4 min, plus a few seconds for each question.
+The bare MCU board: powered through the MCU connector (see Setup), nothing else on it or the GPIO header. `test_08` also needs the board's USB-C plugged into the computer. The whole tier takes about 4 min, plus a few seconds for each question.
 
 | Test | What it checks | Needs you to |
 |---|---|---|
 | `test_00_identity` | Chip family, flash size, package, option bytes (readout protection, BOOT0 from the button, software watchdog) | |
-| `test_01_clocks` | 170 MHz from the PLL and the 8 MHz crystal, bus and peripheral clocks, the crystal's restart time, the internal 16 MHz and 32 kHz oscillators measured against the crystal (HSI16 is on PA8, J2 pin 11, at 1 MHz while it runs) | |
+| `test_01_clocks` | 170 MHz from the PLL and the 8 MHz crystal, bus and peripheral clocks, the crystal's restart time, the internal 16 MHz and 32 kHz oscillators measured against the crystal (HSI16 is on PA8, the MCU connector's pin 11, at 1 MHz while it runs) | |
 | `test_02_power_adc` | The 3.3 V rail from the internal reference, the same rail through VBAT (pin 6), ADC noise, the die temperature | |
 | `test_03_memory` | All free RAM (data bus, address and March C- tests), and a CRC of the flash checked against the firmware that was flashed | |
 | `test_04_faults` | The independent watchdog (reloads keep it quiet, its timeout matches the LSI) and a deliberate HardFault and its record. Resets the board twice on purpose: run it with `run_bench.py` only | |
-| `test_05_pins` | Solder bridges and stuck pins: 73 pins that go only to J2, J3 or nowhere, each driven against all the others. Then the status and fault LEDs | Answer 2 questions about the LEDs |
+| `test_05_pins` | Solder bridges and stuck pins: 73 pins that go only to the MCU connector, the GPIO header or nowhere, each driven against all the others. Then the status and fault LEDs | Answer 2 questions about the LEDs |
 | `test_06_fdcan` | FDCAN1 in internal loopback at motor.cpp's 1 Mbps / 5 Mbps timing: 3 x 3,000 frames (classic, FD, FD with bit rate switching), and that the 5 Mbps data phase really runs | |
 | `test_07_pwm` | The lasers' PWM on PB14 (TIM15) at 25 kHz: frequency and duty at 25, 50 and 75%, steady high at 100%, steady low when off | |
 | `test_08_usb_cdc` | The board's USB-C as a USB serial port: enumeration, a 64 KB echo checked byte for byte, the USB clock trimmed by the host | Plug the MCU board's USB-C into the computer |
 
-`test_05` and `test_07` must run on the bare board: on the main board, J2's pins carry the main board's circuits (test_05 would report them as shorts) and PB14 drives the lasers.
+`test_05` and `test_07` must run on the bare board: on the main board, the MCU connector's pins carry the main board's circuits (test_05 would report them as shorts) and PB14 drives the lasers.
 
 ## Tier 1 tests
 
-The MCU board seated on the main board (J2), the main board powered on J1 (Battery IN) from a bench supply at about 22 V (a 6S battery's range is 18 to 25.2 V), and the ST-LINK on the MCU board. Nothing plugged into J7 to J16. About 1 min.
+The MCU board seated on the main board, the main board powered on its Battery IN connector from a bench supply at about 26 V (the 7S battery's range is 21 to 29.4 V, the PMM35's wall supply 19 to 24 V), and the ST-LINK on the MCU board. Nothing plugged into the main board's ports. About 1 min.
 
 | Test | What it checks | Needs you to |
 |---|---|---|
@@ -83,7 +83,7 @@ python tests/host/run_bench.py --tier 2                  # pauses before each te
 
 For each test, `run_bench.py` builds and flashes it, starts it, asks you any yes/no questions it has (e.g. "is the green LED blinking?"), and judges its measurements against `tests/host/limits.csv`. At the end it prints a summary and writes:
 
-- `tests/host/results/<board uid>_<date>-<time>.csv`: every result and measurement, with the board's unique ID and the git commit. Commit these: they're the board's test record.
+- `tests/host/results/<board uid>_<date>-<time>.csv`: every result and measurement, with the board's unique ID and the git commit. They stay on this computer: `tests/host/results/` is in the repo's `.gitignore`.
 - `tests/host/results/logs/`: each test's build output and raw serial log (gitignored).
 
 It exits 0 if everything passed, 1 if anything failed.
@@ -134,7 +134,7 @@ void loop() {}
 ```
 
 - **Asserts or limits?** Use Unity asserts for facts that are simply right or wrong (a chip ID, a frame that came back). Print numbers with `bench::metric()` and put their pass range in `limits.csv`, so it can be tuned without reflashing. A metric with no row in `limits.csv` is recorded but not judged, which is the way to collect a baseline before choosing a limit.
-- **What it needs plugged in** (tier 1 and up): a paragraph in the header comment starting `// Needs:`, ended by a blank `//` line, e.g. `// Needs: the moteus on J14 (CAN-FD), powered.` `run_bench.py` shows it and waits before the test runs. List only what this test uses, so the operator plugs in nothing else.
+- **What it needs plugged in** (tier 1 and up): a paragraph in the header comment starting `// Needs:`, ended by a blank `//` line, e.g. `// Needs: the moteus on the CAN-FD port, powered.` Name connectors by what they're for, as the boards label them (the PMM port, the CAN-FD port), not by reference (J11). `run_bench.py` shows it and waits before the test runs. List only what this test uses, so the operator plugs in nothing else.
 - **Questions for the operator:** `bench::prompt_yes_no("id", "Is the red LED on?", 60000, answer)` returns false if nobody answered (e.g. under plain `pio test`).
 - **Tests that reset the board** (watchdog, faults): keep the phase in `bench::keep_read()` / `keep_write()`, which survive a reset but not a power cycle. Call `bench::expect_fault()` before faulting on purpose, and read the record on the next boot with `bench::last_fault()` (see `test_04_faults`). `run_bench.py` sends the start byte on every boot.
 - **Clocks:** `bench::measure_tim16_input_hz()` times an internal clock (LSI, HSE/32, MCO) against the crystal; `bench::measure_lsi_hz()` for the watchdog's clock.

@@ -5,7 +5,8 @@
 //   expects.
 // - The crystal starts quickly and reliably: it's stopped and restarted a few times, and each start timed.
 // - The chip's internal oscillators are measured against the crystal with TIM16's internal inputs: the 16 MHz HSI
-//   (through MCO, also on PA8, J2 pin 11, at 1 MHz for a scope) and the 32 kHz LSI that clocks the watchdog.
+//   (through MCO, also on PA8, the MCU connector's pin 11, at 1 MHz for a scope) and the 32 kHz LSI that clocks the
+//   watchdog.
 #include <Arduino.h>
 #include <unity.h>
 

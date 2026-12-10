@@ -3,7 +3,7 @@
 // on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off
 // (a constexpr), so the flash settings are checked by putting the module in its CONFIGURE phase directly.
 //
-// The fake bus is the hardware as it is: J11 (the PMM port) wired to the IMUs' I2C3 on the main board, a PMM35 that
+// The fake bus is the hardware as it is: the PMM port wired to the IMUs' I2C3 on the main board, a PMM35 that
 // reads its factory defaults and full ChargerStatus() word (with_pmm.h's pmm35), and only the codes the STM32 core's
 // Wire returns (fakes/Wire.h)
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
@@ -115,8 +115,9 @@ void test_update_does_nothing_before_init() {
 }
 
 void test_j11_is_wired_to_i2c3_and_pc11() {
-    // The boards' netlists: J11 pin 2 (SDA) and pin 3 (SCL), through R21 and R18 (33 ohm), are the IMUs' I2C_SDA and
-    // I2C_SCL, J2 pins 3 and 5, the MCU's pins 68 and 67. J11 pin 4 (the PMM's NRST) is J2 pin 24, the MCU's pin 80
+    // The boards' netlists: the PMM port's pin 2 (SDA) and pin 3 (SCL), through R21 and R18 (33 ohm), are the IMUs'
+    // I2C_SDA and I2C_SCL, the MCU connector's pins 3 and 5, the MCU's pins 68 and 67. The PMM port's pin 4 (the PMM's
+    // NRST) is the MCU connector's pin 24, the MCU's pin 80
     TEST_ASSERT_EQUAL_UINT32(PC9, IMU_SDA_PIN);
     TEST_ASSERT_EQUAL_UINT32(PC8, IMU_SCL_PIN);
     TEST_ASSERT_EQUAL_UINT32(PC11, PMM_RST_PIN);
@@ -234,10 +235,10 @@ void test_init_fails_on_a_failed_read_too() {
 void test_init_reads_the_batterys_voltage() {
     // sensing::battery_check() runs straight after init(), before the polling has read the battery
     set_healthy_pmm();
-    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 23456;  // mV
+    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 27456;  // mV
     init_pmm_ready();
     TEST_ASSERT_EQUAL(1, count_transactions(BATTERY, pmm35::BATTERY_VOLTAGE));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 23.456f, *pmm::get_status().battery_v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 27.456f, *pmm::get_status().battery_v);
     // Fresh from init(): kept for VALUE_STALE_MS like a polled one
     fake::smbus.status[BATTERY] = 3;
     run_pmm_ms(pmm::VALUE_STALE_MS);
@@ -328,7 +329,7 @@ void test_one_transaction_per_slot() {
 void test_status_values_are_converted() {
     set_healthy_pmm();
     fake::smbus.words[BATTERY][pmm35::BATTERY_RSOC] = 64;
-    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 25234;
+    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 28234;
     fake::smbus.words[BATTERY][pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(-1234);
     fake::smbus.words[EXTENDED][pmm35::ERROR] = 0x4000;  // reserved bit: kept raw, not named
     init_pmm_ready();
@@ -336,7 +337,7 @@ void test_status_values_are_converted() {
 
     const pmm::PowerStatus& status = pmm::get_status();
     TEST_ASSERT_EQUAL_UINT8(64, *status.soc_pct);
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 25.234f, *status.battery_v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 28.234f, *status.battery_v);
     TEST_ASSERT_EQUAL_INT16(-1234, *status.battery_ma);
     TEST_ASSERT_EQUAL_HEX16(0x4000, *status.errors);
     TEST_ASSERT_TRUE(status.wall_connected == true);
@@ -741,8 +742,9 @@ void test_configure_gives_up_on_a_setting_after_its_attempts() {
 }
 
 void test_configure_from_the_factory_defaults_writes_only_the_two_settings() {
-    // Never the registers that would change the hardware: SwitchSMBusAlert() (J11 pin 5 drives LED5, which the MCU
-    // can't read as an alert), EnablePullups(), Reset(), the low power mode, PowerPathControl() or ExtConfigAddress()
+    // Never the registers that would change the hardware: SwitchSMBusAlert() (the PMM port's pin 5 drives LED5, which
+    // the MCU can't read as an alert), EnablePullups(), Reset(), the low power mode, PowerPathControl() or
+    // ExtConfigAddress()
     set_healthy_pmm();
     init_pmm_ready();
     start_configure();

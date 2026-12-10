@@ -75,8 +75,8 @@ FLASH_TIMEOUT_SEC = 600.0   # the first build downloads the toolchain and librar
 # OpenOCD errors from a failed flash, and what to check for each
 FLASH_HINTS = [
     ("target voltage may be too low",
-     "The ST-LINK sees no 3.3 V on the board, so the board isn't powered. The MCU board takes power only from J2 "
-     "(+5 V on pin 2 or 4), not from its USB-C port: seat it on the powered main board, or see Setup in "
+     "The ST-LINK sees no 3.3 V on the board, so the board isn't powered. The MCU board takes power only from the MCU "
+     "connector (+5 V on pin 2 or 4), not from its USB-C port: seat it on the powered main board, or see Setup in "
      "tests/README_TESTING.md."),
     ("unable to connect to the target",
      "The ST-LINK can't reach the chip: check the 14-pin cable on DEBUG1 (pin 1 to pin 1), and that the board is "

@@ -8,7 +8,7 @@
 // - the moteus's watchdog: the command loop is stalled for STALL_MS, so the moteus drops into position timeout. Checks
 //   that motor::get_last_error() reports it, and that motor.cpp's stop brings the moteus back once commands resume
 //
-// Needs: the moteus-x1 on J14 (CAN-FD), on CAN ID 1, powered, with the motor connected.
+// Needs: the moteus-x1 on the CAN-FD port, on CAN ID 1, powered, with the motor connected.
 #include <Arduino.h>
 #include <math.h>
 #include <unity.h>
@@ -51,7 +51,7 @@ void test_init() {
     TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::NORMAL_OPERATION, motor::init(), "FDCAN1 didn't start");
     const motor::MotorState state = motor::get_state();
     TEST_ASSERT_FALSE_MESSAGE(state.stale, "no reply to the startup stop: is the moteus powered, on CAN ID 1, and is "
-                                           "J14 wired CANH to CANH?");
+                                           "the CAN-FD port wired CANH to CANH?");
     bench::metric("supply_voltage_v", state.voltage, "V");
     bench::metric("startup_fault", state.fault, "code");
     _started = true;

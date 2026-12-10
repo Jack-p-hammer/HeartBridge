@@ -1,7 +1,8 @@
 // test_07_pwm
-// Tier 0 (bare MCU board and ST-LINK only): the alignment lasers' PWM, TIM15 channel 1 on PB14 (J2 pin 32), set up the
-// way HMI.cpp does it, at its 25 kHz. The pin's own input register is sampled while the timer drives it, so no wiring
-// or scope is needed: each rising and falling edge is timed with the core's cycle counter.
+// Tier 0 (bare MCU board and ST-LINK only): the alignment lasers' PWM, TIM15 channel 1 on PB14 (the MCU
+// connector's pin 32), set up the way HMI.cpp does it, at its 25 kHz. The pin's own input register is sampled while the
+// timer drives it, so no wiring or scope is needed: each rising and falling edge is timed with the core's cycle
+// counter.
 //
 // Run it on the bare MCU board: on the main board PB14 drives the lasers' switch (Q4), and they'd flash.
 #include <Arduino.h>

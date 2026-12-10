@@ -19,7 +19,7 @@ using Quaternion = std::array<float, 4>;  // (i, j, k, real)
 using Shove = std::array<float, 2>;  // m/s^2, (along device_x, along device_z)
 
 // Low battery threshold, against the battery's Voltage() from the PMM. TODO: Calibrate against actual battery performance
-constexpr float BATTERY_THRESHOLD_V = 21.6f;  // 6S at 3.6 V per cell (full is 25.2 V)
+constexpr float BATTERY_THRESHOLD_V = 25.2f;  // the RRC3570's 7S at 3.6 V per cell (full is 29.4 V)
 
 // Chest contact detection by motor current during the zeroing descent, see _chest_contact_detected(). TODO: Tune
 constexpr float CONTACT_SETTLE_SEC = 0.5f;  // seconds after the descent starts before the current is trusted (acceleration transient)

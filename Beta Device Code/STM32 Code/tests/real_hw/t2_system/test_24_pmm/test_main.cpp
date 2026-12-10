@@ -4,7 +4,7 @@
 // - pmm::init() finds the PMM35 (ChargerSpecInfo()) and the battery (Voltage())
 // - the polling fills in every PowerStatus value: on the wall, battery present, its charge, voltage and current, and
 //   the PMM's Error() bits (none)
-// - sensing::battery_check() passes: the battery is above sensing.cpp's 21.6 V
+// - sensing::battery_check() passes: the battery is above sensing.cpp's 25.2 V
 // - the operator unplugs the wall supply: sensing::off_wall_power() reports it (what takes main out of WAIT), and the
 //   battery takes over. Then plugs it back in, and the PMM reports the wall again
 // - pmm::get_last_error() stays clear throughout: no run of failed SMBus transactions

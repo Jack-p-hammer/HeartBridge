@@ -45,7 +45,7 @@ The bare MCU board: powered through J2 (see Setup), nothing else on J2 or J3. `t
 
 ## Tier 1 tests
 
-The MCU board seated on the main board (J2), the main board powered on J1 (Battery IN) from a bench supply at about 22 V (a 6S battery's range is 18 to 25.2 V), and the ST-LINK on the MCU board. Nothing plugged into J7 to J16. About 1 min.
+The MCU board seated on the main board (J2), the main board powered on J1 (Battery IN) from a bench supply at about 26 V (the 7S battery's range is 21 to 29.4 V, the PMM35's wall supply 19 to 24 V), and the ST-LINK on the MCU board. Nothing plugged into J7 to J16. About 1 min.
 
 | Test | What it checks | Needs you to |
 |---|---|---|

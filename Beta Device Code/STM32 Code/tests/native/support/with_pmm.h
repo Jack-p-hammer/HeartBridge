@@ -99,7 +99,7 @@ inline void set_healthy_pmm(bool wall_connected = true) {
     extended[pmm35::ERROR] = 0;
     std::map<uint8_t, uint16_t>& battery = fake::smbus.words[pmm35::BATTERY];
     battery[pmm35::BATTERY_RSOC] = 80;  // percent
-    battery[pmm35::BATTERY_VOLTAGE] = 25200;  // mV
+    battery[pmm35::BATTERY_VOLTAGE] = 29400;  // mV, the RRC3570 (7S) full
     battery[pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(wall_connected ? 500 : -1500);  // mA
 }
 

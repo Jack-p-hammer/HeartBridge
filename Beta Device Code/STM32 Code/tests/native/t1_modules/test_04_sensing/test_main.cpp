@@ -780,7 +780,7 @@ void test_battery_check_reads_the_batterys_voltage_through_the_pmm() {
     const struct {
         float volts;
         ErrorCode expected;
-    } cases[] = {{24.0f, ErrorCode::NORMAL_OPERATION},
+    } cases[] = {{27.0f, ErrorCode::NORMAL_OPERATION},
                  {threshold, ErrorCode::NORMAL_OPERATION},
                  {threshold - 0.1f, ErrorCode::ERROR_LOW_BATTERY},
                  {0.0f, ErrorCode::ERROR_LOW_BATTERY}};
@@ -793,7 +793,7 @@ void test_battery_check_reads_the_batterys_voltage_through_the_pmm() {
     setUp();
     fake::moteus.voltage = 10.0f;
     init_motor_following();
-    init_pmm_with_battery_at(24.0f);
+    init_pmm_with_battery_at(27.0f);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::battery_check());
 }
 
@@ -805,7 +805,7 @@ void test_battery_check_without_a_battery_reading_is_a_pmm_failure() {
 
     // The battery gone silent long enough for its reading to go stale
     setUp();
-    init_pmm_with_battery_at(24.0f);
+    init_pmm_with_battery_at(27.0f);
     fake::smbus.status[pmm35::BATTERY] = 3;
     run_pmm_ms(pmm::VALUE_STALE_MS + 1);
     TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
@@ -820,7 +820,7 @@ bool off_wall() {
 void test_off_wall_power_follows_the_pmms_wall_flag() {
     // Unknown (before pmm::init() and its first reads) -> not off the wall
     TEST_ASSERT_FALSE(off_wall());
-    init_pmm_with_battery_at(24.0f);
+    init_pmm_with_battery_at(27.0f);
     TEST_ASSERT_FALSE(off_wall());
 
     // On the wall
@@ -841,7 +841,7 @@ void test_off_wall_power_follows_the_pmms_wall_flag() {
 
 void test_off_wall_power_on_battery_from_power_up() {
     // Powered up off the wall: off as soon as the flag settles
-    init_pmm_with_battery_at(24.0f, false);
+    init_pmm_with_battery_at(27.0f, false);
     run_pmm_ms(10 * pmm::SLOT_MS);
     TEST_ASSERT_TRUE(off_wall());
 }

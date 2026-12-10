@@ -116,7 +116,7 @@ test_21_lasers,on_pin_high_samples,1000,1000,count,HMI.cpp's 100% duty: steady h
 test_21_lasers,lasers_off_ok,1,1,bit,
 test_21_lasers,lasers_on_ok,1,1,bit,
 test_21_lasers,lasers_off_again_ok,1,1,bit,
-test_22_moteus,supply_voltage_v,18,25.5,V,"a 6S battery (or a bench supply in its range)"
+test_22_moteus,supply_voltage_v,19,29.5,V,"the PMM35: its 7S battery (21 to 29.4 V) or wall supply (19 to 24 V), or a bench supply in that range"
 test_22_moteus,startup_fault,0,0,code,
 test_22_moteus,reply_rate_hz,95,101,Hz,"motor.cpp's 100 Hz command loop, a reply to each command"
 test_22_moteus,max_reply_gap_ms,,30,ms,"3 command periods; motor.cpp tolerates 200 ms"
@@ -124,7 +124,7 @@ test_22_moteus,not_position_mode_replies,0,0,count,
 test_22_moteus,fault_replies,0,0,count,
 test_22_moteus,position_span_rot,,0.01,rot,holding still
 test_22_moteus,max_speed_rps,,0.1,rot/s,holding still
-test_22_moteus,min_supply_voltage_v,18,,V,
+test_22_moteus,min_supply_voltage_v,19,,V,
 test_22_moteus,tx_error_count,0,0,count,FDCAN1's error counters after the run
 test_22_moteus,rx_error_count,0,0,count,
 test_22_moteus,stall_reported,1,1,bit,motor::get_last_error() after 300 ms without commands
@@ -144,7 +144,7 @@ test_24_pmm,init_ms,,5000,ms,pmm.cpp's 2.5 s quiet after power-up plus two reads
 test_24_pmm,ready,1,1,bit,
 test_24_pmm,wall_connected,1,1,bit,
 test_24_pmm,battery_present,1,1,bit,
-test_24_pmm,battery_v,21.6,25.3,V,"6S, from sensing.cpp's 21.6 V threshold to full (25.2 V)"
+test_24_pmm,battery_v,25.2,29.5,V,"7S, from sensing.cpp's 25.2 V threshold to full (29.4 V)"
 test_24_pmm,pmm_errors,0,0,hex,the PMM's Error() bits (Spec 5.2 Table 11)
 test_24_pmm,battery_check_ok,1,1,bit,
 test_24_pmm,off_wall_seen,1,1,bit,what takes main out of WAIT

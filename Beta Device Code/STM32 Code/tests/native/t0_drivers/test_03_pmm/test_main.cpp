@@ -234,10 +234,10 @@ void test_init_fails_on_a_failed_read_too() {
 void test_init_reads_the_batterys_voltage() {
     // sensing::battery_check() runs straight after init(), before the polling has read the battery
     set_healthy_pmm();
-    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 23456;  // mV
+    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 27456;  // mV
     init_pmm_ready();
     TEST_ASSERT_EQUAL(1, count_transactions(BATTERY, pmm35::BATTERY_VOLTAGE));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 23.456f, *pmm::get_status().battery_v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 27.456f, *pmm::get_status().battery_v);
     // Fresh from init(): kept for VALUE_STALE_MS like a polled one
     fake::smbus.status[BATTERY] = 3;
     run_pmm_ms(pmm::VALUE_STALE_MS);
@@ -328,7 +328,7 @@ void test_one_transaction_per_slot() {
 void test_status_values_are_converted() {
     set_healthy_pmm();
     fake::smbus.words[BATTERY][pmm35::BATTERY_RSOC] = 64;
-    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 25234;
+    fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 28234;
     fake::smbus.words[BATTERY][pmm35::BATTERY_CURRENT] = static_cast<uint16_t>(-1234);
     fake::smbus.words[EXTENDED][pmm35::ERROR] = 0x4000;  // reserved bit: kept raw, not named
     init_pmm_ready();
@@ -336,7 +336,7 @@ void test_status_values_are_converted() {
 
     const pmm::PowerStatus& status = pmm::get_status();
     TEST_ASSERT_EQUAL_UINT8(64, *status.soc_pct);
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 25.234f, *status.battery_v);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 28.234f, *status.battery_v);
     TEST_ASSERT_EQUAL_INT16(-1234, *status.battery_ma);
     TEST_ASSERT_EQUAL_HEX16(0x4000, *status.errors);
     TEST_ASSERT_TRUE(status.wall_connected == true);

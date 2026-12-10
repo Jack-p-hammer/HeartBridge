@@ -22,7 +22,7 @@ Both screens together with the main board are the main board's `test_23_screens`
 
 ## Setup
 
-- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the port marked "USB"). It powers the board, flashes it and carries the console.
+- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the other USB-C, "USB1.1 FS"). It powers the board, flashes it and carries the console.
 - PlatformIO, set up for this project (see [../README.md](../README.md)). The first test build compiles ESP-IDF (several minutes); later tests reuse it.
 - pyserial for `run_bench.py`: PlatformIO's own Python has it (`%USERPROFILE%\.platformio\penv\Scripts\python` on Windows).
 - For tier 1 and 2: the screen's SD card, loaded with its side's files.

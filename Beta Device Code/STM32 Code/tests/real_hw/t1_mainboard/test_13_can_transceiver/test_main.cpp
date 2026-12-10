@@ -7,6 +7,8 @@
 // point: the controller reads every bit it sends back through the transceiver (RXD), so a frame that gets as far as
 // the acknowledge slot went out onto CANH/CANL and back intact, including the 5 Mbps data phase of a bit-rate-switched
 // frame. A broken path shows up earlier, as a bit error: the controller sent a dominant bit and read back recessive.
+// The controller logs a bit-rate-switched frame's acknowledge error in its data phase error code, not the nominal one,
+// so an acknowledge error in either counts as reaching the acknowledge slot.
 // - Transceiver on (standby low): every frame reaches the acknowledge slot, with no data phase error
 // - Transceiver in standby (high): it stops driving the bus, so every frame fails with a bit error
 // Frames go out once each (no automatic retransmission). The transmit error counter climbs by 8 per frame, which
@@ -57,6 +59,26 @@ void _clear_errors() {
     HAL_FDCAN_GetProtocolStatus(&_can, &status);
 }
 
+// Poll the protocol status until the frame's first error shows in either last error code, up to FRAME_TIMEOUT_US.
+// Each read resets both codes to "no change", so the read that shows one is the one kept. Returns whether one showed.
+// (Waiting for the transmit FIFO to empty instead reads too early: the FIFO's free level can lag the frame just
+// queued, so every other frame read as "no change")
+bool _wait_for_error(FDCAN_ProtocolStatusTypeDef& status) {
+    const uint32_t start = bench::cycles();
+    do {
+        HAL_FDCAN_GetProtocolStatus(&_can, &status);
+        if (status.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE ||
+            status.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
+            return true;
+        }
+    } while (bench::cycles_to_us(bench::cycles() - start) < FRAME_TIMEOUT_US);
+    return false;
+}
+
+bool _is_bit_error(uint32_t code) {
+    return code == FDCAN_PROTOCOL_ERROR_BIT0 || code == FDCAN_PROTOCOL_ERROR_BIT1;
+}
+
 Outcome _send(const Kind& kind) {
     Outcome outcome;
     uint8_t data[64];
@@ -78,20 +100,22 @@ Outcome _send(const Kind& kind) {
             outcome.other++;
             continue;
         }
-        // Without retransmission the request ends after one try, freeing its slot
+        FDCAN_ProtocolStatusTypeDef status = {};
+        _wait_for_error(status);
+        // Without retransmission the request ends after its one try, freeing its slot: wait for that, so the next
+        // frame goes out on its own
         const uint32_t start = bench::cycles();
         while (HAL_FDCAN_GetTxFifoFreeLevel(&_can) < 3 && bench::cycles_to_us(bench::cycles() - start) < FRAME_TIMEOUT_US) {
         }
-        FDCAN_ProtocolStatusTypeDef status = {};
-        HAL_FDCAN_GetProtocolStatus(&_can, &status);
-        if (status.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NONE &&
-            status.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
+        const uint32_t nominal = status.LastErrorCode;
+        const uint32_t data = status.DataLastErrorCode;
+        if (data != FDCAN_PROTOCOL_ERROR_NONE && data != FDCAN_PROTOCOL_ERROR_NO_CHANGE &&
+            data != FDCAN_PROTOCOL_ERROR_ACK) {
             outcome.data_errors++;
         }
-        if (status.LastErrorCode == FDCAN_PROTOCOL_ERROR_ACK) {
+        if (nominal == FDCAN_PROTOCOL_ERROR_ACK || data == FDCAN_PROTOCOL_ERROR_ACK) {
             outcome.reached_ack++;
-        } else if (status.LastErrorCode == FDCAN_PROTOCOL_ERROR_BIT0 ||
-                   status.LastErrorCode == FDCAN_PROTOCOL_ERROR_BIT1) {
+        } else if (_is_bit_error(nominal) || _is_bit_error(data)) {
             outcome.bit_errors++;
         } else {
             outcome.other++;

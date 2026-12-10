@@ -1,0 +1,52 @@
+time,commit,board_uid,test,kind,name,value,unit,min,max,result,detail
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,pgood,1,bit,1,1,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_pgood_high,,,,,PASS, (test_main.cpp:158)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,output_pull_downs_ok,3,count,3,3,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_output_pull_downs,,,,,PASS, (test_main.cpp:159)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,go_button_rise_ms,2.91086483,ms,1,10,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,stop_button_rise_ms,2.894988298,ms,1,10,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_button_filter_capacitors,,,,,PASS, (test_main.cpp:160)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,hinge_inputs_tested,12,count,12,12,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,hinge_stuck_low,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,hinge_stuck_high,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_hinge_inputs_free,,,,,PASS, (test_main.cpp:161)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,pmm_rst_free,1,bit,1,1,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_pmm_reset_line_free,,,,,PASS, (test_main.cpp:162)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,metric,can_rxd_idle_high,1,bit,1,1,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_10_board_signals,unity,test_can_rxd_driven,,,,,PASS, (test_main.cpp:163)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,scl_pull_up,0,bit,1,1,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,sda_pull_up,1,bit,1,1,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,unity,test_pull_ups,,,,,FAIL,SCL (PC8) has no pull-up: is R16 (2.2k) fitted on the main board? (test_main.cpp:79)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,scl_rise_ns,100000,ns,,1000,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,sda_rise_ns,476.4705811,ns,,1000,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,unity,test_rise_times,,,,,FAIL,"SCL (PC8) never rose: no pull-up, or held low (test_main.cpp:89)"
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,timingr,2430618445,hex,,,RECORDED,0x90E04B4D
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,scl_hz_from_timingr,110389.6094,Hz,,,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,unity,test_bus_clock,,,,,PASS, (test_main.cpp:148)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,metric,bus_idle_high,0,bit,1,1,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_11_i2c3_bus,unity,test_bus_scan,,,,,FAIL,"I2C3 doesn't idle high (SCL and SDA), so no scan: see test_pull_ups (test_main.cpp:114)"
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,metric,u5_who_am_i,0,hex,0x70,0x70,FAIL,0x0
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,unity,test_u5_found_and_configured,,,,,FAIL,Expected 0x70 Was 0x00. WHO_AM_I isn't an LSM6DSV16X's (test_main.cpp:86)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,metric,u6_who_am_i,0,hex,0x70,0x70,FAIL,0x0
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,unity,test_u6_found_and_configured,,,,,FAIL,Expected 0x70 Was 0x00. WHO_AM_I isn't an LSM6DSV16X's (test_main.cpp:86)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,unity,test_u5_at_rest,,,,,IGNORE,"not set up, see the test before (test_main.cpp:115)"
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_12_imus,unity,test_u6_at_rest,,,,,IGNORE,"not set up, see the test before (test_main.cpp:115)"
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_fdcan_starts,,,,,PASS, (test_main.cpp:202)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,classic_round_trips,3,count,5,5,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,classic_bit_errors,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,classic_data_phase_errors,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_classic_frames_round_trip,,,,,FAIL,Expected 5 Was 3. frames didn't get round the transceiver (test_main.cpp:119)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_round_trips,4,count,5,5,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_bit_errors,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_data_phase_errors,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_fd_frames_round_trip,,,,,FAIL,Expected 5 Was 4. frames didn't get round the transceiver (test_main.cpp:119)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_brs_round_trips,0,count,5,5,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_brs_bit_errors,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,fd_brs_data_phase_errors,5,count,0,0,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_fd_brs_frames_round_trip,,,,,FAIL,Expected 0 Was 5. errors in the 5 Mbps data phase (test_main.cpp:118)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,standby_bit_errors,3,count,5,5,FAIL,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,standby_round_trips,0,count,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_standby_stops_the_transceiver,,,,,FAIL,Expected 5 Was 3 (test_main.cpp:182)
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,tx_error_count,152,count,,,RECORDED,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,metric,bus_off,0,bit,0,0,PASS,
+2026-12-10T10:15:29,7acd944-dirty,203032324E4D500100410061,test_13_can_transceiver,unity,test_not_bus_off,,,,,PASS, (test_main.cpp:207)

@@ -1,0 +1,12 @@
+time,commit,board_uid,test,kind,name,value,unit,min,max,result,detail
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,usb_found_s,0.01,s,,,RECORDED,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,usb_echo_bytes_ok,65536,bytes,65536,65536,PASS,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,usb_echo_kib_per_s,204.5,KiB/s,50,,PASS,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,usb_open_ms,30,ms,,,RECORDED,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,unity,test_usb_host_opens_the_port,,,,,PASS, (test_main.cpp:94)
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,usb_bytes_echoed,65536,bytes,65536,65536,PASS,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,unity,test_usb_echo,,,,,PASS, (test_main.cpp:95)
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,crs_trim,59,code,,,RECORDED,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,crs_sync_ok,1,bit,1,1,PASS,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,metric,crs_sync_errors,0,bit,0,0,PASS,
+2026-12-10T09:59:59,7acd944-dirty,203032324E4D500100410061,test_08_usb_cdc,unity,test_usb_clock_trimmed,,,,,PASS, (test_main.cpp:96)

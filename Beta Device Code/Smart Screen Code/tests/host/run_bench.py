@@ -74,6 +74,7 @@ START_BYTE = b"S"             # bench::HOST_START_BYTE
 RS485_DONE_BYTE = b"G"        # tells test_21_rs485 the selftest is over
 CH343_USB_VENDOR_ID = 0x1A86  # WCH: the board's CH343P USB-UART, its "USB to UART" port
 CH343_USB_PRODUCT_ID = 0x55D3
+ESPRESSIF_USB_VENDOR_ID = 0x303A  # the ESP32-P4's own USB Serial/JTAG, its other USB-C ("USB1.1 FS"): the wrong one
 RESET_PULSE_SEC = 0.1
 SCREEN_ADDRESS = 1            # [env:real_hw] builds the tests as the screen at address 1
 
@@ -84,12 +85,15 @@ FLASH_TIMEOUT_SEC = 900.0   # the first build compiles all of ESP-IDF
 # esptool errors from a failed flash, and what to check for each
 FLASH_HINTS = [
     ("Failed to connect",
-     "esptool can't get the chip into its download mode: check the cable is in the \"USB to UART\" port (not the "
-     "\"USB\" one), or hold BOOT, press and release RESET, release BOOT, and run again."),
+     "esptool can't get the chip into its download mode: check the cable is in the \"USB to UART\" USB-C (not "
+     "the \"USB1.1 FS\" one), or hold BOOT while unplugging and replugging that cable, release BOOT, and run again."),
     ("could not open port",
      "The port is busy: close any serial monitor (pio device monitor, a terminal) that has it open."),
     ("Wrong boot mode",
-     "The chip started in the wrong mode: hold BOOT, press and release RESET, release BOOT, and run again."),
+     "The chip started in the wrong mode: hold BOOT while unplugging and replugging the USB, release BOOT, and run "
+     "again."),
+    ("requires chip revision",
+     "This board's ESP32-P4 is an older revision than the build's 3.x: see Chip revision in README.md."),
 ]
 
 # Text in the console that means the firmware crashed (ESP-IDF's panic handler and its stack overflow check)
@@ -190,7 +194,11 @@ def find_port(requested: Optional[str]) -> str:
         return console[0].device
     listing = "\n".join(f"  {p.device}  {p.description}" for p in ports) or "  (none)"
     if not console:
-        sys.exit(f"No screen board found: plug its \"USB to UART\" USB-C into this computer. Serial ports:\n{listing}")
+        if any(p.vid == ESPRESSIF_USB_VENDOR_ID for p in ports):
+            sys.exit(f"The board is plugged in by its \"USB1.1 FS\" USB-C: move the cable to its \"USB to UART\" "
+                     f"USB-C. Serial ports:\n{listing}")
+        sys.exit(f"No screen board found: plug its \"USB to UART\" USB-C into this computer (Windows needs WCH's "
+                 f"CH343 driver if it shows up without a COM port). Serial ports:\n{listing}")
     sys.exit(f"More than one screen board. Pick one with --port:\n{listing}")
 
 

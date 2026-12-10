@@ -137,6 +137,7 @@ test_23_screens,slowest_audio_reply_ms,,1000,ms,AUD to both screens until both r
 test_23_screens,missing_image_reported,1,1,bit,ERR NOFILE comes back as ERROR_UNKNOWN_IMAGE
 test_23_screens,image_ok,1,1,bit,
 test_23_screens,audio_ok,1,1,bit,
+test_23_screens,sides_ok,1,1,bit,each screen shows its own side's images
 test_23_screens,timer_ok,1,1,bit,
 test_23_screens,voltage_ok,1,1,bit,
 test_24_pmm,init_ms,,5000,ms,pmm.cpp's 2.5 s quiet after power-up plus two reads

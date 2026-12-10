@@ -22,6 +22,9 @@ constexpr TickType_t LOOP_DELAY_TICKS = 1;
 }  // namespace
 
 
+// The real-hardware tests ([env:real_hw]) each have their own app_main(). pioarduino builds every file in
+// src/CMakeLists.txt into them, this one too, so it steps aside there
+#ifndef REAL_HW_TEST
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "HeartBridge smart screen, address %d", SCREEN_ADDRESS);
 
@@ -44,3 +47,4 @@ extern "C" void app_main(void) {
         vTaskDelay(LOOP_DELAY_TICKS);
     }
 }
+#endif  // REAL_HW_TEST

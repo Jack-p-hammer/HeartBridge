@@ -71,7 +71,7 @@ Some notes:
 - TMR: `MM:SS`, then `H:MM:SS` past an hour, up to the largest 32-bit number. Black, inset 1/30 of the height from the bottom-right corner. A redraw restores the image under the old text and flushes only its rows. IMG removes it, and the next timer doesn't bring it back.
 - VLT: `Battery: <volts> V` to a tenth, white, centered. `-` erases it, erasing nothing draws nothing. The timer and voltage each keep to their own place.
 - Text: clipped to the screen. Characters outside the font -> `?`. Blending mixes each channel by coverage. The font has every printable ASCII glyph.
-- The real images (`src/images/`): each is a baseline JPEG under 1 MB that draws. Each is 1024x600, so it draws without scaling.
+- The real images, both sides' (`src/images/` for the screen facing the buttons, `src/images/noButtonSide/` for the other): each is a baseline JPEG under 1 MB that draws. Each is 1024x600, so it draws without scaling.
 
 ### t0_drivers/test_02_audio (26)
 - Before init(), play -> AUDIO, the rest do nothing.

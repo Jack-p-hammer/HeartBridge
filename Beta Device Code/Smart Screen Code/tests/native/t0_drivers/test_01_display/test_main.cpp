@@ -2,7 +2,8 @@
 // Tier 0 (the module on the fake hardware): display.cpp, the LCD's images and the timer and voltage text, on the fake
 // LCD, cache and JPEG decoder, with its images on the fake SD card. The fake decoder fills each image with a known
 // pattern, so every pixel on the screen can be checked. Covers the IMG, CLR, TMR and VLT commands' drawing, and that
-// every image in src/images/ is one the screen draws unscaled
+// every image of both sides (src/images/ for the screen facing the buttons, src/images/noButtonSide/ for the other) is
+// one the screen draws unscaled
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include <algorithm>
@@ -480,25 +481,35 @@ void test_the_font_has_every_printable_ascii_glyph_packed_in_its_bitmap() {
 
 // --- The real images ---
 
+// Both sides' images: the same names, a different set for each screen (see SD card in ../../../README.md)
+const char* const IMAGE_SIDES[] = {"images", "images/noButtonSide"};
+
 std::vector<std::filesystem::path> real_images() {
     std::vector<std::filesystem::path> images;
-    for (const auto& entry : std::filesystem::directory_iterator(std::string(REAL_SD_ROOT) + "/images")) {
-        images.push_back(entry.path());
+    for (const char* side : IMAGE_SIDES) {
+        size_t count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(std::string(REAL_SD_ROOT) + "/" + side)) {
+            if (entry.is_regular_file()) {
+                images.push_back(entry.path());
+                count++;
+            }
+        }
+        TEST_ASSERT_TRUE_MESSAGE(count > 10, side);
     }
-    TEST_ASSERT_TRUE(images.size() > 10);
     return images;
 }
 
 void test_every_image_on_the_sd_card_is_a_baseline_jpeg_under_1_mb_that_draws() {
     init_display();
-    fake::sd.root = REAL_SD_ROOT;
     for (const std::filesystem::path& path : real_images()) {
-        const std::string name = path.filename().string();
+        const std::string file = path.filename().string();
+        const std::string name = path.parent_path().filename().string() + "/" + file;  // e.g. noButtonSide/abort.jpg
         const std::vector<uint8_t> bytes = read_file(path.string());
         TEST_ASSERT_TRUE_MESSAGE(bytes.size() <= display::JPEG_FILE_MAX_BYTES, name.c_str());
         jpeg_decode_picture_info_t info = {};  // a baseline JPEG has the SOF0 this reads
         TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, jpeg_decoder_get_info(bytes.data(), bytes.size(), &info), name.c_str());
-        TEST_ASSERT_STATUS(Status::OK, display::show_image(name.c_str()));
+        sd_write("images/" + file, bytes);  // in images/ on the test's card, as that side's card holds it
+        TEST_ASSERT_STATUS(Status::OK, display::show_image(file.c_str()));
     }
 }
 
@@ -509,7 +520,7 @@ void test_every_image_on_the_sd_card_is_1024x600_so_it_draws_without_scaling() {
         jpeg_decode_picture_info_t info = {};
         jpeg_decoder_get_info(bytes.data(), bytes.size(), &info);
         if (info.width != WIDTH || info.height != HEIGHT) {
-            wrong += path.filename().string() + " " + std::to_string(info.width) + "x" +
+            wrong += path.parent_path().filename().string() + "/" + path.filename().string() + " " + std::to_string(info.width) + "x" +
                      std::to_string(info.height) + ", ";
         }
     }

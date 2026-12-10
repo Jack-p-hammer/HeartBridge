@@ -1,13 +1,19 @@
 // test_23_screens
-// Tier 2: both smart screens over RS485, through HMI.cpp and screens.cpp (see ../../../SCREEN_PROTOCOL.md):
+// Tier 2: both smart screens over RS485, through HMI.cpp and screens.cpp (see ../../../SCREEN_PROTOCOL.md). Each
+// screen on its own (its SD card holds its side's files, it draws and plays them, its RS485 answers) is tested by the
+// screens' own tests (Smart Screen Code/tests/real_hw/); this test is the link and the pair:
 // - HMI::init_HMI() finds both screens (their pings answered)
-// - every image in HMI.h's IMAGE_LIST is on both screens' SD cards and draws (an IMG to each, answered OK)
+// - every image in HMI.h's IMAGE_LIST is on both screens' SD cards and draws (an IMG to each, answered OK). The two
+//   cards hold different images under the same names: the screen facing the buttons has the button side's
 // - every audio prompt in AUDIO_PROMPT_LIST is on both cards and plays, and both cards' copies are the same length
 // - a missing image comes back as ERROR_UNKNOWN_IMAGE, the screens' two-way error path
-// - the operator looks and listens: an image, a prompt, the CPR timer and the battery voltage on both screens
+// - the operator looks and listens: an image and a prompt on both screens, each screen showing its own side's version
+//   of an image that differs by side (the compressions image; the start-up image is the same on both), and the CPR timer
+//   and the battery voltage on both
 //
 // Needs: both smart screens on J15 and J16, powered from J5 and J6 (USB-C), each with its address set (1 and 2) and
-// its SD card loaded with images/ and audio/. A screen that's only just been powered needs a few seconds to boot.
+// its SD card loaded with its side's images/ and audio/ (checked with the screens' test_11_sd_files). A screen that's
+// only just been powered needs a few seconds to boot.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -154,6 +160,11 @@ void test_operator_sees_and_hears() {
     const bool image = _ask("startup_image", "Do BOTH screens show the start-up image, filling the screen?");
     const bool audio = _ask("startup_audio", "Are BOTH screens playing the start-up prompt, clearly?");
 
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::set_image(HMI::Image::COMPRESSION));
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, _pump(COMMAND_WAIT_MS));
+    const bool sides = _ask("sides", "The two screens' compressions images differ: does the screen facing the buttons "
+                                     "show the button side's version, and the other screen the other side's?");
+
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::draw_timer(3725));
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, _pump(COMMAND_WAIT_MS));
     const bool timer = _ask("timer", "Do both screens show 1:02:05 in the bottom right corner, over the image?");
@@ -169,10 +180,13 @@ void test_operator_sees_and_hears() {
 
     bench::metric("image_ok", image ? 1 : 0, "bit");
     bench::metric("audio_ok", audio ? 1 : 0, "bit");
+    bench::metric("sides_ok", sides ? 1 : 0, "bit");
     bench::metric("timer_ok", timer ? 1 : 0, "bit");
     bench::metric("voltage_ok", voltage ? 1 : 0, "bit");
     TEST_ASSERT_TRUE_MESSAGE(image, "the start-up image didn't look right");
     TEST_ASSERT_TRUE_MESSAGE(audio, "the start-up prompt didn't sound right");
+    TEST_ASSERT_TRUE_MESSAGE(sides, "a screen shows the other side's images: swap the SD cards (the screens' "
+                                    "test_11_sd_files says which side a card is for)");
     TEST_ASSERT_TRUE_MESSAGE(timer, "the CPR timer didn't look right");
     TEST_ASSERT_TRUE_MESSAGE(voltage, "the battery voltage screen didn't look right, or the audio didn't stop");
 }

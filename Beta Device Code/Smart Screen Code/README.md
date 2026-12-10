@@ -29,14 +29,14 @@ Each screen answers to address 1 or 2, set when its firmware is built: the `scre
 
 ## SD card
 
-Format a microSD card as FAT32 and copy `src/images/` and `src/audio/` onto it, so the card has:
+Format a microSD card as FAT32 and copy one side's images and `src/audio/` onto it, so the card has:
 
 ```
 images/StartUp.jpg, abort.jpg, ...
 audio/startup.wav, abort.wav, ...
 ```
 
-Both screens need the same files. The MCU names each file (`STM32 Code/src/HMI.h`), so names must match exactly.
+The two screens show different images under the same names, because the device faces two ways: the buttons face one user and not the other. The card for the screen facing the buttons gets `src/images/*.jpg`; the other screen's card gets `src/images/noButtonSide/*.jpg`, copied into its `images/` folder. Both get the same `src/audio/`. The MCU names each file (`STM32 Code/src/HMI.h`), so names must match exactly. The real-hardware test `test_11_sd_files` checks a card against these folders and says which side it's for.
 
 - **Images:** baseline (not progressive) JPEG, 1024x600. Other sizes are scaled to the screen, more slowly. Files up to 1 MB.
 - **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 24 kHz mono, except `kneelFailure.wav` (44.1 kHz).
@@ -50,6 +50,15 @@ The screen's RS485 terminal (A, B, GND) goes to the main board's J15 or J16. The
 ## Unit tests
 
 `tests/native/` runs the firmware on this computer against fake ESP-IDF drivers: the board's bring-up against Waveshare's board support package, every command, the protocol's framing and repeated SEQs, the audio sample for sample, and the real images and prompts. They need a host GCC (MinGW-w64 on Windows), not ESP-IDF. See [tests/native/README.md](tests/native/README.md).
+
+## Real-hardware tests
+
+`tests/real_hw/` runs on one screen board, flashed through its "USB to UART" port by `tests/host/run_bench.py`: the chip (tier 0), the board's own SD card, codec, LCD, JPEG decoding and RS485 transceiver (tier 1), then its speaker and its RS485 link (tier 2). See [tests/README_TESTING.md](tests/README_TESTING.md).
+
+```
+python tests/host/run_bench.py --list       # the tests, and what each needs plugged in
+python tests/host/run_bench.py --tier 1     # every tier 1 test
+```
 
 ## Testing a screen on its own
 

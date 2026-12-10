@@ -170,6 +170,8 @@ vcpkg
 **/.vscode/ipch
 # STM32 Code: run_bench.py's raw serial logs. The results CSVs next to them are the boards' test records: commit those
 Beta Device Code/STM32 Code/tests/host/results/logs/
+# Smart Screen Code: the same, for the screens' run_bench.py
+Beta Device Code/Smart Screen Code/tests/host/results/logs/
 # ESP-IDF: components the component manager downloads (dependencies.lock pins them), and the sdkconfig generated for
 # each environment from sdkconfig.defaults on the first build
 managed_components/

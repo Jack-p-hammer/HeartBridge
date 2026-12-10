@@ -1,0 +1,41 @@
+# Limits for run_bench.py. A METRIC passes when min <= value <= max; leave min or max empty for no bound.
+# Values can be decimal or 0x hex. Metrics not listed here are recorded in the results but not judged.
+# Unity's asserts on the board check the hard facts; these limits judge the numbers, so tune them here without
+# reflashing. The speed limits are loose first guesses: tighten them once a few good boards have run.
+test,metric,min,max,unit,note
+test_00_identity,chip_revision,300,399,major*100+minor,rev 3.x (board = esp32-p4_r3)
+test_00_identity,cores,2,2,count,
+test_00_identity,flash_mb,16,,MB,partitions.csv needs 16; the schematic's GD25Q256 is 32
+test_00_identity,psram_mb,32,32,MB,ESP32-P4NRW32: 32 MB in the package
+test_00_identity,cpu_mhz,360,400,MHz,
+test_00_identity,xtal_mhz,40,40,MHz,Y1 40 MHz
+test_01_memory,psram_tested_mb,28,,MB,most of the 32 MB: ESP-IDF keeps a little
+test_01_memory,psram_errors,0,0,words,
+test_01_memory,psram_write_mb_s,50,,MB/s,
+test_01_memory,psram_read_mb_s,50,,MB/s,
+test_01_memory,internal_errors,0,0,words,
+test_02_flash,image_partition_used_pct,,90,%,room left in the 4 MB app partition
+test_02_flash,flash_read_mb_s,5,,MB/s,
+test_10_sd_card,mount_ms,,2000,ms,
+test_10_sd_card,total_mb,64,,MB,
+test_10_sd_card,image_files,12,,files,every image in src/images/
+test_10_sd_card,slowest_image_read_ms,,150,ms,an IMG (read + decode + draw) must reply within the MCU's 500 ms
+test_10_sd_card,read_kb_s,1000,,KiB/s,
+test_11_sd_files,images_files,12,,files,the checks against src/ are run_bench.py's (check rows)
+test_11_sd_files,audio_files,9,,files,
+test_12_i2c_bus,lines_high,2,2,of 2,SDA and SCL pulled up
+test_12_i2c_bus,devices,2,,count,ES8311 and ES7210 at least
+test_13_codec,es8311_chip_id,0x8311,0x8311,hex,ES8311 CHD1 0x83 CHD2 0x11
+test_13_codec,audio_init_ms,,1000,ms,
+test_14_audio,prompts_played,9,,files,every prompt in src/audio/
+test_14_audio,slowest_start_ms,,100,ms,an AUD must reply within the MCU's 500 ms
+test_14_audio,slowest_update_us,,2000,us,audio::update() runs in the loop that answers the MCU
+test_15_lcd,init_ms,,1000,ms,
+test_15_lcd,fill_ms,,100,ms,one full frame written and flushed from the cache
+test_16_images,display_init_ms,,2000,ms,
+test_16_images,images_shown,12,,files,
+test_16_images,slowest_show_ms,,300,ms,an IMG must reply within the MCU's 500 ms
+test_17_rs485_echo,idle_bytes,0,0,bytes,
+test_17_rs485_echo,echo_bytes_ok,4096,4096,bytes,
+test_17_rs485_echo,echo_bytes_lost,0,0,bytes,
+test_21_rs485,slowest_pass_ms,,450,ms,a loop pass that ran an IMG: its reply is due within 500 ms

@@ -83,7 +83,7 @@ python tests/host/run_bench.py --tier 2                  # pauses before each te
 
 For each test, `run_bench.py` builds and flashes it, starts it, asks you any yes/no questions it has (e.g. "is the green LED blinking?"), and judges its measurements against `tests/host/limits.csv`. At the end it prints a summary and writes:
 
-- `tests/host/results/<board uid>_<date>-<time>.csv`: every result and measurement, with the board's unique ID and the git commit. Commit these: they're the board's test record.
+- `tests/host/results/<board uid>_<date>-<time>.csv`: every result and measurement, with the board's unique ID and the git commit. They stay on this computer: `tests/host/results/` is in the repo's `.gitignore`.
 - `tests/host/results/logs/`: each test's build output and raw serial log (gitignored).
 
 It exits 0 if everything passed, 1 if anything failed.

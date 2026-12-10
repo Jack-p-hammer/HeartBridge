@@ -39,6 +39,11 @@ constexpr int FRAMES_PER_KIND = 5;          // 5 runs of 5 frames, 8 each on the
 constexpr uint32_t FRAME_TIMEOUT_US = 2000;
 constexpr uint32_t STANDBY_SETTLE_US = 100;  // the ATA6563's mode change takes tens of microseconds
 constexpr uint32_t STANDBY_GAP_US = 1000;   // between frames in the standby test's spaced-out run
+// How long each frame's pins are sampled from when it's queued, at least: a frame that fails at its start of frame
+// (as in standby) only drives TXD low for that one bit, 1 us, and is over (with its passive error flag, delimiter,
+// intermission and suspend) in about 25 us. It also keeps the next frame from being queued before then: queued during
+// that error sequence, every other standby frame logged no error at all (test runs of 10 December 2026)
+constexpr uint32_t PIN_WINDOW_US = 50;
 
 // The CAN pins' bits in GPIOD's registers (pins.h)
 constexpr uint32_t RXD_BIT = 0;      // PD0, CAN_RX_PIN
@@ -102,28 +107,35 @@ void _sample_pins(Trace& trace) {
     trace.standby_low += (pins & (1UL << STANDBY_BIT)) ? 0 : 1;
 }
 
-// Wait for the frame just queued to fail, sampling the pins throughout. First its error code: each read of the
-// protocol status resets both last error codes to "no change", so the read that shows one is the one kept. (Waiting
-// for the transmit FIFO to empty instead reads too early: its free level can lag the frame just queued.) Then its
-// FIFO slot: without retransmission the request ends after its one try, so the next frame goes out on its own
+// Wait for the frame just queued to fail, sampling the pins throughout, for PIN_WINDOW_US at least. First its error
+// code: each read of the protocol status resets both last error codes to "no change", so the read that shows one is
+// the one kept, and the register isn't read again until the slot frees. (Waiting for the transmit FIFO to empty
+// instead reads too early: its free level can lag the frame just queued.) The register is read directly, not through
+// the HAL, so the pins are sampled every fraction of a bit. Then its FIFO slot: without retransmission the request
+// ends after its one try, so the next frame goes out on its own
 Trace _follow_frame() {
     Trace trace;
     const uint32_t timeout = SystemCoreClock / 1000000 * FRAME_TIMEOUT_US;
+    const uint32_t window = SystemCoreClock / 1000000 * PIN_WINDOW_US;
     const uint32_t start = bench::cycles();
-    FDCAN_ProtocolStatusTypeDef status = {};
+    bool seen = false;
     uint32_t now = start;
     do {
         _sample_pins(trace);
-        HAL_FDCAN_GetProtocolStatus(&_can, &status);
-        now = bench::cycles();
-        if (status.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE ||
-            status.DataLastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
-            trace.nominal = status.LastErrorCode;
-            trace.data = status.DataLastErrorCode;
-            trace.error_us = bench::cycles_to_us(now - start);
-            break;
+        if (!seen) {
+            const uint32_t psr = _can.Instance->PSR;
+            const uint32_t nominal = psr & FDCAN_PSR_LEC;
+            const uint32_t data = (psr & FDCAN_PSR_DLEC) >> FDCAN_PSR_DLEC_Pos;
+            if (nominal != FDCAN_PROTOCOL_ERROR_NO_CHANGE || data != FDCAN_PROTOCOL_ERROR_NO_CHANGE) {
+                trace.nominal = nominal;
+                trace.data = data;
+                trace.error_us = bench::cycles_to_us(bench::cycles() - start);
+                seen = true;
+            }
         }
-    } while (now - start < timeout);
+        now = bench::cycles();
+    } while (now - start < window || (!seen && now - start < timeout));
+    FDCAN_ProtocolStatusTypeDef status = {};
 
     const uint32_t freeing = bench::cycles();
     while (HAL_FDCAN_GetTxFifoFreeLevel(&_can) < 3 && bench::cycles() - freeing < timeout) {
@@ -159,8 +171,10 @@ bool _is_bit_error(uint32_t code) {
 }
 
 // Send FRAMES_PER_KIND frames of a kind, gap_us apart, and tally how each ended. With label, print each frame's trace
+// once they've all gone, so printing doesn't space them out
 Outcome _send(const Kind& kind, const char* label = nullptr, uint32_t gap_us = 0) {
     Outcome outcome;
+    Trace traces[FRAMES_PER_KIND];
     uint8_t data[64];
     for (int n = 0; n < FRAMES_PER_KIND; n++) {
         FDCAN_TxHeaderTypeDef tx = {};
@@ -181,9 +195,7 @@ Outcome _send(const Kind& kind, const char* label = nullptr, uint32_t gap_us = 0
             continue;
         }
         const Trace trace = _follow_frame();
-        if (label) {
-            _print_trace(label, n, trace);
-        }
+        traces[n] = trace;
         outcome.frames_on_txd += trace.txd_low > 0 ? 1 : 0;
         outcome.rxd_low += trace.rxd_low;
         outcome.standby_low += trace.standby_low;
@@ -207,6 +219,9 @@ Outcome _send(const Kind& kind, const char* label = nullptr, uint32_t gap_us = 0
         if (gap_us) {
             delayMicroseconds(gap_us);
         }
+    }
+    for (int n = 0; label && n < FRAMES_PER_KIND; n++) {
+        _print_trace(label, n, traces[n]);
     }
     return outcome;
 }

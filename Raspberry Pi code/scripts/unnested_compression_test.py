@@ -19,7 +19,8 @@ Before running:
           python scripts/set_position_limits.py --min nan --max nan
 
 Sequence (each step is one press of Enter):
-    1st Enter: lower the plunger to the zero position, BALL_SCREW_TOP_CLEARANCE_M below the top (where zeroing leaves it)
+    1st Enter: lower the plunger to the start position, --start-cm below the top (default BALL_SCREW_TOP_CLEARANCE_M,
+               where zeroing leaves it). Set it so the plunger just touches the chest or manikin there
     2nd Enter: start compressions from there, printing one summary line per compression
     3rd Enter: retract to the top and stop the motor
 Ctrl+C stops the motor immediately, without retracting. The test also stops itself if the plunger goes more than
@@ -29,6 +30,7 @@ Usage (from "Raspberry Pi code/"):
     python scripts/unnested_compression_test.py                             # 2 cm deep, 60 per minute (gentle start)
     python scripts/unnested_compression_test.py --depth-cm 5.08 --rate 110  # same depth and rate as the main code
     python scripts/unnested_compression_test.py --cycles 20 --csv           # stop after 20, log every sample to Logs/
+    python scripts/unnested_compression_test.py --start-cm 4                # start compressions 4 cm below the top
 """
 
 # Type hints stay unevaluated strings, so naming moteus types that a given moteus version doesn't export can't break it
@@ -53,7 +55,7 @@ BALL_SCREW_LEAD_M: float = 0.0254 * 0.5  # PLACEHOLDER, same as moteus_thread.py
 BLDC_GEAR_RATIO: float = 1.0  # motor revolutions per ball screw revolution. Its sign sets which way is down: flip it if the plunger moves the wrong way
 BLDC_ROTATIONS_PER_M: float = BLDC_GEAR_RATIO / BALL_SCREW_LEAD_M  # motor rotations per meter of plunger travel, signed
 BALL_SCREW_TOP_CLEARANCE_M: float = 0.01  # same as moteus_thread.py, where the plunger sits before compressions
-BALL_SCREW_TRAVEL_M: float = 0.12  # same as moteus_thread.py, usable travel down from the top
+BALL_SCREW_TRAVEL_M: float = 0.0254 * 10  # 9 in, measured on the device, usable travel down from the top. moteus_thread.py still says 0.12
 MAX_PLUNGER_FORCE_N: float = 500.0  # same as moteus_thread.py
 TORQUE_LIMIT_NM: float = MAX_PLUNGER_FORCE_N * BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
 RETRACT_VELOCITY_MPS: float = 0.08  # same as moteus_thread.py
@@ -75,7 +77,7 @@ PROFILE_UP_START_S: float = 0.323  # hold at the bottom until here, then ramp ba
 DEFAULT_DEPTH_CM: float = 2.0  # gentle start, raise toward MAIN_DEPTH_CM once it looks right
 DEFAULT_RATE_CPM: float = 60.0  # gentle start, raise toward MAIN_RATE_CPM once it looks right
 MAX_RATE_CPM: float = 120.0  # top of the AHA 100-120 per minute range
-LOWER_VELOCITY_MPS: float = 0.02  # speed of the first move down to the zero position
+LOWER_VELOCITY_MPS: float = 0.02  # speed of the first move down to the start position
 MOVE_ACCEL_MPS2: float = 0.5  # acceleration cap for the lowering and retract moves, sent so the saved default doesn't apply
 ARRIVED_TOLERANCE_M: float = 0.0005  # within this of a target counts as arrived
 RETRACT_TIMEOUT_S: float = 5.0  # give up on the retract after this long and stop anyway
@@ -258,9 +260,10 @@ class Bench:
             await asyncio.sleep(max(0.0, period_s - (time.monotonic() - tick)))
         return False
 
-    async def compress(self, depth_m: float, rate_cpm: float, max_torque_nm: float, streamed: bool, feedforward: bool,
-                       cycles: int, presses: EnterPresses, stop_on_press: int) -> int:
-        """Run compressions below the zero position until Enter, the cycle count, or a StopTest.
+    async def compress(self, start_m: float, depth_m: float, rate_cpm: float, max_torque_nm: float, streamed: bool,
+                       feedforward: bool, cycles: int, presses: EnterPresses, stop_on_press: int) -> int:
+        """Run compressions below start_m (the zero position, meters below the top) until Enter, the cycle count, or a
+        StopTest.
 
         Returns:
             Number of complete compressions
@@ -299,7 +302,7 @@ class Bench:
                     flags += "  TORQUE LIMITED"
                 lag: str = f"   max lag {worst_lag_m * 1000:5.1f} mm" if streamed else ""
                 print(f"#{cycle + 1:<4d} bottom {bottom_m * 100:5.2f}/{depth_m * 100:.2f} cm   "
-                      f"top {top_m * 100:5.2f} cm{lag}   peak torque {peak_torque_nm:4.2f} Nm   {voltage_v:.1f} V{flags}")
+                      f"top {round(top_m * 100, 2) + 0.0:5.2f} cm{lag}   peak torque {peak_torque_nm:4.2f} Nm   {voltage_v:.1f} V{flags}")
                 bottoms.append(bottom_m)
                 worst_top_m = max(worst_top_m, abs(top_m))
                 worst_lag_total_m = max(worst_lag_total_m, worst_lag_m)
@@ -321,11 +324,11 @@ class Bench:
                 # moteus_thread.py COMPRESSIONS: stop at the extreme, within the speed and acceleration caps
                 setpoint_m = 0.0 if going_up else depth_m
                 command = dict(velocity=0.0, velocity_limit=speed_cap_rps, accel_limit=accel_cap_rps2)
-            target_m: float = BALL_SCREW_TOP_CLEARANCE_M + setpoint_m
+            target_m: float = start_m + setpoint_m
             result = await self.send("compress", target_m, maximum_torque=max_torque_nm, **command)
             if result is not None:
                 travel: float = self.travel_m(result.values[moteus.Register.POSITION])
-                below_zero_m: float = travel - BALL_SCREW_TOP_CLEARANCE_M
+                below_zero_m: float = travel - start_m
                 if below_zero_m > depth_m + OVERSHOOT_STOP_M or travel < -OVERSHOOT_STOP_M:
                     raise StopTest(f"plunger at {travel * 100:.2f} cm from the top, more than "
                                    f"{OVERSHOOT_STOP_M * 100:.0f} cm outside the commanded stroke")
@@ -359,13 +362,13 @@ async def read_position_limits(controller: moteus.Controller) -> Optional[tuple[
         return None
 
 
-def warn_if_limited(bench: Bench, limits: Optional[tuple[float, float]], depth_m: float) -> None:
+def warn_if_limited(bench: Bench, limits: Optional[tuple[float, float]], start_m: float, depth_m: float) -> None:
     """Print a warning if the moteus position limits would clip the planned motion."""
     if limits is None:
         print("Could not read the moteus position limits. If the plunger stops short, check them "
               "(python scripts/set_position_limits.py --min nan --max nan clears them)")
         return
-    ends = (bench.rev(0.0), bench.rev(BALL_SCREW_TOP_CLEARANCE_M + depth_m))
+    ends = (bench.rev(0.0), bench.rev(start_m + depth_m))
     low, high = min(ends), max(ends)
     position_min, position_max = limits
     if (not math.isnan(position_min) and low < position_min) or (not math.isnan(position_max) and high > position_max):
@@ -376,6 +379,7 @@ def warn_if_limited(bench: Bench, limits: Optional[tuple[float, float]], depth_m
 
 async def run(args: argparse.Namespace) -> None:
     depth_m: float = args.depth_cm / 100.0
+    start_m: float = args.start_cm / 100.0
     transport = moteus.Fdcanusb(args.fdcanusb) if args.fdcanusb else None
     controller = moteus.Controller(id=CONTROLLER_ID, transport=transport)
 
@@ -391,7 +395,7 @@ async def run(args: argparse.Namespace) -> None:
     moving: bool = False
     try:
         await bench.connect()
-        warn_if_limited(bench, await read_position_limits(controller), depth_m)
+        warn_if_limited(bench, await read_position_limits(controller), start_m, depth_m)
         print(f"Top of travel (startup position): {bench.start_rev:.3f} rev")
         stroke_s: float = 30.0 / args.rate
         if args.streamed:
@@ -400,18 +404,18 @@ async def run(args: argparse.Namespace) -> None:
             method = (f"capped strokes, {COMPRESSION_SPEED_FACTOR * depth_m / stroke_s:.3f} m/s and "
                       f"{COMPRESSION_ACCEL_FACTOR * depth_m / stroke_s ** 2:.2f} m/s^2")
         print(f"Plan: {args.depth_cm:.2f} cm at {args.rate:.0f}/min ({method}), torque cap {args.max_torque:.2f} Nm, "
-              f"starting {BALL_SCREW_TOP_CLEARANCE_M * 100:.0f} cm below the top"
+              f"starting {args.start_cm:.2f} cm below the top"
               f"{', ' + str(args.cycles) + ' compressions' if args.cycles else ''}")
 
-        print("\nPress Enter to lower the plunger to the zero position...")
+        print(f"\nPress Enter to lower the plunger {args.start_cm:.2f} cm to the start position...")
         while presses.count < 1:
             await asyncio.sleep(0.05)
         moving = True
         print("Lowering. Press Enter to start compressions.")
-        await bench.move_to("lower", BALL_SCREW_TOP_CLEARANCE_M, LOWER_VELOCITY_MPS, presses, stop_on_press=2)
+        await bench.move_to("lower", start_m, LOWER_VELOCITY_MPS, presses, stop_on_press=2)
 
         print("Compressing. Press Enter to stop.\n")
-        await bench.compress(depth_m, args.rate, args.max_torque, args.streamed, args.feedforward, args.cycles,
+        await bench.compress(start_m, depth_m, args.rate, args.max_torque, args.streamed, args.feedforward, args.cycles,
                              presses, stop_on_press=3)
 
         print("Retracting to the top...")
@@ -444,6 +448,9 @@ def main() -> None:
                         help=f"compressions per minute (default {DEFAULT_RATE_CPM:.0f}, main code {MAIN_RATE_CPM:.0f})")
     parser.add_argument("--max-torque", type=float, default=TORQUE_LIMIT_NM,
                         help=f"Nm (default and maximum {TORQUE_LIMIT_NM:.2f}, the {MAX_PLUNGER_FORCE_N:.0f} N limit)")
+    parser.add_argument("--start-cm", type=float, default=BALL_SCREW_TOP_CLEARANCE_M * 100,
+                        help=f"how far below the top the plunger goes before compressing, where it should just touch the "
+                             f"chest or manikin (default {BALL_SCREW_TOP_CLEARANCE_M * 100:.0f}, where zeroing leaves it)")
     parser.add_argument("--cycles", type=int, default=0, help="stop after this many compressions (default: until Enter)")
     parser.add_argument("--streamed", action="store_true",
                         help="old method: stream the trapezoid one position at a time (deprecated in src/)")
@@ -454,10 +461,14 @@ def main() -> None:
     parser.add_argument("--fdcanusb", help="fdcanusb device path, if autodetect doesn't find it")
     args = parser.parse_args()
 
-    max_depth_cm: float = (BALL_SCREW_TRAVEL_M - BALL_SCREW_TOP_CLEARANCE_M - OVERSHOOT_STOP_M) * 100
+    if args.start_cm < 0:
+        parser.error("--start-cm can't be negative")
+    max_depth_cm: float = (BALL_SCREW_TRAVEL_M - OVERSHOOT_STOP_M) * 100 - args.start_cm
     if not 0 < args.depth_cm <= max_depth_cm:
-        parser.error(f"--depth-cm must be above 0 and at most {max_depth_cm:.0f} (ball screw travel, less the "
-                     "top clearance and the overshoot margin)")
+        parser.error(f"--start-cm {args.start_cm:g} plus --depth-cm {args.depth_cm:g} doesn't fit in the "
+                     f"{BALL_SCREW_TRAVEL_M * 100:.0f} cm of ball screw travel (BALL_SCREW_TRAVEL_M) with a "
+                     f"{OVERSHOOT_STOP_M * 100:.0f} cm overshoot margin. Most --depth-cm can be at this start: "
+                     f"{max(max_depth_cm, 0):.2f}")
     if not 0 < args.rate <= MAX_RATE_CPM:
         parser.error(f"--rate must be above 0 and at most {MAX_RATE_CPM:.0f}")
     if not 0 < args.max_torque <= TORQUE_LIMIT_NM:

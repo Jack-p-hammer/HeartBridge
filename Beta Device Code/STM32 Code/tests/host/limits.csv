@@ -72,7 +72,7 @@ test_11_i2c3_bus,scl_rise_ns,,1000,ns,"I2C standard mode allows 1000 ns; 2.2k wi
 test_11_i2c3_bus,sda_rise_ns,,1000,ns,
 test_11_i2c3_bus,scl_hz_from_timingr,,,Hz,"not judged: the formula leaves out the sync and rise times, so the bus runs a little slower. The PMM35 needs 100 kHz or less"
 test_11_i2c3_bus,bus_idle_high,1,1,bit,
-test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with J11 empty
+test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with the PMM port empty
 test_11_i2c3_bus,imu_u5_found,1,1,bit,0x6B
 test_11_i2c3_bus,imu_u6_found,1,1,bit,0x6A
 test_12_imus,u5_who_am_i,0x70,0x70,hex,LSM6DSV16X
@@ -100,6 +100,12 @@ test_13_can_transceiver,fd_data_phase_errors,0,0,count,
 test_13_can_transceiver,fd_brs_data_phase_errors,0,0,count,
 test_13_can_transceiver,standby_bit_errors,5,5,count,standby (PD3 high) stops U8 driving the bus
 test_13_can_transceiver,standby_round_trips,0,0,count,
+test_13_can_transceiver,standby_frames_on_txd,5,5,count,each standby frame's attempt showed on TXD (PD1)
+test_13_can_transceiver,standby_rxd_low_samples,0,0,count,RXD (PD0) steady high in standby
+test_13_can_transceiver,standby_pin_low_samples,0,0,count,the standby pin (PD3) stayed high
+test_13_can_transceiver,standby_spaced_round_trips,0,0,count,the same 1 ms apart; its error counts are only recorded
+test_13_can_transceiver,standby_spaced_rxd_low_samples,0,0,count,
+test_13_can_transceiver,standby_spaced_pin_low_samples,0,0,count,
 test_13_can_transceiver,bus_off,0,0,bit,
 test_20_buttons,go_led_ok,1,1,bit,
 test_20_buttons,stop_led_ok,1,1,bit,

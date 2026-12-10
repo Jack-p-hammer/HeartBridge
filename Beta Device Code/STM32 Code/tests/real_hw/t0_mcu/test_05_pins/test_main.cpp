@@ -1,17 +1,17 @@
 // test_05_pins
-// Tier 0 (bare MCU board and ST-LINK only, nothing on J2 or J3 but power): solder bridges and stuck pins on the
-// LQFP100, and the two LEDs the firmware drives.
+// Tier 0 (bare MCU board and ST-LINK only, nothing on the MCU connector or the GPIO header but power):
+// solder bridges and stuck pins on the LQFP100, and the two LEDs the firmware drives.
 //
-// Shorts: every pin that goes only to J2, J3 or nowhere (73 of them, from the MCU board's netlist on main) is pulled
-// up, then each in turn is driven low while all the others are read. Any other pin reading low is shorted to it. The
-// same again pulled down and driven high. Any pin reading low with only its pull-up is shorted to ground (or high
-// with only its pull-down, to 3.3 V).
+// Shorts: every pin that goes only to the MCU connector, the GPIO header or nowhere (73 of them, from the MCU board's
+// netlist on main) is pulled up, then each in turn is driven low while all the others are read. Any other pin reading
+// low is shorted to it. The same again pulled down and driven high. Any pin reading low with only its pull-up is
+// shorted to ground (or high with only its pull-down, to 3.3 V).
 //
 // Left out: the crystal (PF0, PF1), NRST, SWD and SWO (PA13, PA14, PB3), the ST-LINK's serial port (PA9, PA10), USB
 // (PA11, PA12), BOOT0 (PB8, pulled down by R7 and R8) and the LEDs (PB0, PB1), which have their own check.
 //
-// On the main board, the pins on J2 have the main board's circuits on them, and this test would report those: run it
-// on the bare MCU board.
+// On the main board, the MCU connector's pins have the main board's circuits on them, and this test would report those:
+// run it on the bare MCU board.
 #include <Arduino.h>
 #include <unity.h>
 

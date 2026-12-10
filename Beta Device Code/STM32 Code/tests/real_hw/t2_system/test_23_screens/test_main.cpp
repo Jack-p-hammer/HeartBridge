@@ -11,9 +11,9 @@
 //   of an image that differs by side (the compressions image; the start-up image is the same on both), and the CPR timer
 //   and the battery voltage on both
 //
-// Needs: both smart screens on J15 and J16, powered from J5 and J6 (USB-C), each with its address set (1 and 2) and
-// its SD card loaded with its side's images/ and audio/ (checked with the screens' test_11_sd_files). A screen that's
-// only just been powered needs a few seconds to boot.
+// Needs: both smart screens on the two RS485 ports, powered from the screens' two USB-C power ports, each with its
+// address set (1 and 2) and its SD card loaded with its side's images/ and audio/ (checked with the screens'
+// test_11_sd_files). A screen that's only just been powered needs a few seconds to boot.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -80,7 +80,7 @@ void test_both_screens_answer() {
     const ErrorCode error = HMI::init_HMI();
     bench::metric("ping_ms", millis() - start_ms, "ms");
     TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::NORMAL_OPERATION, error, "a screen didn't answer its pings (the console log "
-                              "says which): its power, address, J15/J16, or the RS485 wiring (A to A, B to B)");
+                              "says which): its power, address, RS485 port, or the RS485 wiring (A to A, B to B)");
     _started = true;
 }
 

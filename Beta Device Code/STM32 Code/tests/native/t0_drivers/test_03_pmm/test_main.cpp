@@ -3,7 +3,7 @@
 // on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off
 // (a constexpr), so the flash settings are checked by putting the module in its CONFIGURE phase directly.
 //
-// The fake bus is the hardware as it is: J11 (the PMM port) wired to the IMUs' I2C3 on the main board, a PMM35 that
+// The fake bus is the hardware as it is: the PMM port wired to the IMUs' I2C3 on the main board, a PMM35 that
 // reads its factory defaults and full ChargerStatus() word (with_pmm.h's pmm35), and only the codes the STM32 core's
 // Wire returns (fakes/Wire.h)
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
@@ -115,8 +115,9 @@ void test_update_does_nothing_before_init() {
 }
 
 void test_j11_is_wired_to_i2c3_and_pc11() {
-    // The boards' netlists: J11 pin 2 (SDA) and pin 3 (SCL), through R21 and R18 (33 ohm), are the IMUs' I2C_SDA and
-    // I2C_SCL, J2 pins 3 and 5, the MCU's pins 68 and 67. J11 pin 4 (the PMM's NRST) is J2 pin 24, the MCU's pin 80
+    // The boards' netlists: the PMM port's pin 2 (SDA) and pin 3 (SCL), through R21 and R18 (33 ohm), are the IMUs'
+    // I2C_SDA and I2C_SCL, the MCU connector's pins 3 and 5, the MCU's pins 68 and 67. The PMM port's pin 4 (the PMM's
+    // NRST) is the MCU connector's pin 24, the MCU's pin 80
     TEST_ASSERT_EQUAL_UINT32(PC9, IMU_SDA_PIN);
     TEST_ASSERT_EQUAL_UINT32(PC8, IMU_SCL_PIN);
     TEST_ASSERT_EQUAL_UINT32(PC11, PMM_RST_PIN);
@@ -741,8 +742,9 @@ void test_configure_gives_up_on_a_setting_after_its_attempts() {
 }
 
 void test_configure_from_the_factory_defaults_writes_only_the_two_settings() {
-    // Never the registers that would change the hardware: SwitchSMBusAlert() (J11 pin 5 drives LED5, which the MCU
-    // can't read as an alert), EnablePullups(), Reset(), the low power mode, PowerPathControl() or ExtConfigAddress()
+    // Never the registers that would change the hardware: SwitchSMBusAlert() (the PMM port's pin 5 drives LED5, which
+    // the MCU can't read as an alert), EnablePullups(), Reset(), the low power mode, PowerPathControl() or
+    // ExtConfigAddress()
     set_healthy_pmm();
     init_pmm_ready();
     start_configure();

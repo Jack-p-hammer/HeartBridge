@@ -10,9 +10,9 @@
 // - no errors from any of them, still on the wall, and every tick's work done within its tick
 // Nothing moves: the moteus holds still, as in WAIT.
 //
-// Needs: everything, as assembled: the moteus on J14, both screens on J15 and J16 (powered from J5 and J6), the PMM35
-// on J11 with its battery and its wall supply plugged in, the buttons on J10 and J12, the lasers on J13. The frame
-// still on the bench.
+// Needs: everything, as assembled: the moteus on the CAN-FD port, both screens on the RS485 ports (powered from their
+// USB-C power ports), the PMM35 on the PMM port with its battery and its wall supply plugged in, the buttons on their
+// ports, the lasers on the Laser port. The frame still on the bench.
 #include <Arduino.h>
 #include <unity.h>
 

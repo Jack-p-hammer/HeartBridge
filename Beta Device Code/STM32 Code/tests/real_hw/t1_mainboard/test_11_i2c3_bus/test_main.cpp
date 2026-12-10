@@ -1,6 +1,6 @@
 // test_11_i2c3_bus
-// Tier 1 (the MCU board on the main board): I2C3, the IMUs' bus and the PMM port's (J11) SMBus, on PC8 (SCL) and PC9
-// (SDA). With nothing on J11, only the two IMUs should be on it.
+// Tier 1 (the MCU board on the main board): I2C3, the IMUs' bus and the PMM port's SMBus, on PC8 (SCL) and PC9
+// (SDA). With nothing on the PMM port, only the two IMUs should be on it.
 //
 // - Pull-ups: each line must read high with the STM32's ~40k internal pull-down on, which takes a pull-up much
 //   stronger than it. The I2C pins themselves have no pull (the stm32duino variant sets them open drain, no pull), and
@@ -10,7 +10,7 @@
 // - The bus clock, from I2C3's TIMINGR as sensing::init_i2c3_bus() set it: at most 100 kHz, for the PMM35 (pmm.h)
 // - A scan of every address: the IMUs U5 (0x6B, SA0 high) and U6 (0x6A), and nothing else
 //
-// Needs: the main board only, nothing plugged into J7 to J16 (J11 empty).
+// Needs: the main board only, nothing plugged into the main board's ports.
 #include <Arduino.h>
 #include <Wire.h>
 #include <unity.h>

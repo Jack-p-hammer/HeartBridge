@@ -72,7 +72,7 @@ void test_init_i2c3_bus_starts_it_within_the_pmms_clock() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
     TEST_ASSERT_TRUE(sensing::_imu_wire.begun);
     TEST_ASSERT_TRUE(&sensing::get_i2c3_bus() == &sensing::_imu_wire);
-    // I2C3 is also J11's SMBus: the PMM35 and its battery take 10 to 100 kHz (PMM35 Spec 3.5)
+    // I2C3 is also the PMM port's SMBus: the PMM35 and its battery take 10 to 100 kHz (PMM35 Spec 3.5)
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(10000, sensing::_imu_wire.clock_hz);
     TEST_ASSERT_LESS_OR_EQUAL_UINT32(100000, sensing::_imu_wire.clock_hz);
     // Nothing on the bus yet: pmm::init() comes next, and waits out the PMM's battery authentication

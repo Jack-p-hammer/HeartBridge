@@ -5,7 +5,7 @@
 //
 // Don't look into the lasers.
 //
-// Needs: the alignment lasers on J13.
+// Needs: the alignment lasers on the Laser port.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -63,7 +63,7 @@ void test_lasers_on() {
     bench::metric("on_pin_high_samples", high, "count");
     bench::metric("lasers_on_ok", on ? 1 : 0, "bit");
     TEST_ASSERT_EQUAL_INT_MESSAGE(LEVEL_SAMPLES, high, "PB14 isn't steady high at HMI.cpp's 100% duty");
-    TEST_ASSERT_TRUE_MESSAGE(on, "the lasers didn't both come on: J13, Q4, R31 or the lasers themselves");
+    TEST_ASSERT_TRUE_MESSAGE(on, "the lasers didn't both come on: the Laser port, Q4, R31 or the lasers themselves");
 }
 
 

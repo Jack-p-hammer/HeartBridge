@@ -23,6 +23,8 @@ Sequence (each step is one press of Enter):
                where zeroing leaves it). Set it so the plunger just touches the chest or manikin there
     2nd Enter: start compressions from there, printing one summary line per compression
     3rd Enter: retract to the top and stop the motor
+With --find-chest, the 1st Enter lowers the plunger to --start-cm and then keeps descending slowly, like the main code's
+zeroing, until the motor current rises on contact. Compressions then start from where the chest was found.
 Ctrl+C stops the motor immediately, without retracting. The test also stops itself if the plunger goes more than
 OVERSHOOT_STOP_M past the commanded depth.
 
@@ -31,6 +33,7 @@ Usage (from "Raspberry Pi code/"):
     python scripts/unnested_compression_test.py --depth-cm 5.08 --rate 110  # same depth and rate as the main code
     python scripts/unnested_compression_test.py --cycles 20 --csv           # stop after 20, log every sample to Logs/
     python scripts/unnested_compression_test.py --start-cm 4                # start compressions 4 cm below the top
+    python scripts/unnested_compression_test.py --find-chest                # find the chest by motor current first
 """
 
 # Type hints stay unevaluated strings, so naming moteus types that a given moteus version doesn't export can't break it
@@ -55,7 +58,7 @@ BALL_SCREW_LEAD_M: float = 0.0254 * 0.5  # PLACEHOLDER, same as moteus_thread.py
 BLDC_GEAR_RATIO: float = 1.0  # motor revolutions per ball screw revolution. Its sign sets which way is down: flip it if the plunger moves the wrong way
 BLDC_ROTATIONS_PER_M: float = BLDC_GEAR_RATIO / BALL_SCREW_LEAD_M  # motor rotations per meter of plunger travel, signed
 BALL_SCREW_TOP_CLEARANCE_M: float = 0.01  # same as moteus_thread.py, where the plunger sits before compressions
-BALL_SCREW_TRAVEL_M: float = 0.0254 * 10  # 9 in, measured on the device, usable travel down from the top. moteus_thread.py still says 0.12
+BALL_SCREW_TRAVEL_M: float = 0.0254 * 10  # 10 in, measured on the device, usable travel down from the top. moteus_thread.py still says 0.12
 MAX_PLUNGER_FORCE_N: float = 500.0  # same as moteus_thread.py
 TORQUE_LIMIT_NM: float = MAX_PLUNGER_FORCE_N * BALL_SCREW_LEAD_M / (2 * math.pi * abs(BLDC_GEAR_RATIO))
 RETRACT_VELOCITY_MPS: float = 0.08  # same as moteus_thread.py
@@ -66,6 +69,14 @@ MAIN_RATE_CPM: float = 110.0  # moteus_thread.COMPRESSIONS_PER_MIN
 # actuation.py: each stroke is a third speeding up, a third cruising and a third slowing down, which needs these caps
 COMPRESSION_SPEED_FACTOR: float = 1.5  # speed cap = 1.5 * depth / stroke time
 COMPRESSION_ACCEL_FACTOR: float = 4.5  # acceleration cap = 4.5 * depth / stroke time^2
+
+# --find-chest: the main code's zeroing descent (actuation.py) and contact check (sensing.py)
+DESCENT_VELOCITY_MPS: float = 0.02  # actuation.ZEROING_DESCENT_VELOCITY_MPS
+DESCENT_MAX_FORCE_N: float = 50.0  # actuation.ZEROING_DESCENT_MAX_FORCE_N, force cap while descending
+CONTACT_SETTLE_S: float = 0.5  # sensing.CONTACT_SETTLE_SEC, current ignored this long while the motor speeds up
+CONTACT_BASELINE_S: float = 0.5  # sensing.CONTACT_BASELINE_SEC, then averaged this long into the free-running baseline
+CONTACT_THRESHOLD_A: float = 0.5  # sensing.CONTACT_THRESHOLD_A, rise over the baseline that counts as contact
+CONTACT_SPIKE_SAMPLES: int = 3  # sensing.CONTACT_SPIKE_SAMPLES, samples in a row over the threshold
 
 # --streamed only: the old trapezoid from actuation.computeCompressionSetpoint(), seconds into its 0.56 s cycle
 PROFILE_PERIOD_S: float = 0.56
@@ -151,7 +162,7 @@ class Bench:
         self._t0: float = time.monotonic()
         if self._csv:
             self._csv.writerow(["phase", "time_s", "target_m", "travel_m", "velocity_mps", "torque_nm", "voltage_v",
-                                "mode", "fault"])
+                                "mode", "fault", "q_current_a"])
 
     def travel_m(self, position_rev: float) -> float:
         """Plunger travel below the top, in meters, positive down"""
@@ -183,7 +194,7 @@ class Bench:
 
         Args:
             phase: label for the CSV
-            target_m: commanded travel below the top, in meters
+            target_m: commanded travel below the top, in meters. NaN sends no position (velocity control)
             kwargs: velocity, velocity_limit, accel_limit, maximum_torque for set_position()
 
         Returns:
@@ -207,7 +218,8 @@ class Bench:
                                 f"{self.travel_m(result.values[moteus.Register.POSITION]):.5f}",
                                 f"{result.values[moteus.Register.VELOCITY] / BLDC_ROTATIONS_PER_M:.4f}",
                                 f"{result.values[moteus.Register.TORQUE]:.3f}",
-                                f"{result.values[moteus.Register.VOLTAGE]:.2f}", mode, fault])
+                                f"{result.values[moteus.Register.VOLTAGE]:.2f}", mode, fault,
+                                f"{result.values[moteus.Register.Q_CURRENT]:.3f}"])
         # Mode 1 = fault, 11 = watchdog timeout. In a running mode the fault register holds a limit code instead
         # (96-103, e.g. torque limited), which is informational
         if mode == 1:
@@ -259,6 +271,65 @@ class Bench:
                           "If it never gets there, the position limits may be blocking it. Ctrl+C stops.")
             await asyncio.sleep(max(0.0, period_s - (time.monotonic() - tick)))
         return False
+
+    async def find_chest(self, start_m: float, limit_m: float, contact_a: float) -> float:
+        """Descend from start_m at DESCENT_VELOCITY_MPS until the motor current rises on contact, like the main code's
+        zeroing: ignore the current for CONTACT_SETTLE_S, average it for CONTACT_BASELINE_S, then contact once
+        |q current| is more than contact_a over that baseline for CONTACT_SPIKE_SAMPLES samples in a row.
+
+        Args:
+            start_m: where the descent starts, meters below the top
+            limit_m: deepest the chest may be found, meters below the top, leaving room for a full compression below it
+            contact_a: rise over the baseline that counts as contact, in amps
+
+        Returns:
+            Plunger travel below the top where contact was found, in meters
+        """
+        tick_s: float = 1.0 / COMMAND_RATE_HZ
+        velocity_rps: float = DESCENT_VELOCITY_MPS * BLDC_ROTATIONS_PER_M  # signed by the gear train, so always down
+        max_torque_nm: float = DESCENT_MAX_FORCE_N * TORQUE_LIMIT_NM / MAX_PLUNGER_FORCE_N
+        timeout_s: float = CONTACT_SETTLE_S + CONTACT_BASELINE_S + 1.5 * (limit_m - start_m) / DESCENT_VELOCITY_MPS
+        t0: float = time.monotonic()
+        baseline_sum_a: float = 0.0
+        baseline_count: int = 0
+        baseline_a: Optional[float] = None
+        spike_run: int = 0
+        last_status: float = 0.0
+        while True:
+            tick: float = time.monotonic()
+            t: float = tick - t0
+            if t > timeout_s:
+                raise StopTest(f"No chest contact within {timeout_s:.0f} s. If the plunger is resting on something, "
+                               "the contact may have started before the baseline was taken: start the search higher")
+            # Position NaN: pure velocity control down, force capped, same as moteus_thread.py ZEROING_DESCENT
+            result = await self.send("search", math.nan, velocity=velocity_rps,
+                                     accel_limit=MOVE_ACCEL_MPS2 * abs(BLDC_ROTATIONS_PER_M),
+                                     maximum_torque=max_torque_nm)
+            if result is not None:
+                travel: float = self.travel_m(result.values[moteus.Register.POSITION])
+                current_a: float = abs(result.values[moteus.Register.Q_CURRENT])  # sign follows direction
+                if travel >= limit_m:
+                    raise StopTest(f"No chest found by {limit_m * 100:.1f} cm from the top (the deepest that still "
+                                   "leaves room for a full compression)")
+                if t >= CONTACT_SETTLE_S + CONTACT_BASELINE_S:
+                    if baseline_a is None:
+                        if not baseline_count:
+                            raise StopTest("No motor replies while taking the current baseline")
+                        baseline_a = baseline_sum_a / baseline_count
+                        print(f"Free-running current {baseline_a:.2f} A, contact at {baseline_a + contact_a:.2f} A")
+                    spike_run = spike_run + 1 if current_a - baseline_a > contact_a else 0
+                    if spike_run >= CONTACT_SPIKE_SAMPLES:
+                        print(f"Chest found at {travel * 100:.2f} cm from the top: {current_a:.2f} A vs baseline "
+                              f"{baseline_a:.2f} A, {t:.1f} s into the search")
+                        return travel
+                elif t >= CONTACT_SETTLE_S:
+                    baseline_sum_a += current_a
+                    baseline_count += 1
+                if tick - last_status >= STATUS_PERIOD_S:
+                    last_status = tick
+                    print(f"[search] {travel * 100:6.2f} cm  {current_a:5.2f} A  "
+                          f"{result.values[moteus.Register.VOLTAGE]:.1f} V")
+            await asyncio.sleep(max(0.0, tick_s - (time.monotonic() - tick)))
 
     async def compress(self, start_m: float, depth_m: float, rate_cpm: float, max_torque_nm: float, streamed: bool,
                        feedforward: bool, cycles: int, presses: EnterPresses, stop_on_press: int) -> int:
@@ -381,7 +452,12 @@ async def run(args: argparse.Namespace) -> None:
     depth_m: float = args.depth_cm / 100.0
     start_m: float = args.start_cm / 100.0
     transport = moteus.Fdcanusb(args.fdcanusb) if args.fdcanusb else None
-    controller = moteus.Controller(id=CONTROLLER_ID, transport=transport)
+    # Q current isn't in the default query, so ask for it (same as moteus_thread.py)
+    query_resolution = moteus.QueryResolution()
+    query_resolution.q_current = moteus.F32
+    controller = moteus.Controller(id=CONTROLLER_ID, transport=transport, query_resolution=query_resolution)
+    # --find-chest: deepest the chest may be found, leaving room for a full compression and the overshoot margin
+    search_limit_m: float = BALL_SCREW_TRAVEL_M - OVERSHOOT_STOP_M - depth_m
 
     csv_file: Optional[TextIO] = None
     if args.csv:
@@ -395,7 +471,8 @@ async def run(args: argparse.Namespace) -> None:
     moving: bool = False
     try:
         await bench.connect()
-        warn_if_limited(bench, await read_position_limits(controller), start_m, depth_m)
+        warn_if_limited(bench, await read_position_limits(controller), search_limit_m if args.find_chest else start_m,
+                        depth_m)
         print(f"Top of travel (startup position): {bench.start_rev:.3f} rev")
         stroke_s: float = 30.0 / args.rate
         if args.streamed:
@@ -403,16 +480,32 @@ async def run(args: argparse.Namespace) -> None:
         else:
             method = (f"capped strokes, {COMPRESSION_SPEED_FACTOR * depth_m / stroke_s:.3f} m/s and "
                       f"{COMPRESSION_ACCEL_FACTOR * depth_m / stroke_s ** 2:.2f} m/s^2")
+        if args.find_chest:
+            where: str = (f"searching for the chest from {args.start_cm:.2f} to {search_limit_m * 100:.2f} cm "
+                          "below the top")
+        else:
+            where = f"starting {args.start_cm:.2f} cm below the top"
         print(f"Plan: {args.depth_cm:.2f} cm at {args.rate:.0f}/min ({method}), torque cap {args.max_torque:.2f} Nm, "
-              f"starting {args.start_cm:.2f} cm below the top"
-              f"{', ' + str(args.cycles) + ' compressions' if args.cycles else ''}")
+              f"{where}{', ' + str(args.cycles) + ' compressions' if args.cycles else ''}")
 
-        print(f"\nPress Enter to lower the plunger {args.start_cm:.2f} cm to the start position...")
+        if args.find_chest:
+            print(f"\nPress Enter to lower the plunger {args.start_cm:.2f} cm and search for the chest...")
+        else:
+            print(f"\nPress Enter to lower the plunger {args.start_cm:.2f} cm to the start position...")
         while presses.count < 1:
             await asyncio.sleep(0.05)
         moving = True
-        print("Lowering. Press Enter to start compressions.")
-        await bench.move_to("lower", start_m, LOWER_VELOCITY_MPS, presses, stop_on_press=2)
+        if args.find_chest:
+            print("Lowering to the search start.")
+            await bench.move_to("lower", start_m, LOWER_VELOCITY_MPS, presses, stop_on_press=None)
+            print(f"Searching for the chest at {DESCENT_VELOCITY_MPS * 100:.0f} cm/s, force capped at "
+                  f"{DESCENT_MAX_FORCE_N:.0f} N.")
+            start_m = await bench.find_chest(start_m, search_limit_m, args.contact_a)
+            print("Holding at the chest. Press Enter to start compressions.")
+            await bench.move_to("hold", start_m, LOWER_VELOCITY_MPS, presses, stop_on_press=2)
+        else:
+            print("Lowering. Press Enter to start compressions.")
+            await bench.move_to("lower", start_m, LOWER_VELOCITY_MPS, presses, stop_on_press=2)
 
         print("Compressing. Press Enter to stop.\n")
         await bench.compress(start_m, depth_m, args.rate, args.max_torque, args.streamed, args.feedforward, args.cycles,
@@ -451,6 +544,12 @@ def main() -> None:
     parser.add_argument("--start-cm", type=float, default=BALL_SCREW_TOP_CLEARANCE_M * 100,
                         help=f"how far below the top the plunger goes before compressing, where it should just touch the "
                              f"chest or manikin (default {BALL_SCREW_TOP_CLEARANCE_M * 100:.0f}, where zeroing leaves it)")
+    parser.add_argument("--find-chest", action="store_true",
+                        help="after lowering to --start-cm, descend slowly until the motor current rises on contact "
+                             "(like the main code's zeroing) and compress from there")
+    parser.add_argument("--contact-a", type=float, default=None,
+                        help=f"with --find-chest: current rise over the free-running baseline that counts as contact "
+                             f"(default {CONTACT_THRESHOLD_A}, sensing.CONTACT_THRESHOLD_A)")
     parser.add_argument("--cycles", type=int, default=0, help="stop after this many compressions (default: until Enter)")
     parser.add_argument("--streamed", action="store_true",
                         help="old method: stream the trapezoid one position at a time (deprecated in src/)")
@@ -475,6 +574,15 @@ def main() -> None:
         parser.error(f"--max-torque must be above 0 and at most {TORQUE_LIMIT_NM:.2f}")
     if args.cycles < 0:
         parser.error("--cycles can't be negative")
+    if args.contact_a is not None and not args.find_chest:
+        parser.error("--contact-a only applies with --find-chest")
+    if args.contact_a is None:
+        args.contact_a = CONTACT_THRESHOLD_A
+    if not args.contact_a > 0:
+        parser.error("--contact-a must be above 0")
+    if args.find_chest and args.start_cm / 100.0 >= BALL_SCREW_TRAVEL_M - OVERSHOOT_STOP_M - args.depth_cm / 100.0:
+        parser.error(f"With --find-chest, --start-cm must be above the deepest the chest may be found: "
+                     f"{(BALL_SCREW_TRAVEL_M - OVERSHOOT_STOP_M) * 100 - args.depth_cm:.2f} cm for this --depth-cm")
     if args.feedforward and not args.streamed:
         parser.error("--feedforward only applies with --streamed")
 

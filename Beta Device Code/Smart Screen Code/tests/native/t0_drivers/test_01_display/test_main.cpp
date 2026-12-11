@@ -272,6 +272,34 @@ void test_other_sizes_are_scaled_to_the_screen_by_nearest_pixel() {
     }
 }
 
+// Greyscale JPEGs (two of the no-button side's images are) decode to greyscale, each level drawn as its RGB565 grey,
+// full size or scaled. The fake decoder, like the real one, refuses any other output format for them
+void test_a_greyscale_image_draws_as_its_greys() {
+    const struct {
+        uint16_t width;
+        uint16_t height;
+    } sizes[] = {{WIDTH, HEIGHT}, {512, 300}, {37, 23}};
+    for (const auto& size : sizes) {
+        setUp();
+        init_display();
+        const std::vector<uint8_t> bytes = sd_write_jpeg("grey.jpg", size.width, size.height, "", false, true);
+        TEST_ASSERT_STATUS(Status::OK, display::show_image("grey.jpg"));
+        TEST_ASSERT_EQUAL(JPEG_DECODE_OUT_FORMAT_GRAY, fake::jpeg.last_cfg.output_format);
+        const uint32_t seed = fake::jpeg_seed(bytes.data(), bytes.size());
+        int wrong = 0;
+        for (int y = 0; y < HEIGHT; y++) {
+            for (int x = 0; x < WIDTH; x++) {
+                const uint16_t level = fake::jpeg_grey(seed, static_cast<uint32_t>(x) * size.width / WIDTH,
+                                                       static_cast<uint32_t>(y) * size.height / HEIGHT);
+                const uint16_t grey = static_cast<uint16_t>((level >> 3) << 11 | (level >> 2) << 5 | (level >> 3));
+                wrong += shown(x, y) == grey ? 0 : 1;
+            }
+        }
+        TEST_ASSERT_EQUAL(0, wrong);
+        TEST_ASSERT_TRUE(everything_flushed());
+    }
+}
+
 void test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen() {
     init_display();
     const std::vector<uint8_t> image = show("a.jpg");
@@ -520,8 +548,8 @@ void test_every_image_on_the_sd_card_is_1024x600_so_it_draws_without_scaling() {
         jpeg_decode_picture_info_t info = {};
         jpeg_decoder_get_info(bytes.data(), bytes.size(), &info);
         if (info.width != WIDTH || info.height != HEIGHT) {
-            wrong += path.parent_path().filename().string() + "/" + path.filename().string() + " " + std::to_string(info.width) + "x" +
-                     std::to_string(info.height) + ", ";
+            wrong += path.parent_path().filename().string() + "/" + path.filename().string() + " " +
+                     std::to_string(info.width) + "x" + std::to_string(info.height) + ", ";
         }
     }
     TEST_ASSERT_TRUE_MESSAGE(wrong.empty(), ("not 1024x600: " + wrong).c_str());
@@ -546,6 +574,7 @@ int main() {
     RUN_TEST(test_a_failed_decode_is_draw_and_keeps_the_last_image_on_screen_and_behind_text);
     RUN_TEST(test_a_failed_decode_leaves_no_trace_of_the_text_once_its_redrawn);
     RUN_TEST(test_other_sizes_are_scaled_to_the_screen_by_nearest_pixel);
+    RUN_TEST(test_a_greyscale_image_draws_as_its_greys);
     RUN_TEST(test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen);
     RUN_TEST(test_a_flush_failure_is_draw);
     RUN_TEST(test_clear_fills_the_screen_with_black_and_removes_the_text);

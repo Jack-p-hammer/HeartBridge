@@ -225,6 +225,17 @@ Status _read_file(const char* path, size_t* size) {
 }
 
 
+// The hardware decoder decodes a greyscale JPEG only to greyscale, a byte a pixel: expand the first count pixels of
+// pixels, decoded that way, to RGB565 in place. From the last, so each byte is read before it's written over
+void _grey_to_rgb565(uint16_t* pixels, size_t count) {
+    const uint8_t* grey = reinterpret_cast<const uint8_t*>(pixels);
+    for (size_t i = count; i-- > 0;) {
+        const uint16_t level = grey[i];
+        pixels[i] = static_cast<uint16_t>((level >> 3) << 11 | (level >> 2) << 5 | (level >> 3));
+    }
+}
+
+
 // Decode the .jpg in _jpeg_file into _background, scaled to the screen. Returns OK or DRAW
 Status _decode(size_t size) {
     jpeg_decode_picture_info_t info = {};
@@ -232,8 +243,10 @@ Status _decode(size_t size) {
         ESP_LOGE(TAG, "Not a JPEG the decoder takes (it must be baseline, not progressive)");
         return Status::DRAW;
     }
+    // A greyscale JPEG (one component, as image editors save a black-and-white image) decodes only to greyscale
+    const bool grey = info.sample_method == JPEG_DOWN_SAMPLING_GRAY;
     const jpeg_decode_cfg_t config = {
-        .output_format = JPEG_DECODE_OUT_FORMAT_RGB565,
+        .output_format = grey ? JPEG_DECODE_OUT_FORMAT_GRAY : JPEG_DECODE_OUT_FORMAT_RGB565,
         .rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR,  // RGB565 in the panel's byte order
         .conv_std = JPEG_YUV_RGB_CONV_STD_BT601,
     };
@@ -246,6 +259,9 @@ Status _decode(size_t size) {
                                  _background_bytes, &written) != ESP_OK) {
             ESP_LOGE(TAG, "Decoding failed");
             return Status::DRAW;
+        }
+        if (grey) {
+            _grey_to_rgb565(_decoded, static_cast<size_t>(WIDTH) * HEIGHT);
         }
         uint16_t* const last = _background;
         _background = _decoded;
@@ -272,6 +288,9 @@ Status _decode(size_t size) {
         ESP_LOGE(TAG, "Decoding failed");
         status = Status::DRAW;
     } else {
+        if (grey) {
+            _grey_to_rgb565(decoded, bytes / sizeof(uint16_t));
+        }
         for (int y = 0; y < HEIGHT; y++) {
             const uint16_t* source_row = decoded + static_cast<size_t>(y) * info.height / HEIGHT * stride;
             uint16_t* row = _background + y * WIDTH;

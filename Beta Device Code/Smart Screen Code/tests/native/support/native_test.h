@@ -223,7 +223,7 @@ inline void sd_write_wav(const std::string& file, const Wav& wav) {
 // A .jpg file's headers as the decoder reads them: SOI, APP0, SOF0 (SOF2 if progressive) with the size, SOS, some
 // scan bytes (tag, so two images of one size differ), EOI. The fake decoder makes the pixels, see jpeg_decode.h
 inline std::vector<uint8_t> jpeg_bytes(uint16_t width, uint16_t height, const std::string& tag = "",
-                                       bool progressive = false) {
+                                       bool progressive = false, bool grey = false) {
     std::vector<uint8_t> bytes = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0};
     const uint8_t sof[] = {0xFF,
                            static_cast<uint8_t>(progressive ? 0xC2 : 0xC0),
@@ -236,9 +236,20 @@ inline std::vector<uint8_t> jpeg_bytes(uint16_t width, uint16_t height, const st
                            static_cast<uint8_t>(width),
                            3,
                            1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1};
-    bytes.insert(bytes.end(), sof, sof + sizeof(sof));
+    // A greyscale JPEG has the one component, Y
+    const uint8_t grey_sof[] = {0xFF, 0xC0, 0x00, 0x0B, 8, sof[5], sof[6], sof[7], sof[8], 1, 1, 0x11, 0};
+    if (grey) {
+        bytes.insert(bytes.end(), grey_sof, grey_sof + sizeof(grey_sof));
+    } else {
+        bytes.insert(bytes.end(), sof, sof + sizeof(sof));
+    }
     const uint8_t sos[] = {0xFF, 0xDA, 0x00, 0x0C, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 0x3F, 0};
-    bytes.insert(bytes.end(), sos, sos + sizeof(sos));
+    const uint8_t grey_sos[] = {0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 0x3F, 0};
+    if (grey) {
+        bytes.insert(bytes.end(), grey_sos, grey_sos + sizeof(grey_sos));
+    } else {
+        bytes.insert(bytes.end(), sos, sos + sizeof(sos));
+    }
     bytes.insert(bytes.end(), tag.begin(), tag.end());
     for (int i = 0; i < 64; i++) {
         bytes.push_back(static_cast<uint8_t>(i * 7));
@@ -249,8 +260,8 @@ inline std::vector<uint8_t> jpeg_bytes(uint16_t width, uint16_t height, const st
 }
 
 inline std::vector<uint8_t> sd_write_jpeg(const std::string& file, uint16_t width, uint16_t height,
-                                          const std::string& tag = "", bool progressive = false) {
-    std::vector<uint8_t> bytes = jpeg_bytes(width, height, tag.empty() ? file : tag, progressive);
+                                          const std::string& tag = "", bool progressive = false, bool grey = false) {
+    std::vector<uint8_t> bytes = jpeg_bytes(width, height, tag.empty() ? file : tag, progressive, grey);
     sd_write("images/" + file, bytes);
     return bytes;
 }

@@ -2,9 +2,11 @@
 // Native test fake of the ESP32-P4's hardware JPEG decoder driver. It doesn't decode: it reads the header the way the
 // real jpeg_decoder_get_info() does (only a baseline SOF0 gives the size: a progressive JPEG has none, so it fails),
 // then fills the image with fake::jpeg_pixel(), a pattern seeded from the file's bytes, so a test knows every pixel to
-// expect. Like the real decoder it writes whole 16 x 16 blocks, so the output is padded to a multiple of 16 pixels each
-// way. The padding is magenta (fake::JPEG_PADDING), so a test can tell if it ever reaches the screen. The real checks
-// on the output buffer are kept: it must come from jpeg_alloc_decoder_mem() and hold the padded image
+// expect. A greyscale JPEG (one component) decodes, as on the real one, only to greyscale, a byte a pixel
+// (fake::jpeg_grey()), and a colour one only to colour. Like the real decoder it writes whole 16 x 16 blocks, so the
+// output is padded to a multiple of 16 pixels each way. The padding is magenta (fake::JPEG_PADDING), so a test can
+// tell if it ever reaches the screen. The real checks on the output buffer are kept: it must come from
+// jpeg_alloc_decoder_mem() and hold the padded image
 #pragma once
 
 #include <stddef.h>
@@ -22,6 +24,12 @@ typedef enum {
 typedef enum { JPEG_DEC_RGB_ELEMENT_ORDER_RGB, JPEG_DEC_RGB_ELEMENT_ORDER_BGR } jpeg_dec_rgb_element_order_t;
 typedef enum { JPEG_YUV_RGB_CONV_STD_BT601, JPEG_YUV_RGB_CONV_STD_BT709 } jpeg_yuv_rgb_conv_std_t;
 typedef enum { JPEG_DEC_ALLOC_INPUT_BUFFER, JPEG_DEC_ALLOC_OUTPUT_BUFFER } jpeg_dec_buffer_alloc_direction_t;
+typedef enum {
+    JPEG_DOWN_SAMPLING_YUV444,
+    JPEG_DOWN_SAMPLING_YUV422,
+    JPEG_DOWN_SAMPLING_YUV420,
+    JPEG_DOWN_SAMPLING_GRAY,
+} jpeg_down_sampling_type_t;
 
 typedef struct {
     jpeg_dec_output_format_t output_format;
@@ -44,7 +52,7 @@ typedef struct {
 typedef struct {
     uint32_t width;
     uint32_t height;
-    int sample_method;
+    jpeg_down_sampling_type_t sample_method;
 } jpeg_decode_picture_info_t;
 
 struct fake_jpeg_engine {};
@@ -85,13 +93,19 @@ inline uint16_t jpeg_pixel(uint32_t seed, uint32_t x, uint32_t y) {
     return pixel == JPEG_PADDING ? 0 : pixel;
 }
 
+// The grey level at (x, y) of a greyscale image whose file has this seed
+inline uint8_t jpeg_grey(uint32_t seed, uint32_t x, uint32_t y) {
+    return static_cast<uint8_t>(jpeg_pixel(seed, x, y));
+}
+
 inline uint32_t jpeg_round_up(uint32_t value) {
     return (value + 15) / 16 * 16;
 }
 
 }  // namespace fake
 
-// As the real one (jpeg_decode.c): scan for markers, SOF0 gives the size, an SOS before it or no SOF0 is an error
+// As the real one (jpeg_decode.c): scan for markers, SOF0 gives the size and the components (one is greyscale), an SOS
+// before it or no SOF0 is an error
 inline esp_err_t jpeg_decoder_get_info(const uint8_t* bit_stream, uint32_t stream_size,
                                        jpeg_decode_picture_info_t* picture_info) {
     if (bit_stream == nullptr || stream_size == 0 || picture_info == nullptr) {
@@ -121,7 +135,7 @@ inline esp_err_t jpeg_decoder_get_info(const uint8_t* bit_stream, uint32_t strea
             }
             picture_info->height = static_cast<uint32_t>(bit_stream[i + 3] << 8 | bit_stream[i + 4]);
             picture_info->width = static_cast<uint32_t>(bit_stream[i + 5] << 8 | bit_stream[i + 6]);
-            picture_info->sample_method = 0;
+            picture_info->sample_method = bit_stream[i + 7] == 1 ? JPEG_DOWN_SAMPLING_GRAY : JPEG_DOWN_SAMPLING_YUV420;
             return ESP_OK;
         }
         if (marker == 0xDA || marker == 0xD9) {
@@ -172,9 +186,14 @@ inline esp_err_t jpeg_decoder_process(jpeg_decoder_handle_t decoder_engine, cons
     if (error != ESP_OK) {
         return error;
     }
+    // The real driver refuses greyscale output from a colour image, and anything else from a greyscale one
+    const bool grey = decode_cfg->output_format == JPEG_DECODE_OUT_FORMAT_GRAY;
+    if (grey != (info.sample_method == JPEG_DOWN_SAMPLING_GRAY)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     const uint32_t width = fake::jpeg_round_up(info.width);
     const uint32_t height = fake::jpeg_round_up(info.height);
-    const uint64_t real_size = static_cast<uint64_t>(width) * height * sizeof(uint16_t);
+    const uint64_t real_size = static_cast<uint64_t>(width) * height * (grey ? 1 : sizeof(uint16_t));
     if (real_size > outbuf_size) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -190,7 +209,12 @@ inline esp_err_t jpeg_decoder_process(jpeg_decoder_handle_t decoder_engine, cons
         return ESP_FAIL;
     }
     const uint32_t seed = fake::jpeg_seed(bit_stream, stream_size);
-    for (uint32_t y = 0; y < height; y++) {
+    for (uint32_t y = 0; grey && y < height; y++) {
+        for (uint32_t x = 0; x < width; x++) {
+            decode_outbuf[y * width + x] = x < info.width && y < info.height ? fake::jpeg_grey(seed, x, y) : 0xFF;
+        }
+    }
+    for (uint32_t y = 0; !grey && y < height; y++) {
         for (uint32_t x = 0; x < width; x++) {
             pixels[y * width + x] =
                 x < info.width && y < info.height ? fake::jpeg_pixel(seed, x, y) : fake::JPEG_PADDING;

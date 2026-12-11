@@ -313,7 +313,7 @@ void test_a_file_name_that_could_leave_its_folder_or_is_too_long_is_badcmd() {
 void test_frames_that_arent_a_command_for_this_screen_get_no_reply_and_run_nothing() {
     const std::string ping = command(5, "PING");
     const std::string cases[] = {
-        reply(5, "OK"),                                 // a reply, as this screen's own echo is
+        reply(5, "OK"),                                 // a reply, as the other screen sends
         frame('<', "1,5,IMG,a.jpg"),                    // the wrong direction
         "1,5,IMG,a.jpg*" + checksum_of("1,5,IMG,a.jpg") + "\n",  // no direction
         ">1,5,IMG,a.jpg\n",                             // no checksum

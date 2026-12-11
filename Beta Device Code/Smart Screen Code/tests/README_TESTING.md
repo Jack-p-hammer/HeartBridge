@@ -53,7 +53,7 @@ The board with its LCD and SD card, on USB, nothing on the RS485 or speaker conn
 | `test_14_audio` | Every prompt on the card plays to its end through `audio::play()` and `audio::update()`, which never holds up the loop; a missing prompt is `NOFILE`. No speaker needed | |
 | `test_15_lcd` | The LCD and backlight as `board::init_lcd()` starts them: solid colours, a one-pixel border, the backlight dimming | Answer 7 questions about the screen |
 | `test_16_images` | Every image on the card through `display::show_image()` (the JPEG decoder) within the MCU's 500 ms, the timer and the voltage drawn over them, a missing image is `NOFILE` | Answer 3 questions about the screen |
-| `test_17_rs485_echo` | The RS485 UART and transceiver with nothing on the bus: the transceiver hears its own 4,096 bytes back unchanged, and a quiet bus stays quiet | |
+| `test_17_rs485_uart` | The RS485 UART and transceiver with nothing on the bus: a quiet bus stays quiet, and 4,096 bytes go out at 115200 baud without the board hearing them (its auto-direction transceiver turns its receiver off while it sends) | |
 
 ## Tier 2 tests
 

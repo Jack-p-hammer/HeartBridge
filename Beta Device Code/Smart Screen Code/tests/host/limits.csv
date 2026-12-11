@@ -35,7 +35,7 @@ test_15_lcd,fill_ms,,100,ms,one full frame written and flushed from the cache
 test_16_images,display_init_ms,,2000,ms,
 test_16_images,images_shown,12,,files,
 test_16_images,slowest_show_ms,,300,ms,an IMG must reply within the MCU's 500 ms
-test_17_rs485_echo,idle_bytes,0,0,bytes,
-test_17_rs485_echo,echo_bytes_ok,4096,4096,bytes,
-test_17_rs485_echo,echo_bytes_lost,0,0,bytes,
+test_17_rs485_uart,idle_bytes,0,0,bytes,
+test_17_rs485_uart,send_ms,340,400,ms,4096 bytes at 115200 baud: 356 ms
+test_17_rs485_uart,sent_bytes_heard,0,0,bytes,U11's receiver is off while it sends
 test_21_rs485,slowest_pass_ms,,450,ms,a loop pass that ran an IMG: its reply is due within 500 ms

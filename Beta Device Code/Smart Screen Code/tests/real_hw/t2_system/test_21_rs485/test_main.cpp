@@ -44,7 +44,7 @@ void test_firmware_starts() {
     TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, board::mount_sd_card(), "no card: see test_10_sd_card");
     TEST_ASSERT_EQUAL_MESSAGE(static_cast<int>(Status::OK), static_cast<int>(display::init()), "see test_16_images");
     TEST_ASSERT_EQUAL_MESSAGE(static_cast<int>(Status::OK), static_cast<int>(audio::init()), "see test_13_codec");
-    TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, bus::init(), "see test_17_rs485_echo");
+    TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, bus::init(), "see test_17_rs485_uart");
     _ready = true;
 }
 

@@ -127,7 +127,7 @@ void _reply(unsigned seq, Status status, const char* value) {
 
 // Handle one line from the bus, without its "\n" or any "\r"
 void _handle_line(char* line) {
-    // ">A,SEQ,CMD[,ARG...]*CK". Anything else (such as a reply, including this screen's own echo) is ignored
+    // ">A,SEQ,CMD[,ARG...]*CK". Anything else (such as the other screen's reply) is ignored
     if (line[0] != '>') {
         return;
     }

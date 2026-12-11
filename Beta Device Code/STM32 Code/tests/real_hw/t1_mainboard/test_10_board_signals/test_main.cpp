@@ -1,7 +1,7 @@
 // test_10_board_signals
 // Tier 1 (the MCU board on the main board): each main-board signal's idle level, with nothing plugged into the main
 // board's connectors. Shows that the main board's pull resistors are fitted, that its traces reach the MCU, and that no
-// connector pin is shorted to a rail. Tier 0's test_05_pins does this for the MCU board alone, and can't run here.
+// connector pin is shorted to a rail. Tier 0's test_05_pins does this for the MCU board's other pins.
 //
 // The STM32's own pulls are about 40 kOhm (25 to 55), so against them:
 // - Go_Enable, Stop_Enable and Laser_PWM read low with the internal pull-up on: the main board's 10k pull-downs

@@ -30,7 +30,7 @@ test_04_faults,lsi_hz,29500,34000,Hz,LSI datasheet range
 test_04_faults,iwdg_timeout_ms,85,115,ms,100 ms at 32 kHz; the LSI's range gives about 94-108 ms
 test_04_faults,iwdg_timeout_error_pct,-5,5,%,measured timeout vs the one worked out from the measured LSI
 test_04_faults,fault_bfar,0x60000000,0x60000000,hex,the reserved address the test reads
-test_05_pins,pins_tested,73,73,count,
+test_05_pins,pins_tested,59,59,count,
 test_05_pins,pins_stuck_low,0,0,count,
 test_05_pins,pins_stuck_high,0,0,count,
 test_05_pins,shorted_pairs_low,0,0,count,

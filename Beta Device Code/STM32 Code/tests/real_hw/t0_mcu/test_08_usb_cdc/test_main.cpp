@@ -10,6 +10,9 @@
 // the throughput. The USB clock (HSI48) trimmed by the host's start-of-frame packets (CRS) is checked too.
 //
 // The USB-C cable carries data only here: the MCU board takes its power from the MCU connector.
+//
+// Needs: the MCU board's USB-C plugged into this computer (a data cable, not a charge-only one), on top of tier 0's
+// setup: the main board powered, nothing in its ports.
 #include <Arduino.h>
 #include <unity.h>
 

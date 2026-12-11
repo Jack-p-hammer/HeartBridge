@@ -19,8 +19,9 @@ Everything goes into results/<board uid>_<date>-<time>.csv, and each test's buil
 results/logs/. Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
 
 From tier 1 on, each test lists what must be plugged in for it, in a "// Needs:" paragraph at the top of its
-test_main.cpp. Before each of those tests the script shows that list and waits for Enter, so the hardware can be swapped
-between tests: only what a test needs is plugged in while it runs.
+test_main.cpp, as do the tier 0 tests that need something extra (test_08_usb_cdc's USB cable). Before each of those
+tests the script shows that list and waits for Enter, so the hardware can be swapped between tests: only what a test
+needs is plugged in while it runs.
 
 Needs pyserial. PlatformIO's own Python has it: ~/.platformio/penv/bin/python tests/host/run_bench.py ...
 """
@@ -54,7 +55,8 @@ LIMITS_FILE = HOST_DIR / "limits.csv"
 
 # PlatformIO environment for each tier, see platformio.ini, and for tests that need their own
 TIER_ENVS = {0: "real_hw_t0", 1: "real_hw", 2: "real_hw"}
-PAUSE_FROM_TIER = 1           # from this tier on, pause before each test for its hardware (its "// Needs:" paragraph)
+PAUSE_FROM_TIER = 1           # from this tier on, pause before each test for its hardware (its "// Needs:" paragraph),
+                              # and before any earlier test that has one
 NEEDS_TAG = "Needs:"
 TEST_ENVS = {"test_08_usb_cdc": "real_hw_t0_usb"}
 BAUD = 115200                 # bench::CONSOLE_BAUD
@@ -605,7 +607,7 @@ def write_results(run: Run, commit: str) -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--tier", type=int, choices=sorted(TIER_ENVS), help="run every test of this tier")
     parser.add_argument("--only", help="run these tests, comma-separated folder names, e.g. test_00_identity")
     parser.add_argument("--port", help="the ST-LINK's serial port (found automatically if there's one)")
@@ -617,7 +619,7 @@ def main() -> int:
     if args.list:
         for test in tests:
             print(f"tier {test.tier}  {test.name:28}  ({test.env})")
-            if test.tier >= PAUSE_FROM_TIER:
+            if test.tier >= PAUSE_FROM_TIER or test.needs:
                 print(f"        needs: {test.needs or '?'}")
         return 0
     if args.only:
@@ -648,7 +650,7 @@ def main() -> int:
     try:
         with serial.Serial(port_name, BAUD, timeout=0.25) as port:
             for test in tests:
-                if test.tier >= PAUSE_FROM_TIER:
+                if test.tier >= PAUSE_FROM_TIER or test.needs:
                     pause_for_hardware(test)
                 passed.append(run_test(port, pio, test, run, limits, args.timeout))
     except serial.SerialException as error:

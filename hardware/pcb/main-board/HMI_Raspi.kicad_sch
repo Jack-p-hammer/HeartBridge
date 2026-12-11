@@ -2322,12 +2322,12 @@
 		(uuid "ffcbe2ae-64ce-42e9-ae82-12aa4399eb8a")
 	)
 	(no_connect
-		(at 203.2 24.13)
-		(uuid "e8474252-e3ce-42b6-ac34-d260bbf2bc8a")
+		(at 203.2 26.67)
+		(uuid "c4f63bf0-c692-47b0-b1a2-a2f446746ffc")
 	)
 	(no_connect
-		(at 203.2 39.37)
-		(uuid "e84da822-f2bb-446f-8a9f-35303d92f165")
+		(at 203.2 41.91)
+		(uuid "f53b14e7-8ca9-41ec-9010-01c9693ae95b")
 	)
 	(wire
 		(pts
@@ -9841,7 +9841,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 203.2 41.91 0)
+		(at 203.2 39.37 270)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -9852,7 +9852,7 @@
 		(fields_autoplaced yes)
 		(uuid "cc361f13-3efb-4b08-a6d4-1dd248f46354")
 		(property "Reference" "#PWR0136"
-			(at 203.2 48.26 0)
+			(at 196.85 39.37 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9863,7 +9863,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 203.2 46.99 0)
+			(at 201.93 35.56 90)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -9873,7 +9873,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 203.2 41.91 0)
+			(at 203.2 39.37 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9884,7 +9884,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 203.2 41.91 0)
+			(at 203.2 39.37 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -9895,7 +9895,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 203.2 41.91 0)
+			(at 203.2 39.37 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11271,7 +11271,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 203.2 26.67 0)
+		(at 203.2 24.13 270)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -11282,7 +11282,7 @@
 		(fields_autoplaced yes)
 		(uuid "e951f655-fc63-49ee-9408-7009874b3be1")
 		(property "Reference" "#PWR0186"
-			(at 203.2 33.02 0)
+			(at 196.85 24.13 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11293,7 +11293,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 203.2 31.75 0)
+			(at 201.93 20.32 90)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -11303,7 +11303,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 203.2 26.67 0)
+			(at 203.2 24.13 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11314,7 +11314,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 203.2 26.67 0)
+			(at 203.2 24.13 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11325,7 +11325,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 203.2 26.67 0)
+			(at 203.2 24.13 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)

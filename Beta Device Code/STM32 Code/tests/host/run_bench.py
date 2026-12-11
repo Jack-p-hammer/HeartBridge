@@ -349,11 +349,17 @@ def usb_echo(test: Test, limits: dict) -> list:
     found_at = time.monotonic()
     device = None
     while time.monotonic() - found_at < USB_FIND_TIMEOUT_SEC:
+        # Windows lists a newly plugged device with an empty port name until its driver has given it one (COMn), and
+        # the port can refuse to open for a moment after that: wait for a name that opens
         ports = [p for p in list_ports.comports()
-                 if p.vid == STLINK_USB_VENDOR_ID and p.pid in BOARD_USB_PRODUCT_IDS]
+                 if p.vid == STLINK_USB_VENDOR_ID and p.pid in BOARD_USB_PRODUCT_IDS and p.device]
         if ports:
-            device = ports[0].device
-            break
+            try:
+                serial.Serial(ports[0].device).close()
+                device = ports[0].device
+                break
+            except serial.SerialException:
+                pass
         time.sleep(0.2)
     if device is None:
         print(f"  no USB serial port from the board after {USB_FIND_TIMEOUT_SEC:.0f} s: is its USB-C plugged into "

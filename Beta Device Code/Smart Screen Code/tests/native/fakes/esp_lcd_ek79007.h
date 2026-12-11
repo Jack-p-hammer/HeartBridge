@@ -2,7 +2,9 @@
 // Native test fake of Espressif's EK79007 panel driver (espressif/esp_lcd_ek79007 2.0.2, which isn't in the repo: the
 // ESP-IDF build downloads it). Its 1024 x 600 timing macro is copied as it is. esp_lcd_new_panel_ek79007() checks what
 // the real one does (the DSI bus and DPI settings given, a colour depth it can set, 1 to 3 frame buffers) and keeps
-// the panel's settings in fake::panel. Reset and init are recorded: the panel is initialized by an init after a reset
+// the panel's settings in fake::panel. Reset and init are recorded: the panel is initialized by an init after a reset.
+// Mirroring (the controller's scan directions, MADCTL's SHLR and UPDN bits) is kept too: it needs an initialized
+// panel, and a reset puts it back to the driver's default (MADCTL 0x01: mirror_x set, mirror_y clear)
 #pragma once
 
 #include <stdint.h>
@@ -66,6 +68,8 @@ struct Panel {
     uint8_t lane_num = 0;
     int resets = 0;
     bool initialized = false;  // init() after a reset: it shows the frame buffer
+    bool mirror_x = true;       // MADCTL's SHLR bit, as the driver starts it
+    bool mirror_y = false;      // its UPDN bit
 };
 inline Panel panel;
 
@@ -111,6 +115,8 @@ inline esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t panel) {
     }
     fake::panel.resets++;
     fake::panel.initialized = false;
+    fake::panel.mirror_x = true;
+    fake::panel.mirror_y = false;
     return ESP_OK;
 }
 
@@ -123,5 +129,21 @@ inline esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t panel) {
         return ESP_ERR_INVALID_ARG;
     }
     fake::panel.initialized = fake::panel.resets > 0;
+    return ESP_OK;
+}
+
+inline esp_err_t esp_lcd_panel_mirror(esp_lcd_panel_handle_t panel, bool mirror_x, bool mirror_y) {
+    const esp_err_t error = fake::idf_call("esp_lcd_panel_mirror");
+    if (error != ESP_OK) {
+        return error;
+    }
+    if (panel != &fake::lcd.panel || !fake::panel.made) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!fake::panel.initialized) {
+        return ESP_ERR_INVALID_STATE;  // the real one sends MADCTL to the panel, which the next init sets back
+    }
+    fake::panel.mirror_x = mirror_x;
+    fake::panel.mirror_y = mirror_y;
     return ESP_OK;
 }

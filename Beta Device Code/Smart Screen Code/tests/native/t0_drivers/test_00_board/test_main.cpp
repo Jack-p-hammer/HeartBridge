@@ -31,7 +31,8 @@ const std::vector<std::string> SD_CALLS = {"sd_pwr_ctrl_new_on_chip_ldo", "esp_v
 const std::vector<std::string> LCD_CALLS = {"ledc_timer_config",         "ledc_channel_config",
                                             "esp_ldo_acquire_channel",   "esp_lcd_new_dsi_bus",
                                             "esp_lcd_new_panel_io_dbi",  "esp_lcd_new_panel_ek79007",
-                                            "esp_lcd_panel_reset",       "esp_lcd_panel_init"};
+                                            "esp_lcd_panel_reset",       "esp_lcd_panel_init",
+                                            "esp_lcd_panel_mirror"};
 
 esp_lcd_panel_handle_t init_lcd() {
     esp_lcd_panel_handle_t panel = nullptr;
@@ -188,6 +189,15 @@ void test_the_panel_is_1024x600_rgb565_with_the_one_frame_buffer_display_draws_i
     TEST_ASSERT_EQUAL(2, fake::panel.lane_num);
 }
 
+// The picture is upside down as the screen is mounted: the panel scans the frame turned 180 degrees, both of the
+// controller's scan directions reversed from the driver's default (MADCTL 0x01)
+void test_the_panel_scans_the_frame_turned_180_degrees() {
+    init_lcd();
+    TEST_ASSERT_TRUE(fake::panel.initialized);
+    TEST_ASSERT_FALSE(fake::panel.mirror_x);
+    TEST_ASSERT_TRUE(fake::panel.mirror_y);
+}
+
 void test_the_panels_timing_is_60_hz_and_fits_the_dsi_lanes() {
     init_lcd();
     const esp_lcd_dpi_panel_config_t& dpi = fake::panel.dpi;
@@ -214,7 +224,9 @@ void test_init_lcd_returns_any_steps_error_and_stops_there() {
         esp_lcd_panel_handle_t panel = nullptr;
         TEST_ASSERT_EQUAL_MESSAGE(ESP_ERR_NO_MEM, board::init_lcd(&panel), LCD_CALLS[step].c_str());
         assert_calls(std::vector<std::string>(LCD_CALLS.begin(), LCD_CALLS.begin() + step + 1));
-        TEST_ASSERT_FALSE(fake::panel.initialized);
+        if (LCD_CALLS[step] != "esp_lcd_panel_mirror") {
+            TEST_ASSERT_FALSE(fake::panel.initialized);
+        }
     }
 }
 
@@ -288,6 +300,7 @@ int main() {
     RUN_TEST(test_the_backlight_is_a_5_khz_10_bit_pwm_and_left_off);
     RUN_TEST(test_the_dsi_phy_gets_2_5_v_from_ldo_vo3_and_the_bus_2_lanes_at_1_gbps);
     RUN_TEST(test_the_panel_is_1024x600_rgb565_with_the_one_frame_buffer_display_draws_into);
+    RUN_TEST(test_the_panel_scans_the_frame_turned_180_degrees);
     RUN_TEST(test_the_panels_timing_is_60_hz_and_fits_the_dsi_lanes);
     RUN_TEST(test_the_sd_card_and_the_dsi_phy_each_have_their_own_ldo);
     RUN_TEST(test_init_lcd_returns_any_steps_error_and_stops_there);

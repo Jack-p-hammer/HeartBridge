@@ -71,8 +71,8 @@ void test_startup_mounts_the_card_then_starts_the_display_audio_and_bus_then_say
     const std::vector<std::string> calls = {
         "sd_pwr_ctrl_new_on_chip_ldo", "esp_vfs_fat_sdmmc_mount",  "ledc_timer_config",        "ledc_channel_config",
         "esp_ldo_acquire_channel",     "esp_lcd_new_dsi_bus",      "esp_lcd_new_panel_io_dbi", "esp_lcd_new_panel_ek79007",
-        "esp_lcd_panel_reset",         "esp_lcd_panel_init",       "ledc_set_duty",            "ledc_update_duty",
-        "i2c_new_master_bus"};
+        "esp_lcd_panel_reset",         "esp_lcd_panel_init",       "esp_lcd_panel_mirror",     "ledc_set_duty",
+        "ledc_update_duty",            "i2c_new_master_bus"};
     TEST_ASSERT_TRUE(fake::idf.calls == calls);
     TEST_ASSERT_TRUE(fake::sd.mounted);
     TEST_ASSERT_TRUE(fake::panel.initialized);

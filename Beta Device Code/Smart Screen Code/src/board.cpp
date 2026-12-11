@@ -129,6 +129,12 @@ esp_err_t init_lcd(esp_lcd_panel_handle_t* panel) {
     if (error == ESP_OK) {
         error = esp_lcd_panel_init(*panel);
     }
+    // The picture is upside down as the screen is mounted, so the panel scans the frame turned 180 degrees: both scan
+    // directions reversed from the EK79007 driver's default (MADCTL 0x01, SHLR set and UPDN clear). That turns
+    // everything drawn, images and text alike. After init, which sets MADCTL back to the default
+    if (error == ESP_OK) {
+        error = esp_lcd_panel_mirror(*panel, false, true);
+    }
     return error;
 }
 

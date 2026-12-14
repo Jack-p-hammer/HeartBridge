@@ -96,6 +96,8 @@ ErrorCode run_state_machine() {
     size_t frame_idx = 0;
     uint32_t last_frame_ms = 0;  // millis() when the current frame was shown
 
+    bool pause_lasers_on = false;  // Whether Pause has toggled the lasers on in PAUSE, reset on entering PAUSE
+
     while (!_is_fatal(error)) {
         const uint32_t loop_start_ms = millis();
         _service();
@@ -131,13 +133,18 @@ ErrorCode run_state_machine() {
 
         // Every state change turns off both buttons. Each state turns its own back on (and reads them) only once its
         // audio prompt has played through once, except Pause in COMPRESSION, which is on from the start.
-        // Skipped in INIT_STARTUP, before the buttons' GPIO is initialized
+        // Skipped in INIT_STARTUP, before the buttons' GPIO is initialized. Leaving PAUSE by any route, errors
+        // included, also turns off the lasers its Pause button may have turned on
         if (current_state != prev_state) {
             LOG_DEBUG("State: %s", state_name(current_state));
             if (current_state != CPRState::INIT_STARTUP) {
                 error = HMI::disable_next_button();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
                 error = HMI::disable_pause_button();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+            }
+            if (prev_state == CPRState::PAUSE) {
+                error = HMI::disable_lasers();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
             }
         }
@@ -349,6 +356,9 @@ ErrorCode run_state_machine() {
             case CPRState::PAUSE:
                 // Setup
                 if (state != prev_state) {
+                    // The lasers are off here: ALIGNMENT turns them off on Next, and leaving PAUSE always does
+                    pause_lasers_on = false;
+
                     error = actuation::pause_compressions();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
 
@@ -356,33 +366,56 @@ ErrorCode run_state_machine() {
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
 
                     LOG_DEBUG("Device Paused");
-                    LOG_DEBUG("Press Pause to resume, or Next and Pause together to reset");
+                    LOG_DEBUG("Press Next to resume, Pause to toggle the lasers, or Next and Pause together to reset");
                 }
 
                 // Loop
                 // TODO: Track kneel failure during pause
 
-                // After the audio prompt: Pause alone resumes, Next is on only for the dual-press reset
-                if (HMI::audio_finished()) {
-                    error = HMI::enable_pause_button();
-                    if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    error = HMI::enable_next_button();
-                    if (error != ErrorCode::NORMAL_OPERATION) continue;
-                    // Dual press is read first: it trips while both are held, before Pause's release. The state change
-                    // then disables both buttons, so letting go isn't read as an unpause
+                // Both buttons wait for the audio prompt. With the state change forgetting any held press and the
+                // readers tripping on release, the Pause press that paused can't also toggle the lasers
+                if (!HMI::audio_finished()) {
+                    break;
+                }
+                error = HMI::enable_pause_button();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+                error = HMI::enable_next_button();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+
+                // Dual press is read first: it trips while both are held, before either's release. The state change
+                // then disables both buttons, so letting go isn't read as a resume or a laser toggle
+                {
                     bool both_pressed = false;
                     std::tie(error, both_pressed) = HMI::both_buttons_pressed();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     if (both_pressed) {
                         LOG_INFO("Next and Pause pressed together, resetting device");
                         state = CPRState::RESET_DEVICE;
-                    } else {
-                        bool pause_pressed = false;
-                        std::tie(error, pause_pressed) = HMI::pause_button_pressed();
+                        break;
+                    }
+                }
+
+                // Next alone resumes
+                {
+                    bool next_pressed = false;
+                    std::tie(error, next_pressed) = HMI::next_button_pressed();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    if (next_pressed) {
+                        state = CPRState::COMPRESSION;
+                        break;
+                    }
+                }
+
+                // Pause alone toggles the lasers
+                {
+                    bool pause_pressed = false;
+                    std::tie(error, pause_pressed) = HMI::pause_button_pressed();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    if (pause_pressed) {
+                        error = pause_lasers_on ? HMI::disable_lasers() : HMI::enable_lasers();
                         if (error != ErrorCode::NORMAL_OPERATION) continue;
-                        if (pause_pressed) {
-                            state = CPRState::COMPRESSION;
-                        }
+                        pause_lasers_on = !pause_lasers_on;
+                        LOG_INFO("Lasers %s", pause_lasers_on ? "on" : "off");
                     }
                 }
                 break;

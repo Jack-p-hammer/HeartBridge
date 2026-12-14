@@ -25,13 +25,14 @@ uint32_t sec_to_ms(float sec) {
 }
 
 // The motor up through actuation, sensing up with the frame level, and zeroing started: what main.cpp does before its
-// first zeroing() tick
+// first zeroing() tick. As in main, the command loop starts only after the inits: init_sensors()'s leveling blocks for
+// LEVELING_SEC, which the moteus would read as not following once its command loop has started
 void init_rig() {
     fake::moteus.position = ABS_ZERO;
     set_tilt(0.0f);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_motor());
-    run_motor_ms(2 * COMMAND_PERIOD_MS);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
+    run_motor_ms(2 * COMMAND_PERIOD_MS);
     TEST_ASSERT_EQUAL_FLOAT(ABS_ZERO, sensing::get_rotary_absolute_zero_position());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_zeroing());
 }

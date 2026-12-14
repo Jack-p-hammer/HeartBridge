@@ -3,8 +3,9 @@
 // reads the battery from, on with_pmm.h's fake PMM35), compiled into the test so its file-local state can be set up and
 // checked. reset_sensing() puts it (and pmm.cpp) back the way it is at power-up.
 //
-// The fake IMUs are set up in device axes (sensing.cpp's IMU_DEVICE_AXES: device_x along the body toward end A,
-// device_y up, device_z across), so the tests don't depend on how the IMUs are mounted
+// The fake IMUs are set up in device axes (sensing.cpp's device axes: device_x along the body toward end A, device_y up,
+// device_z across), through the axes sensing.cpp has now (the nominal mount until init_sensors() levels it), so the
+// tests don't depend on how the IMUs are mounted
 #pragma once
 
 #include "with_motor.h"
@@ -20,6 +21,7 @@ inline void reset_sensing() {
     for (sensing::ImuState& state : sensing::_imu_states) {
         state = sensing::ImuState();
     }
+    sensing::_device_axes = sensing::IMU_NOMINAL_DEVICE_AXES;
     sensing::rotary_absolute_zero_position = 0.0f;
     sensing::rotary_zero_position = 0.0f;
     sensing::_descent_start_ms.reset();
@@ -31,12 +33,12 @@ inline void reset_sensing() {
     reset_pmm();
 }
 
-// A vector in an IMU's device axes, in that IMU's own axes
-inline Vec3 imu_axes_from_device(int index, const Vec3& device) {
+// A vector in device axes, in the IMUs' own axes (both IMUs share them), through sensing's device axes now
+inline Vec3 imu_axes_from_device(const Vec3& device) {
     Vec3 imu = {0.0f, 0.0f, 0.0f};
     for (int axis = 0; axis < 3; axis++) {
         for (int component = 0; component < 3; component++) {
-            imu[component] += device[axis] * sensing::IMU_DEVICE_AXES[index][axis][component];
+            imu[component] += device[axis] * sensing::_device_axes[axis][component];
         }
     }
     return imu;
@@ -45,7 +47,7 @@ inline Vec3 imu_axes_from_device(int index, const Vec3& device) {
 // Set what an IMU's accelerometer reads, in m/s^2 in its device axes. Its game rotation vector follows (an orientation
 // with that as up) unless quaternion_follows is false, which leaves the one it has (e.g. for a shove)
 inline void set_imu_accel(int index, const Vec3& device_mps2, bool quaternion_follows = true) {
-    const Vec3 imu = imu_axes_from_device(index, device_mps2);
+    const Vec3 imu = imu_axes_from_device(device_mps2);
     for (int axis = 0; axis < 3; axis++) {
         fake::imus[index].accel_mg[axis] = static_cast<int32_t>(lroundf(imu[axis] / sensing::MPS2_PER_MG));
     }

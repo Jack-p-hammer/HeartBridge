@@ -18,7 +18,9 @@
 //
 // Needs: everything, as assembled: the moteus on the CAN-FD port, both screens on the RS485 ports (powered from their
 // USB-C power ports), the PMM35 on the PMM port with its battery and its wall supply plugged in, the buttons on their
-// ports, the lasers on the Laser port. The frame still on the bench. With --screen, still both screens plugged in.
+// ports, the lasers on the Laser port. The main board standing vertical and still, its KiCad -Y edge up (as mounted in
+// the device), within 20 degrees: init_sensors() levels the IMUs to gravity and fails otherwise. With --screen, still
+// both screens plugged in.
 #include <Arduino.h>
 #include <unity.h>
 

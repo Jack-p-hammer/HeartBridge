@@ -59,6 +59,13 @@ std::function<Result()> pressed_on_read(int n) {
     return [reads, n] { return Result{ErrorCode::NORMAL_OPERATION, ++*reads == n}; };
 }
 
+// Next pressed on its first 3 reads, through to COMPRESSION (UNFOLD_CUT_CLOTHES, ALIGNMENT, KNEELING), then not, so
+// it doesn't resume from PAUSE
+std::function<Result()> next_until_compression() {
+    auto reads = std::make_shared<int>(0);
+    return [reads] { return Result{ErrorCode::NORMAL_OPERATION, ++*reads <= 3}; };
+}
+
 // Returns error on its nth call only, otherwise success
 std::function<ErrorCode()> error_on_call(int n, ErrorCode error) {
     auto calls = std::make_shared<int>(0);
@@ -561,6 +568,7 @@ void test_main_zeroing_failures_route_by_their_error() {
 
 void test_main_compression_to_pause_on_pause_button() {
     cascade(true, false);
+    fake::modules.next_button_pressed = next_until_compression();
     fake::modules.pause_button_pressed = pressed_on_read(3);
     run_ticks(12);
     std::vector<std::string> expected = TO_COMPRESSION;
@@ -621,8 +629,9 @@ void test_main_compression_failures_route_by_their_error() {
 
 // --- PAUSE ---
 
-void test_main_pause_holds_at_zeroed_position_and_resumes_on_pause() {
-    cascade();
+void test_main_pause_holds_at_zeroed_position_and_resumes_on_next() {
+    cascade(true, false);
+    fake::modules.pause_button_pressed = pressed_on_read(1);  // pauses, then never again
     run_ticks(10);
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.insert(expected.end(), {"PAUSE", "COMPRESSION"});
@@ -630,18 +639,121 @@ void test_main_pause_holds_at_zeroed_position_and_resumes_on_pause() {
     TEST_ASSERT_EQUAL(1, count_calls("actuation::pause_compressions"));
     TEST_ASSERT_FALSE(entered("actuation::abort_compressions"));
     TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "Device Paused"));
+    // The lasers were never turned on in PAUSE: only ALIGNMENT's
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::enable_lasers"));
 }
 
-void test_main_pause_does_not_resume_on_next_alone() {
-    cascade(true, false);
-    fake::modules.pause_button_pressed = pressed_on_read(1);  // pauses, then never again
+void test_main_pause_does_not_resume_on_pause_alone() {
+    cascade(true, true);  // Pause pressed on every read
+    fake::modules.next_button_pressed = next_until_compression();
     run_ticks(30);
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.push_back("PAUSE");
     assert_states(expected);
 }
 
-void test_main_pause_resume_waits_for_audio() {
+void test_main_pause_button_toggles_the_lasers() {
+    cascade(true, false);
+    fake::modules.next_button_pressed = next_until_compression();
+    // Read 1 pauses (in COMPRESSION). In PAUSE, one read a tick: on, off, then on again two ticks later
+    auto pause_reads = std::make_shared<int>(0);
+    fake::modules.pause_button_pressed = [pause_reads] {
+        ++*pause_reads;
+        return Result{ErrorCode::NORMAL_OPERATION, *pause_reads == 1 || *pause_reads == 2 || *pause_reads == 3 ||
+                                                       *pause_reads == 5};
+    };
+    run_ticks(20);
+
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);  // never resumed by Pause
+    std::vector<std::string> lasers;
+    for (size_t i = call_index("HMI::set_image_audio(PAUSE)"); i < fake::modules.calls.size(); i++) {
+        if (fake::modules.calls[i].find("_lasers") != std::string::npos) {
+            lasers.push_back(fake::modules.calls[i]);
+        }
+    }
+    const std::vector<std::string> toggles = {"HMI::enable_lasers", "HMI::disable_lasers", "HMI::enable_lasers"};
+    TEST_ASSERT_TRUE(lasers == toggles);
+    TEST_ASSERT_EQUAL(2, count_logs("INFO", "Lasers on"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Lasers off"));
+}
+
+void test_main_pause_laser_toggle_failure_routes_by_its_error() {
+    const struct {
+        std::function<ErrorCode()> fake::MainModules::*step;
+        int failing_call;  // ALIGNMENT makes the first call to each
+    } failures[] = {
+        {&fake::MainModules::enable_lasers, 2},   // toggling on
+        {&fake::MainModules::disable_lasers, 2},  // toggling off
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        cascade(true, true);  // Pause pressed on every read, so it toggles every PAUSE tick
+        fake::modules.next_button_pressed = next_until_compression();
+        fake::modules.*(failure.step) = error_on_call(failure.failing_call, ErrorCode::ERROR_SCREEN_FAILURE);
+        run_ticks(20);
+        std::vector<std::string> expected = TO_COMPRESSION;
+        expected.insert(expected.end(), {"PAUSE", "ABORT"});
+        assert_states(expected);
+    }
+}
+
+void test_main_pause_lasers_off_on_leaving_pause_by_any_route() {
+    const struct {
+        const char* exit;
+        const char* next_state;
+        const char* next_state_setup;  // the first call the next state's setup makes
+    } routes[] = {
+        {"next", "COMPRESSION", "HMI::set_image_audio(COMPRESSION)"},
+        {"dual", "RESET_DEVICE", "actuation::abort_compressions"},
+        {"error", "ABORT", "actuation::abort_compressions"},
+    };
+    for (const auto& route : routes) {
+        setUp();
+        const std::string exit = route.exit;
+        cascade(true, false);
+        // Pause: read 1 pauses, read 2 (PAUSE's first tick) turns the lasers on
+        auto pause_reads = std::make_shared<int>(0);
+        fake::modules.pause_button_pressed = [pause_reads] {
+            ++*pause_reads;
+            return Result{ErrorCode::NORMAL_OPERATION, *pause_reads <= 2};
+        };
+        // Then PAUSE's second tick leaves by this route
+        auto next_reads = std::make_shared<int>(0);
+        fake::modules.next_button_pressed = [next_reads, exit] {
+            ++*next_reads;
+            return Result{ErrorCode::NORMAL_OPERATION, *next_reads <= 3 || (exit == "next" && *next_reads == 5)};
+        };
+        auto both_reads = std::make_shared<int>(0);
+        fake::modules.both_buttons_pressed = [both_reads, exit] {
+            return Result{ErrorCode::NORMAL_OPERATION, ++*both_reads == 2 && exit == "dual"};
+        };
+        fake::modules.check_screens = [exit] {
+            const bool fail = exit == "error" && count_calls("HMI::enable_lasers") >= 2;
+            return fail ? ErrorCode::ERROR_SCREEN_FAILURE : ErrorCode::NORMAL_OPERATION;
+        };
+        run_ticks(14);
+
+        std::vector<std::string> expected = TO_COMPRESSION;
+        expected.insert(expected.end(), {"PAUSE", route.next_state});
+        assert_states_start(expected);
+        TEST_ASSERT_EQUAL_MESSAGE(2, count_calls("HMI::enable_lasers"), route.exit);  // ALIGNMENT's, then PAUSE's
+        // Off once PAUSE is left, before the next state's setup
+        int on = -1;
+        for (size_t i = 0; i < fake::modules.calls.size(); i++) {
+            if (fake::modules.calls[i] == "HMI::enable_lasers") {
+                on = static_cast<int>(i);
+            }
+        }
+        const int off = call_index("HMI::disable_lasers", on);
+        TEST_ASSERT_TRUE_MESSAGE(off > on, route.exit);
+        TEST_ASSERT_TRUE_MESSAGE(off < call_index(route.next_state_setup, on), route.exit);
+    }
+}
+
+void test_main_pause_buttons_wait_for_audio() {
+    // PAUSE's prompt never finishes, with both buttons pressed on every read
     fake::modules.audio_finished = [] { return !entered("HMI::set_image_audio(PAUSE)"); };
     cascade();
     run_ticks(30);
@@ -650,6 +762,25 @@ void test_main_pause_resume_waits_for_audio() {
     assert_states(expected);
     const int pause = call_index("HMI::set_image_audio(PAUSE)");
     TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_pause_button", pause));
+    TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_next_button", pause));
+    // So the Pause press that paused can't toggle the lasers either
+    TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_lasers", pause));
+}
+
+void test_main_pause_entry_press_does_not_toggle_the_lasers() {
+    // The audio is always finished, so PAUSE reads Pause on its first tick. The press that paused was released (read 1)
+    // in COMPRESSION, and isn't seen again
+    cascade(true, false);
+    fake::modules.next_button_pressed = next_until_compression();
+    fake::modules.pause_button_pressed = pressed_on_read(1);
+    run_ticks(30);
+    std::vector<std::string> expected = TO_COMPRESSION;
+    expected.push_back("PAUSE");
+    assert_states(expected);
+    TEST_ASSERT_EQUAL(-1, call_index("HMI::enable_lasers", call_index("HMI::set_image_audio(PAUSE)")));
+    // Pause's held state is forgotten on entering PAUSE, before its first read there
+    const int disable = call_index("HMI::disable_pause_button", call_index("actuation::init_compressions"));
+    TEST_ASSERT_TRUE(disable >= 0 && disable < call_index("actuation::pause_compressions"));
 }
 
 void test_main_pause_dual_press_resets_to_wait() {
@@ -665,7 +796,7 @@ void test_main_pause_dual_press_resets_to_wait() {
     TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
     TEST_ASSERT_TRUE(count_calls("actuation::retract_plunger") >= 3);
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Next and Pause pressed together, resetting device"));
-    // Dual press read first: Pause's own reader isn't read on that tick, so letting go can't unpause
+    // Dual press read first: neither single reader is read on that tick, so letting go can't resume or toggle the lasers
 }
 
 void test_main_reset_device_stays_until_the_plunger_is_home() {
@@ -771,12 +902,9 @@ void test_main_cpr_timer_holds_while_paused_and_resumes_from_total() {
         fake::now_ms += 5000;
         return ErrorCode::NORMAL_OPERATION;
     };
-    // Pressed on the 3rd compressions tick of each run, then on PAUSE's first read to resume
+    // Pressed on the 3rd compressions tick of each run. Next, held throughout, resumes on PAUSE's first tick
     auto reads = std::make_shared<int>(0);
-    fake::modules.pause_button_pressed = [reads] {
-        ++*reads;
-        return Result{ErrorCode::NORMAL_OPERATION, *reads % 4 == 3 || *reads % 4 == 0};
-    };
+    fake::modules.pause_button_pressed = [reads] { return Result{ErrorCode::NORMAL_OPERATION, ++*reads % 3 == 0}; };
     run_main_ms(30000);
 
     // Run 1: 3 ticks (0, 1, 2 s in), banking 3 s. Run 2 picks up from 3 s, not 0 and not 8
@@ -922,9 +1050,13 @@ int main() {
     RUN_TEST(test_main_compression_pause_has_no_audio_lockout);
     RUN_TEST(test_main_compression_restarts_waveform_on_every_entry);
     RUN_TEST(test_main_compression_failures_route_by_their_error);
-    RUN_TEST(test_main_pause_holds_at_zeroed_position_and_resumes_on_pause);
-    RUN_TEST(test_main_pause_does_not_resume_on_next_alone);
-    RUN_TEST(test_main_pause_resume_waits_for_audio);
+    RUN_TEST(test_main_pause_holds_at_zeroed_position_and_resumes_on_next);
+    RUN_TEST(test_main_pause_does_not_resume_on_pause_alone);
+    RUN_TEST(test_main_pause_button_toggles_the_lasers);
+    RUN_TEST(test_main_pause_laser_toggle_failure_routes_by_its_error);
+    RUN_TEST(test_main_pause_lasers_off_on_leaving_pause_by_any_route);
+    RUN_TEST(test_main_pause_buttons_wait_for_audio);
+    RUN_TEST(test_main_pause_entry_press_does_not_toggle_the_lasers);
     RUN_TEST(test_main_pause_dual_press_resets_to_wait);
     RUN_TEST(test_main_reset_device_stays_until_the_plunger_is_home);
     RUN_TEST(test_main_pause_failures_route_by_their_error);

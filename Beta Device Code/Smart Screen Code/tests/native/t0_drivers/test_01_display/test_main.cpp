@@ -147,6 +147,32 @@ void test_show_image_draws_a_screen_sized_image_pixel_for_pixel() {
     TEST_ASSERT_EQUAL(0, count_logs('W', "scaling"));
 }
 
+// The screen is mounted upside down and the panel ignores the EK79007's scan direction bits, so display.cpp turns the
+// picture: the image's top-left pixel is the frame buffer's last, and the timer in the bottom-right corner is drawn at
+// its start
+void test_the_picture_is_turned_180_degrees_in_the_frame_buffer() {
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, 0, 0), fake::lcd.frame.back());
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, WIDTH - 1, HEIGHT - 1), fake::lcd.frame.front());
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, WIDTH - 1, 0), fake::lcd.frame[(HEIGHT - 1) * WIDTH]);
+    // The timer changes only the frame buffer's top-left quarter
+    TEST_ASSERT_STATUS(Status::OK, display::draw_timer(5));
+    int changed_top_left = 0;
+    int changed_elsewhere = 0;
+    for (int frame_y = 0; frame_y < HEIGHT; frame_y++) {
+        for (int frame_x = 0; frame_x < WIDTH; frame_x++) {
+            const bool changed = fake::lcd.frame[frame_y * WIDTH + frame_x] !=
+                                 image_pixel(image, WIDTH - 1 - frame_x, HEIGHT - 1 - frame_y);
+            const bool top_left = frame_y < HEIGHT / 2 && frame_x < WIDTH / 2;
+            changed_top_left += changed && top_left ? 1 : 0;
+            changed_elsewhere += changed && !top_left ? 1 : 0;
+        }
+    }
+    TEST_ASSERT_TRUE(changed_top_left > 0);
+    TEST_ASSERT_EQUAL(0, changed_elsewhere);
+}
+
 void test_show_image_replaces_the_last_image() {
     init_display();
     show("a.jpg");
@@ -389,9 +415,10 @@ void test_redrawing_the_timer_restores_the_image_under_the_old_text_and_flushes_
     fake::cache.syncs.clear();
     TEST_ASSERT_STATUS(Status::OK, display::draw_timer(5));
     TEST_ASSERT_TRUE(fake::lcd.shown == expected);
-    // One flush of the rows both texts cover
+    // One flush of the rows both texts cover: the screen is mounted upside down, so they're the frame buffer's
+    // rows from its last row up
     TEST_ASSERT_EQUAL(1, fake::cache.syncs.size());
-    TEST_ASSERT_EQUAL_PTR(fake::lcd.frame.data() + wide.y * WIDTH, fake::cache.syncs[0].addr);
+    TEST_ASSERT_EQUAL_PTR(fake::lcd.frame.data() + (HEIGHT - wide.y - wide.height) * WIDTH, fake::cache.syncs[0].addr);
     TEST_ASSERT_EQUAL(static_cast<size_t>(wide.height) * WIDTH * sizeof(uint16_t), fake::cache.syncs[0].size);
 }
 
@@ -452,7 +479,7 @@ void test_timer_and_voltage_each_keep_to_their_own_place() {
     TEST_ASSERT_STATUS(Status::OK, display::draw_timer(2));
     for (int y = voltage.y; y < voltage.y + voltage.height; y++) {
         for (int x = voltage.x; x < voltage.x + voltage.width; x++) {
-            TEST_ASSERT_EQUAL_HEX16(with_voltage[y * WIDTH + x], shown(x, y));
+            TEST_ASSERT_EQUAL_HEX16(with_voltage[screen_index(x, y)], shown(x, y));
         }
     }
 }
@@ -565,6 +592,7 @@ int main() {
     RUN_TEST(test_init_carries_on_when_the_backlight_fails);
     RUN_TEST(test_buffers_hold_a_decoded_screen_and_a_1_mb_file);
     RUN_TEST(test_show_image_draws_a_screen_sized_image_pixel_for_pixel);
+    RUN_TEST(test_the_picture_is_turned_180_degrees_in_the_frame_buffer);
     RUN_TEST(test_show_image_replaces_the_last_image);
     RUN_TEST(test_a_missing_image_is_nofile_and_leaves_the_screen_as_it_was);
     RUN_TEST(test_without_an_sd_card_every_image_is_nofile);

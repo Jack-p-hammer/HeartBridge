@@ -30,9 +30,16 @@ inline void reset_display() {
     display::_voltage = {};
 }
 
-// The screen's pixel at (x, y), as the panel shows it (only what's been flushed from the cache)
+// Where the screen's pixel (x, y), as the user sees it, is in the frame buffer. The screen is mounted upside down, and
+// the panel scans the frame buffer as it is (it ignores the EK79007's scan direction bits), so the user's top-left
+// pixel is the frame buffer's last
+inline size_t screen_index(int x, int y) {
+    return static_cast<size_t>(fake::LCD_HEIGHT - 1 - y) * fake::LCD_WIDTH + (fake::LCD_WIDTH - 1 - x);
+}
+
+// The screen's pixel at (x, y), as the user sees it (only what's been flushed from the cache)
 inline uint16_t shown(int x, int y) {
-    return fake::lcd.shown[static_cast<size_t>(y) * fake::LCD_WIDTH + x];
+    return fake::lcd.shown[screen_index(x, y)];
 }
 
 // Whether every pixel shown is what the frame buffer holds: nothing drawn was left unflushed

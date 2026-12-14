@@ -42,7 +42,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 ## Differences from the Pi code
 
 - **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is one moteus descent: the plunger starts at the top of the ball screw and descends until the current spikes on chest contact, the travel limit, or a timeout. `retract_plunger()` takes the place of `retract_carriage()`.
-- **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP).
+- **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP). Both sit on the main board turned the same way, so they share one set of device axes, leveled to gravity at power-up: the device must stand vertical and still as it powers up, or INIT_STARTUP fails (see Startup Leveling in `sensing.cpp`).
 - **The screens reply later.** A screen command is queued and the function returns. `HMI::check_screens()`, called every tick like `check_motor()`, reports a failed command on a later tick. A missing image (`ERROR_UNKNOWN_IMAGE`) is fatal, as on the Pi. Any other screen failure (`ERROR_SCREEN_FAILURE`) aborts.
 - **The PMM35 and battery abort too.** In INIT_STARTUP, `sensing::init_i2c3_bus()` starts I2C3, then `pmm::init()` runs before the IMUs are started (its wait for the PMM's battery authentication keeps the whole bus quiet). It fails if the PMM or the battery doesn't answer. Afterwards `pmm::get_last_error()`, checked every tick with `check_motor()` and `check_screens()`, reports `ERROR_PMM_FAILURE` once either stops answering. Both abort. The Pi had no PMM.
 - **WAIT ends when the device comes off the wall supply**, not on a dual press. It hangs on the wall like a fire extinguisher, the PMM keeping the battery topped up. Once the PMM's debounced wall flag reads disconnected (`sensing::off_wall_power()`), it goes on to STARTUP, straight away if it's already off the wall (powered up on battery, or reset to WAIT in use). WAIT doesn't wait for audio: STARTUP's prompt cuts off whatever was playing. The dual press now only resets from PAUSE.
@@ -55,7 +55,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 
 ## Not done yet (TODOs in the code)
 
-- **IMU device axes** (`sensing.cpp`, `IMU_DEVICE_AXES`) are placeholders, assuming each IMU lies flat. Measure them on the frame. The shove check depends on them.
+- **IMU heading** (`sensing.cpp`, `IMU_NOMINAL_DEVICE_AXES`): `init_sensors()` levels the IMUs' device axes to gravity at power-up, so up is measured. Which way the board faces about the vertical can't be measured from gravity: device_x and device_z are placeholders, assuming the IMUs' +X (KiCad's -X) points toward end A. The shove check splits along-body from across-body with them. The leveling limits (`LEVELING_*`) need tuning on the wall mount.
 - **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
 - **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
 - **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.

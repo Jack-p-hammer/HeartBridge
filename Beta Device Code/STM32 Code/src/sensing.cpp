@@ -17,6 +17,7 @@ namespace {
 using Vec3 = std::array<float, 3>;
 using Quaternion = std::array<float, 4>;  // (i, j, k, real)
 using Shove = std::array<float, 2>;  // m/s^2, (along device_x, along device_z)
+using DeviceAxes = std::array<Vec3, 3>;  // (device_x, device_y, device_z), unit vectors in IMU axes, see IMU mount
 
 // Low battery threshold, against the battery's Voltage() from the PMM. TODO: Calibrate against actual battery performance
 constexpr float BATTERY_THRESHOLD_V = 25.2f;  // the RRC3570's 7S at 3.6 V per cell (full is 29.4 V)
@@ -48,6 +49,8 @@ constexpr bool KNEEL_FAILURE_ENFORCED = true;
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;
 const char* const IMU_NAMES[IMU_COUNT] = {"U5", "U6"};
+// TEMPORARY, see SKIP_IMU_U6 (sensing.h): a skipped IMU isn't started or read, and its tilt and shove checks don't run
+constexpr bool IMU_SKIPPED[IMU_COUNT] = {false, SKIP_IMU_U6 != 0};
 // Accelerometer and gyro rate. Must be faster than the main loop's tick so each read gets a fresh sample
 constexpr float IMU_ODR_HZ = 120.0f;
 // Game rotation vector (SFLP) rate. Every one is batched into the FIFO and read out (7 bytes, two transactions), so
@@ -67,18 +70,34 @@ constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits thi
 constexpr uint8_t IMU_WHO_AM_I = 0x70;  // LSM6DSV16X's WHO_AM_I register value
 constexpr uint8_t SFLP_GAME_ROTATION_TAG = 0x13;  // FIFO tag of a game rotation vector sample
 constexpr float MPS2_PER_MG = 9.80665e-3f;  // the accelerometer reads in mg
+constexpr float STANDARD_GRAVITY_MPS2 = 9.80665f;
 constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigned differences, so they work across wrapping
 
-// Device axes (device_x, device_y, device_z) for each IMU, unit vectors in IMU axes, right-handed: device_x along the
-// body toward end A of the frame, device_y up, device_z across the body to the right when facing end A. Accelerometer
-// readings are turned into device axes with them, for the shove check. The tilt check doesn't need them, see Tilt
-// Detection.
-// TODO: PLACEHOLDERS, assuming each IMU lies flat (its z up) with its x toward end A. Measure them on the frame
-const Vec3 IMU_DEVICE_AXES[IMU_COUNT][3] = {
-    {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, -1.0f, 0.0f}},  // U5
-    {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, -1.0f, 0.0f}},  // U6
-};
+// --- IMU mount ---
+// Device axes, right-handed: device_x along the body toward end A of the frame, device_y up (as the frame stands on the
+// patient), device_z across the body to the right when facing end A. Accelerometer readings are turned into device
+// axes for the shove check. The tilt check doesn't need them, see Tilt Detection.
+// U5 and U6 share one set: both sit on the main board's top side, 7 mm apart, turned the same way (both footprints at
+// 180 degrees in KiCad), so their axes match.
+// The nominal mount, unit vectors in IMU axes. The board stands vertical in the frame with KiCad's -Y up. Each IMU's +Y
+// runs toward its pins 12-14 (LSM6DSV16X datasheet, Figure 5), which the footprints' 180 degree turn points along
+// KiCad's +Y, so device_y is the IMUs' -Y. init_sensors() levels this mount to the gravity it measures, see Startup
+// Leveling. Gravity can't tell which way the board faces about the vertical, so device_x and device_z come from here.
+// TODO: device_x and device_z are PLACEHOLDERS, assuming the IMUs' +X (KiCad's -X) points toward end A
+const DeviceAxes IMU_NOMINAL_DEVICE_AXES = {{{1.0f, 0.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}}};
 constexpr float IMU_MOUNT_TOLERANCE = 0.02f;  // most the axes may be off unit length, or off perpendicular (as a dot product)
+
+// Startup leveling, see Startup Leveling. The device stands vertical and at rest while it powers up (on the wall)
+constexpr float LEVELING_SEC = 0.5f;  // seconds of accelerometer reads averaged into gravity at init
+constexpr uint32_t LEVELING_READ_MS = static_cast<uint32_t>(1000.0f / IMU_ODR_HZ) + 1;  // a fresh sample each read
+// Most the measured up may be off the nominal mount's up, in degrees. Past it the device wasn't standing vertical at
+// power-up, or the nominal mount is wrong. TODO: Tune to how far the frame can lean on its wall mount
+constexpr float LEVELING_MAX_TILT_DEG = 20.0f;
+// Most any axis of an IMU's reads may span over LEVELING_SEC, and its average's length may be off standard gravity, in
+// m/s^2, for the frame to count as at rest. TODO: Tune against the IMUs' noise on the wall mount
+constexpr float LEVELING_STILL_MPS2 = 0.5f;
+// Most the two IMUs' ups may differ, in degrees. They're on one board, so more than their offsets means a bad IMU
+constexpr float LEVELING_IMU_AGREEMENT_DEG = 5.0f;
 
 // Tilt, see Tilt Detection. TODO: Check on a manikin that compressions' shaking doesn't leak into it
 constexpr float TILT_BASELINE_SEC = 1.0f;  // seconds of reads after reset_kneel_failure_checks() averaged into the baseline
@@ -124,6 +143,7 @@ LSM6DSV16XSensor _imu_u5(&_imu_wire, LSM6DSV16X_I2C_ADD_H);  // SA0 high, 0x6B
 LSM6DSV16XSensor _imu_u6(&_imu_wire, LSM6DSV16X_I2C_ADD_L);  // SA0 low, 0x6A
 LSM6DSV16XSensor* const _imus[IMU_COUNT] = {&_imu_u5, &_imu_u6};
 ImuState _imu_states[IMU_COUNT];
+DeviceAxes _device_axes = IMU_NOMINAL_DEVICE_AXES;  // both IMUs' device axes, leveled by init_sensors()
 
 // Sensor starting and zeroed positions
 float rotary_absolute_zero_position = 0.0f;  // The absolute position of rotary encoder on startup
@@ -202,7 +222,7 @@ ErrorCode _init_imu(int index) {
         return ErrorCode::ERROR_INIT_FAILURE;
     }
 
-    // The frame doesn't need to be still
+    // The first read doesn't need the frame still
     const uint32_t start_ms = millis();
     while (!_read_imu(index)) {
         if (millis() - start_ms > IMU_FIRST_READ_TIMEOUT_MS) {
@@ -228,9 +248,9 @@ Vec3 _cross(const Vec3& a, const Vec3& b) {
 }
 
 
-// Check an IMU's device axes (its row of IMU_DEVICE_AXES) are unit length, perpendicular and right-handed (to within
-// IMU_MOUNT_TOLERANCE), so a mistyped set fails init instead of skewing the shove check
-ErrorCode _check_imu_device_axes(const Vec3 (&axes)[3], const char* imu_name) {
+// Check a set of device axes are unit length, perpendicular and right-handed (to within IMU_MOUNT_TOLERANCE), so a
+// mistyped nominal mount, or a bad leveling, fails init instead of skewing the shove check. name says which set
+ErrorCode _check_device_axes(const DeviceAxes& axes, const char* name) {
     const Vec3& device_x = axes[0];
     const Vec3& device_y = axes[1];
     const Vec3& device_z = axes[2];
@@ -244,18 +264,16 @@ ErrorCode _check_imu_device_axes(const Vec3 (&axes)[3], const char* imu_name) {
                                fabsf(_dot(device_z, device_x)) <= IMU_MOUNT_TOLERANCE;
     const bool right_handed = _dot(_cross(device_x, device_y), device_z) >= 1.0f - IMU_MOUNT_TOLERANCE;
     if (!(unit_length && perpendicular && right_handed)) {
-        LOG_ERROR("IMU %s's IMU_DEVICE_AXES (sensing.cpp) aren't unit length, perpendicular, right-handed axes",
-                  imu_name);
+        LOG_ERROR("%s aren't unit length, perpendicular, right-handed axes", name);
         return ErrorCode::ERROR_INIT_FAILURE;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
 
 
-// An IMU reading in that IMU's device axes (device_x, device_y, device_z), see IMU_DEVICE_AXES
-Vec3 _to_device_axes(int index, const Vec3& reading) {
-    return {_dot(IMU_DEVICE_AXES[index][0], reading), _dot(IMU_DEVICE_AXES[index][1], reading),
-            _dot(IMU_DEVICE_AXES[index][2], reading)};
+// An IMU reading (either IMU's, since they share axes) in device axes (device_x, device_y, device_z), see IMU mount
+Vec3 _to_device_axes(const Vec3& reading) {
+    return {_dot(_device_axes[0], reading), _dot(_device_axes[1], reading), _dot(_device_axes[2], reading)};
 }
 
 
@@ -305,6 +323,156 @@ std::optional<float> _update_tilt(ImuState& state, const Quaternion& quaternion,
 }
 
 
+// --- Startup Leveling ---------------------------------------------------------------------------------------------
+// The device powers up standing vertical and at rest (on the wall), so each accelerometer reads only gravity's
+// reaction: up. init_sensors() averages LEVELING_SEC of reads from each IMU in use, checks the IMUs agree (they share a
+// board) and adds their averages into one up. It then turns the nominal mount (IMU_NOMINAL_DEVICE_AXES) by the smallest
+// rotation that puts its device_y on that up, so the board's and the frame's lean is measured, not assumed. Gravity
+// can't show a turn about the vertical, so device_x and device_z keep the nominal mount's heading.
+
+// Read the accelerometers of the IMUs in use for LEVELING_SEC, averaging each IMU's reads in its own axes. Returns
+// ERROR_INIT_FAILURE if a read fails, or an IMU moved (any axis of its reads spanning more than LEVELING_STILL_MPS2)
+ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
+    Vec3 low[IMU_COUNT];
+    Vec3 high[IMU_COUNT];
+    for (int index = 0; index < IMU_COUNT; index++) {
+        average[index] = {0.0f, 0.0f, 0.0f};
+        low[index] = {INFINITY, INFINITY, INFINITY};
+        high[index] = {-INFINITY, -INFINITY, -INFINITY};
+    }
+    int reads = 0;
+    const uint32_t start_ms = millis();
+    while ((millis() - start_ms) * SEC_PER_MS < LEVELING_SEC) {
+        delay(LEVELING_READ_MS);
+        for (int index = 0; index < IMU_COUNT; index++) {
+            if (IMU_SKIPPED[index]) {
+                continue;
+            }
+            if (!_read_imu(index)) {
+                LOG_ERROR("IMU %s read failed while leveling", IMU_NAMES[index]);
+                return ErrorCode::ERROR_INIT_FAILURE;
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                const float reading = _imu_states[index].accel[axis];
+                average[index][axis] += reading;
+                low[index][axis] = min(low[index][axis], reading);
+                high[index][axis] = max(high[index][axis], reading);
+            }
+        }
+        reads++;
+    }
+    if (reads == 0) {  // LEVELING_SEC is positive, so the loop always reads
+        LOG_ERROR("No IMU reads while leveling");
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+
+    for (int index = 0; index < IMU_COUNT; index++) {
+        if (IMU_SKIPPED[index]) {
+            continue;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            const float span = high[index][axis] - low[index][axis];
+            if (!(span <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
+                LOG_ERROR("IMU %s moved while leveling: its axis %d spanned %.2f m/s^2 (limit %g). The device must be "
+                          "at rest as it powers up", IMU_NAMES[index], axis, span, LEVELING_STILL_MPS2);
+                return ErrorCode::ERROR_INIT_FAILURE;
+            }
+            average[index][axis] /= reads;
+        }
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+// Add the averages _measure_gravity() took into one up, in IMU axes (the IMUs share them). Returns ERROR_INIT_FAILURE
+// if an average is more than LEVELING_STILL_MPS2 off standard gravity (the frame was accelerating, e.g. carried), or
+// the IMUs' ups are more than LEVELING_IMU_AGREEMENT_DEG apart
+ErrorCode _combine_gravity(const Vec3 (&average)[IMU_COUNT], Vec3& up) {
+    up = {0.0f, 0.0f, 0.0f};
+    std::optional<int> first;  // the first IMU in use, which the others are compared with
+    for (int index = 0; index < IMU_COUNT; index++) {
+        if (IMU_SKIPPED[index]) {
+            continue;
+        }
+        const float length = sqrtf(_dot(average[index], average[index]));
+        if (!(fabsf(length - STANDARD_GRAVITY_MPS2) <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
+            LOG_ERROR("IMU %s read %.2f m/s^2 while leveling, not gravity's %.2f (limit %g off). The device must be "
+                      "at rest as it powers up", IMU_NAMES[index], length, STANDARD_GRAVITY_MPS2, LEVELING_STILL_MPS2);
+            return ErrorCode::ERROR_INIT_FAILURE;
+        }
+        if (first) {
+            const float apart_deg = _angle_deg(average[*first], average[index]);
+            if (!(apart_deg <= LEVELING_IMU_AGREEMENT_DEG)) {
+                LOG_ERROR("IMUs %s and %s disagree on up by %.1f deg while leveling (limit %g)", IMU_NAMES[*first],
+                          IMU_NAMES[index], apart_deg, LEVELING_IMU_AGREEMENT_DEG);
+                return ErrorCode::ERROR_INIT_FAILURE;
+            }
+        } else {
+            first = index;
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            up[axis] += average[index][axis];
+        }
+    }
+    if (!first) {  // U5 is never skipped
+        LOG_ERROR("No IMU in use to level");
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+// The nominal mount turned by the smallest rotation that takes its device_y onto up (IMU axes, any length). Rodrigues'
+// formula: v cos + c x v + c (c . v) / (1 + cos), with c = device_y x unit up and cos = device_y . unit up. Returns
+// ERROR_INIT_FAILURE if up is more than LEVELING_MAX_TILT_DEG off the nominal device_y, which keeps cos well above -1
+ErrorCode _level_device_axes(const Vec3& up, DeviceAxes& axes) {
+    const Vec3& nominal_up = IMU_NOMINAL_DEVICE_AXES[1];
+    const float length = sqrtf(_dot(up, up));
+    const float tilt_deg = _angle_deg(nominal_up, up);
+    if (!(length > 0.0f) || !(tilt_deg <= LEVELING_MAX_TILT_DEG)) {  // written so NaN fails too
+        LOG_ERROR("The device was %.1f deg off vertical as it powered up (limit %g). It must stand vertical and at rest "
+                  "as it powers up", tilt_deg, LEVELING_MAX_TILT_DEG);
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+    const Vec3 unit_up = {up[0] / length, up[1] / length, up[2] / length};
+    const Vec3 c = _cross(nominal_up, unit_up);
+    const float cos_angle = _dot(nominal_up, unit_up);
+    for (int i = 0; i < 3; i++) {
+        const Vec3& v = IMU_NOMINAL_DEVICE_AXES[i];
+        const Vec3 c_cross_v = _cross(c, v);
+        const float along_c = _dot(c, v) / (1.0f + cos_angle);
+        for (int axis = 0; axis < 3; axis++) {
+            axes[i][axis] = v[axis] * cos_angle + c_cross_v[axis] + c[axis] * along_c;
+        }
+    }
+    LOG_INFO("IMUs leveled: the device stood %.1f deg off the nominal mount's vertical", tilt_deg);
+    return _check_device_axes(axes, "The leveled device axes");
+}
+
+
+// Level the device axes to the up the IMUs measure, see Startup Leveling. Only sets them if every step passes.
+// Returns NORMAL_OPERATION, or ERROR_INIT_FAILURE (the failing step logs why)
+ErrorCode _level_imus() {
+    Vec3 average[IMU_COUNT];
+    ErrorCode error = _measure_gravity(average);
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    Vec3 up;
+    error = _combine_gravity(average, up);
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    DeviceAxes leveled;
+    error = _level_device_axes(up, leveled);
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    _device_axes = leveled;
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
 // --- Shove --------------------------------------------------------------------------------------------------------
 // The raw accelerometer reading averaged over the last SHOVE_RECENT_WINDOW_SEC, minus its average over
 // SHOVE_GRAVITY_WINDOW_SEC (gravity plus any slow lean), along device_x and device_z, is how hard the frame is
@@ -330,7 +498,7 @@ void _update_shove(int index, uint32_t now_ms) {
         state.shove_count--;
     }
     state.shove_window[(state.shove_oldest + state.shove_count) % SHOVE_WINDOW_CAPACITY] =
-        ShoveSample{state.shove_clock, _to_device_axes(index, state.accel)};
+        ShoveSample{state.shove_clock, _to_device_axes(state.accel)};
     state.shove_count++;
 
     while (state.shove_window[state.shove_oldest].clock < state.shove_clock - SHOVE_GRAVITY_WINDOW_SEC) {
@@ -517,15 +685,25 @@ ErrorCode init_sensors() {
     LOG_DEBUG("Initializing sensors...");
 
     for (int index = 0; index < IMU_COUNT; index++) {
-        ErrorCode error = _init_imu(index);
+        if (IMU_SKIPPED[index]) {
+            LOG_WARNING("IMU %s is skipped: its kneel failure checks are OFF. Set IMU_SKIPPED in sensing.cpp to turn "
+                        "them on", IMU_NAMES[index]);
+            continue;
+        }
+        const ErrorCode error = _init_imu(index);
         if (error != ErrorCode::NORMAL_OPERATION) {
             return error;
         }
-        // Device axes, for the shove check
-        error = _check_imu_device_axes(IMU_DEVICE_AXES[index], IMU_NAMES[index]);
-        if (error != ErrorCode::NORMAL_OPERATION) {
-            return error;
-        }
+    }
+
+    // Device axes, for the shove check: the nominal mount, leveled to the gravity the IMUs measure now
+    ErrorCode error = _check_device_axes(IMU_NOMINAL_DEVICE_AXES, "IMU_NOMINAL_DEVICE_AXES (sensing.cpp)");
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    error = _level_imus();
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
     }
 
     // Zero the position sensors
@@ -562,11 +740,14 @@ ErrorCode read_sensors(ControlMode control_mode) {
             return ErrorCode::ERROR_SENSOR_FAILURE;
     }
 
-    // Tilt and shove from each IMU's reading, see Tilt Detection and Shove
+    // Tilt and shove from each IMU's reading, see Tilt Detection and Shove. A skipped IMU has neither, which passes
     const uint32_t now_ms = millis();
     std::optional<float> tilt_deg[IMU_COUNT];
     std::optional<Shove> shove[IMU_COUNT];
     for (int index = 0; index < IMU_COUNT; index++) {
+        if (IMU_SKIPPED[index]) {
+            continue;
+        }
         if (!_read_imu(index)) {
             LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
             return ErrorCode::ERROR_SENSOR_FAILURE;

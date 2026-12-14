@@ -7,7 +7,8 @@
 // place.
 // - Tilt check: how far the frame has tilted since it was placed on the patient, from the IMU's game rotation vector
 //   (its sensor fusion, SFLP). See Tilt Detection in sensing.cpp
-// - Shove check: how hard the frame is being pushed along the floor, from the raw accelerometer. See Shove
+// - Shove check: how hard the frame is being pushed along the floor, from the raw accelerometer in device axes. The
+//   axes are leveled to gravity at power-up, see Startup Leveling. See Shove
 // KNEEL_FAILURE_ENFORCED decides whether a kneel failure stops compressions; both checks always run.
 //
 // Chest contact during the zeroing descent is found from the motor current, see _chest_contact_detected().
@@ -21,6 +22,12 @@
 #include "Enums/error_codes.h"
 #include "Enums/control_modes.h"
 
+// TEMPORARY: 1 leaves IMU U6 out (sensing.cpp's IMU_SKIPPED), set in platformio.ini while U6 doesn't answer on the
+// bench. Unset, both IMUs are used
+#ifndef SKIP_IMU_U6
+#define SKIP_IMU_U6 0
+#endif
+
 namespace sensing {
 
 // Start I2C3, the IMUs' bus, at 50 kHz (sensing.cpp's IMU_I2C_CLOCK_HZ): it's J11's SMBus too, so the PMM35 and its
@@ -28,9 +35,10 @@ namespace sensing {
 // init_sensors() talks to the IMUs. Returns NORMAL_OPERATION
 ErrorCode init_i2c3_bus();
 
-// Start both IMUs, check the IMU device axes, and take the rotary encoder's startup (absolute zero) position. Call
-// after motor::init(), init_i2c3_bus() and pmm::init(). Returns NORMAL_OPERATION if every sensor came up,
-// ERROR_INIT_FAILURE otherwise
+// Start both IMUs, level their device axes to gravity (sensing.cpp's Startup Leveling: the device must stand vertical
+// and at rest, about half a second), and take the rotary encoder's startup (absolute zero) position. Call after
+// motor::init(), init_i2c3_bus() and pmm::init(). Returns NORMAL_OPERATION if every sensor came up and the device was
+// vertical and still, ERROR_INIT_FAILURE otherwise
 ErrorCode init_sensors();
 
 // Read and validate sensor readings for control mode-appropriate limits. Returns NORMAL_OPERATION if readings are

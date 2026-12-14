@@ -17,9 +17,12 @@
 //   the bus, probing U5, U6 and the PMM after each step: first waiting out the SMBus release timeout, then restarting
 //   Wire (TwoWire::end() then sensing::init_i2c3_bus(): a fresh I2C peripheral, and begin() clocks SCL 20 times first
 //   if SDA is held low). Which step worked is counted. If neither does, the phase ends there
+// Set-up first checks that each IMU answers its WHO_AM_I: the library's set-up calls report OK whatever Wire returns,
+// so a silent IMU would otherwise only show as a NACK on every tick. An IMU marked skipped in _imus is left out of
+// everything (TEMPORARY: U6 while platformio.ini sets SKIP_IMU_U6).
 // Twice, PHASE_MS each: with pmm::update() polling the PMM as the main loop does, then without it (the PMM35 and the
-// battery still talk to each other). Each failure's time and kind is printed, up to MAX_INCIDENT_PRINTS, with the time
-// since this side's last PMM transaction while polling.
+// battery still talk to each other). Each failure's time and kind is printed, up to MAX_PRINTS_PER_KIND of each kind
+// (so a flood of one kind can't hide the others), with the time since this side's last PMM transaction while polling.
 // Bad data that Wire reported as fine fails the test: a fix in sensing.cpp couldn't catch it from Wire's results
 // alone. So does a stuck bus neither step freed. Failed transactions and freed stuck buses are recorded, not judged.
 //
@@ -48,7 +51,7 @@ constexpr uint32_t LOOP_TICK_MS = 50;  // main.cpp's tick, where read_sensors() 
 
 constexpr uint32_t PHASE_MS = 90000;
 constexpr int MIN_TICKS = static_cast<int>(PHASE_MS / LOOP_TICK_MS * 95 / 100);
-constexpr int MAX_INCIDENT_PRINTS = 10;  // per phase
+constexpr int MAX_PRINTS_PER_KIND = 5;  // per phase
 // A progress line this often, well inside run_bench.py's 30 s silence timeout: a clean bus prints nothing else
 constexpr uint32_t PROGRESS_MS = 10000;
 
@@ -86,10 +89,14 @@ constexpr uint8_t WIRE_OK = 0;
 constexpr uint8_t WIRE_NACK = 3;
 constexpr uint8_t WIRE_SHORT_READ = 0xFF;
 
+// What a printed failure or bad read is, each kind printed up to MAX_PRINTS_PER_KIND times a phase
+enum PrintKind { PRINT_NACK, PRINT_ARLO, PRINT_BERR, PRINT_TIMEOUT, PRINT_OTHER, PRINT_BAD_DATA, PRINT_KINDS };
+
 struct Imu {
     const char* name;
     uint8_t address;
     LSM6DSV16XSensor* sensor;
+    bool skipped;  // left out of the test: not set up, read or probed
 };
 
 // One phase's counts
@@ -113,24 +120,25 @@ struct Counts {
     int fifo_overruns = 0;
     int rotation_vectors = 0;  // good ones
     int pmm_errors = 0;        // ticks pmm::get_last_error() reported one, while polling
-    int incidents_printed = 0;
+    int printed[PRINT_KINDS] = {};  // lines printed of each kind
 };
 
 LSM6DSV16XSensor _u5(&sensing::get_i2c3_bus(), LSM6DSV16X_I2C_ADD_H);
 LSM6DSV16XSensor _u6(&sensing::get_i2c3_bus(), LSM6DSV16X_I2C_ADD_L);
-Imu _imus[] = {{"U5", 0x6B, &_u5}, {"U6", 0x6A, &_u6}};
+// U6 is skipped as the firmware skips it: TEMPORARY, while platformio.ini sets SKIP_IMU_U6 (sensing.h)
+Imu _imus[] = {{"U5", 0x6B, &_u5, false}, {"U6", 0x6A, &_u6, SKIP_IMU_U6 != 0}};
 constexpr int IMU_COUNT = sizeof(_imus) / sizeof(_imus[0]);
 bool _set_up = false;
 uint32_t _phase_start_ms = 0;
 uint32_t _last_pmm_transaction_ms = 0;
 bool _polling = false;
 
-// Print one bad read, up to MAX_INCIDENT_PRINTS a phase
+// Print one bad read, up to MAX_PRINTS_PER_KIND a phase
 void _incident(Counts& counts, const Imu& imu, const char* what, uint32_t detail) {
-    if (counts.incidents_printed >= MAX_INCIDENT_PRINTS) {
+    if (counts.printed[PRINT_BAD_DATA] >= MAX_PRINTS_PER_KIND) {
         return;
     }
-    counts.incidents_printed++;
+    counts.printed[PRINT_BAD_DATA]++;
     const uint32_t now_ms = millis();
     if (_polling) {
         bench::info("%lu ms: %s %s (0x%lX), %lu ms after the last PMM transaction",
@@ -148,14 +156,19 @@ void _note_failure(Counts& counts, const Imu& imu, uint8_t status, uint32_t took
     const uint32_t hal_errors = sensing::get_i2c3_bus().getHandle()->ErrorCode;
     const uint32_t isr = I2C3->ISR;
     const uint32_t lines = GPIOC->IDR;
+    PrintKind kind = PRINT_OTHER;
     if (took_ms >= STUCK_FAILURE_MS) {
         counts.failed_timeout++;
+        kind = PRINT_TIMEOUT;
     } else if ((hal_errors & HAL_I2C_ERROR_ARLO) != 0) {
         counts.failed_arlo++;
+        kind = PRINT_ARLO;
     } else if ((hal_errors & HAL_I2C_ERROR_BERR) != 0) {
         counts.failed_berr++;
+        kind = PRINT_BERR;
     } else if ((hal_errors & HAL_I2C_ERROR_AF) != 0 || status == WIRE_NACK) {
         counts.failed_nack++;
+        kind = PRINT_NACK;
     } else {
         counts.failed_other++;
     }
@@ -163,10 +176,10 @@ void _note_failure(Counts& counts, const Imu& imu, uint8_t status, uint32_t took
     if (took_ms >= STUCK_FAILURE_MS || counts.failures_in_a_row >= STUCK_FAILURES_IN_A_ROW) {
         counts.stuck = true;
     }
-    if (counts.incidents_printed >= MAX_INCIDENT_PRINTS) {
+    if (counts.printed[kind] >= MAX_PRINTS_PER_KIND) {
         return;
     }
-    counts.incidents_printed++;
+    counts.printed[kind]++;
     char pmm[48] = "PMM not polled";
     if (_polling) {
         snprintf(pmm, sizeof(pmm), "%lu ms after the last PMM transaction",
@@ -348,19 +361,27 @@ std::optional<uint16_t> _probe_read(uint8_t address, uint8_t reg, uint8_t count)
     return value;
 }
 
-// Whether U5, U6 and the PMM all answer with their IDs. Prints which did, if print
+// Whether the IMUs not skipped and the PMM all answer with their IDs. Prints which did, if print
 bool _probe(const char* when, bool print) {
-    const std::optional<uint16_t> u5 = _probe_read(_imus[0].address, REG_WHO_AM_I, 1);
-    const std::optional<uint16_t> u6 = _probe_read(_imus[1].address, REG_WHO_AM_I, 1);
-    const std::optional<uint16_t> charger = _probe_read(PMM_CHARGER_ADDRESS, CMD_CHARGER_SPEC_INFO, 2);
-    const bool u5_ok = u5 && *u5 == IMU_WHO_AM_I;
-    const bool u6_ok = u6 && *u6 == IMU_WHO_AM_I;
-    const bool pmm_ok = charger && *charger == CHARGER_SPEC_INFO_PMM35;
-    if (print) {
-        bench::info("%s: U5 %s, U6 %s, PMM %s", when, u5_ok ? "answers" : "silent", u6_ok ? "answers" : "silent",
-                    pmm_ok ? "answers" : "silent");
+    bool imus_ok = true;
+    char imus[64] = "";
+    for (int index = 0; index < IMU_COUNT; index++) {
+        const char* state = "skipped";
+        if (!_imus[index].skipped) {
+            const std::optional<uint16_t> who_am_i = _probe_read(_imus[index].address, REG_WHO_AM_I, 1);
+            const bool ok = who_am_i.has_value() && *who_am_i == IMU_WHO_AM_I;
+            imus_ok = imus_ok && ok;
+            state = ok ? "answers" : "silent";
+        }
+        const size_t used = strlen(imus);
+        snprintf(imus + used, sizeof(imus) - used, "%s %s, ", _imus[index].name, state);
     }
-    return u5_ok && u6_ok && pmm_ok;
+    const std::optional<uint16_t> charger = _probe_read(PMM_CHARGER_ADDRESS, CMD_CHARGER_SPEC_INFO, 2);
+    const bool pmm_ok = charger.has_value() && *charger == CHARGER_SPEC_INFO_PMM35;
+    if (print) {
+        bench::info("%s: %sPMM %s", when, imus, pmm_ok ? "answers" : "silent");
+    }
+    return imus_ok && pmm_ok;
 }
 
 // Handle a stuck bus, see the top: trace it, then wait out the SMBus timeout, then restart Wire, probing after each.
@@ -426,7 +447,9 @@ void _run_phase(const char* phase, Counts& counts, bool polling) {
     while (millis() - _phase_start_ms < PHASE_MS) {
         const uint32_t tick_start_ms = millis();
         for (int index = 0; index < IMU_COUNT; index++) {
-            _read_imu(counts, _imus[index]);
+            if (!_imus[index].skipped) {
+                _read_imu(counts, _imus[index]);
+            }
         }
         if (counts.stuck && !_free_stuck_bus(counts)) {
             bench::info("I2C3 still stuck: %s phase ended early", phase);
@@ -494,7 +517,30 @@ void test_set_up() {
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
     TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::NORMAL_OPERATION, pmm::init(sensing::get_i2c3_bus()),
                               "the PMM35 or its battery didn't answer: are they on the PMM port?");
+    int skipped = 0;
     for (int index = 0; index < IMU_COUNT; index++) {
+        if (_imus[index].skipped) {
+            bench::info("IMU %s skipped (TEMPORARY, see _imus)", _imus[index].name);
+            skipped++;
+        }
+    }
+    bench::metric("imus_skipped", skipped, "count");
+    TEST_ASSERT_TRUE_MESSAGE(skipped < IMU_COUNT, "every IMU is skipped: nothing to soak");
+    // Read directly: the library's calls below report OK whatever Wire returns
+    for (int index = 0; index < IMU_COUNT; index++) {
+        if (_imus[index].skipped) {
+            continue;
+        }
+        const std::optional<uint16_t> who_am_i = _probe_read(_imus[index].address, REG_WHO_AM_I, 1);
+        char message[96];
+        snprintf(message, sizeof(message), "IMU %s doesn't answer its WHO_AM_I at 0x%02X: see test_11_i2c3_bus",
+                 _imus[index].name, _imus[index].address);
+        TEST_ASSERT_TRUE_MESSAGE(who_am_i.has_value() && *who_am_i == IMU_WHO_AM_I, message);
+    }
+    for (int index = 0; index < IMU_COUNT; index++) {
+        if (_imus[index].skipped) {
+            continue;
+        }
         LSM6DSV16XSensor& s = *_imus[index].sensor;
         int status = s.begin();
         status |= s.Enable_X();

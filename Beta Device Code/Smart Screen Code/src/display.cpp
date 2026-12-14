@@ -1,6 +1,8 @@
 // display.cpp
 // Everything is drawn straight into the LCD's one frame buffer (the DPI panel scans it out continuously). The current
-// image is also kept in _background, so text drawn over it can be erased by copying the image back.
+// image is also kept in _background, so text drawn over it can be erased by copying the image back. Drawing works in
+// screen coordinates, as the user sees the screen; _frame_index() places them in the frame buffer, turned 180 degrees
+// when TURNED_180 is set.
 #include "display.h"
 
 #include <stdio.h>
@@ -29,6 +31,9 @@ constexpr char IMAGE_FOLDER[] = "/images/";  // on the SD card
 constexpr int TEXT_MARGIN = HEIGHT / 30;  // the timer's inset from the bottom-right corner, as on the Pi
 constexpr uint16_t TIMER_COLOR = 0x0000;  // black, to match the text in the images
 constexpr uint16_t VOLTAGE_COLOR = 0xFFFF;  // white, on the black screen
+// The screen is mounted upside down, and the panel ignores the EK79007's scan direction bits (MADCTL's SHLR and UPDN:
+// setting them changed nothing on the screen), so the picture is turned as it goes into the frame buffer
+constexpr bool TURNED_180 = true;
 
 struct Rect {
     int x;
@@ -64,16 +69,45 @@ int _round_up(int value, int multiple) {
 }
 
 
-// Write rows [y, y + rows) of the frame buffer back from the cache to PSRAM, where the panel reads them
+// Where the screen's pixel (x, y) is in the frame buffer
+size_t _frame_index(int x, int y) {
+    const int frame_x = TURNED_180 ? WIDTH - 1 - x : x;
+    const int frame_y = TURNED_180 ? HEIGHT - 1 - y : y;
+    return static_cast<size_t>(frame_y) * WIDTH + frame_x;
+}
+
+
+// Write the screen's rows [y, y + rows) back from the cache to PSRAM, where the panel reads them
 esp_err_t _flush_rows(int y, int rows) {
-    return esp_cache_msync(_frame + y * WIDTH, static_cast<size_t>(rows) * WIDTH * sizeof(uint16_t),
+    if (y < 0 || rows < 0 || y + rows > HEIGHT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const int first = TURNED_180 ? HEIGHT - y - rows : y;
+    return esp_cache_msync(_frame + first * WIDTH, static_cast<size_t>(rows) * WIDTH * sizeof(uint16_t),
                            ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+
+
+// Copy the background's pixels [x, x + width) on the screen's row y to the frame buffer
+void _copy_background(int x, int y, int width) {
+    const uint16_t* source = _background + y * WIDTH + x;
+    if (!TURNED_180) {
+        memcpy(_frame + _frame_index(x, y), source, static_cast<size_t>(width) * sizeof(uint16_t));
+        return;
+    }
+    // Turned, the row runs backwards in the frame buffer, from (x, y)'s place
+    uint16_t* target = _frame + _frame_index(x, y);
+    for (int i = 0; i < width; i++) {
+        *(target - i) = source[i];
+    }
 }
 
 
 // Copy the background over the whole screen, which erases any text
 Status _show_background() {
-    memcpy(_frame, _background, static_cast<size_t>(WIDTH) * HEIGHT * sizeof(uint16_t));
+    for (int y = 0; y < HEIGHT; y++) {
+        _copy_background(0, y, WIDTH);
+    }
     _timer.shown = false;
     _voltage.shown = false;
     return _flush_rows(0, HEIGHT) == ESP_OK ? Status::OK : Status::DRAW;
@@ -140,11 +174,11 @@ void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color) {
         if (y < 0 || y >= HEIGHT) {
             continue;
         }
-        uint16_t* line = _frame + y * WIDTH;
         for (int column = 0; column < glyph.width; column++) {
             const int x = pen_x + glyph.x_offset + column;
             if (x >= 0 && x < WIDTH) {
-                line[x] = _blend(line[x], color, coverage[row * glyph.width + column]);
+                uint16_t& pixel = _frame[_frame_index(x, y)];
+                pixel = _blend(pixel, color, coverage[row * glyph.width + column]);
             }
         }
     }
@@ -185,7 +219,7 @@ Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t colo
 
     // Restore the background under the old text (and where the new goes), then draw the new over it
     for (int y = dirty.y; y < dirty.y + dirty.height; y++) {
-        memcpy(_frame + y * WIDTH + dirty.x, _background + y * WIDTH + dirty.x, dirty.width * sizeof(uint16_t));
+        _copy_background(dirty.x, y, dirty.width);
     }
     if (new_shown) {
         int pen_x = text_rect.x;

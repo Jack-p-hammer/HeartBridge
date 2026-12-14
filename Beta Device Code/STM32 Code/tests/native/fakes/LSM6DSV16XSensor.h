@@ -52,7 +52,10 @@ struct Imu {
     LSM6DSV16XStatusTypeDef config_status = LSM6DSV16X_OK;  // returned by every Enable_*/Set_* call
     bool accel_read_fails = false;
     bool fifo_read_fails = false;
-    int32_t accel_mg[3] = {0, 0, 1000};  // IMU axes, mg. Flat, z up
+    // IMU axes, mg. As mounted on the device standing at rest: the main board vertical with KiCad's -Y up, which is the
+    // IMUs' -Y (LSM6DSV16X datasheet Figure 5, footprints turned 180 degrees)
+    int32_t accel_mg[3] = {0, -1000, 0};
+    int32_t shake_mg[3] = {0, 0, 0};  // added to accel_mg on every other accelerometer read, for a frame that's moving
     std::optional<std::array<float, 4>> quaternion;  // none: follows accel_mg
     int rotation_samples_per_read = 1;  // game rotation vectors in the FIFO at each read. 0: none has come in
     int other_samples_per_read = 0;     // other samples in the FIFO at each read, ahead of the rotation vectors
@@ -153,8 +156,9 @@ public:
             return LSM6DSV16X_ERROR;
         }
         imu.accel_reads++;
+        const bool shaken = imu.accel_reads % 2 == 0;
         for (int axis = 0; axis < 3; axis++) {
-            acceleration[axis] = imu.accel_mg[axis];
+            acceleration[axis] = imu.accel_mg[axis] + (shaken ? imu.shake_mg[axis] : 0);
         }
         return LSM6DSV16X_OK;
     }

@@ -20,13 +20,13 @@ constexpr float CHECK_MARGIN_DEG = 0.3f;  // clear of a limit, past the fake IMU
 
 const Vec3 LEVEL = {0.0f, GRAVITY_MPS2, 0.0f};
 
-Quaternion level_quaternion(int index) {
-    return fake::quaternion_for_up(imu_axes_from_device(index, LEVEL));
+Quaternion level_quaternion() {
+    return fake::quaternion_for_up(imu_axes_from_device(LEVEL));
 }
 
 // Up, as the IMU's quaternion would give it, for a frame tilted as tilted_gravity()
-Quaternion tilted_quaternion(int index, float tilt_x_deg, float tilt_z_deg = 0.0f, float heading_deg = 0.0f) {
-    return fake::quaternion_for_up(imu_axes_from_device(index, tilted_gravity(tilt_x_deg, tilt_z_deg)), heading_deg);
+Quaternion tilted_quaternion(float tilt_x_deg, float tilt_z_deg = 0.0f, float heading_deg = 0.0f) {
+    return fake::quaternion_for_up(imu_axes_from_device(tilted_gravity(tilt_x_deg, tilt_z_deg)), heading_deg);
 }
 
 // The motor's q current for ms: each command cycle's reply carries the value set when the command went out
@@ -174,46 +174,271 @@ void test_init_sensors_fails_without_a_motor_reply() {
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "absolute zeroing failed"));
 }
 
-void test_init_sensors_doesnt_need_the_frame_still() {
-    // Being carried: well off gravity, and tipped. There's no IMU zeroing at init
+// --- IMU device axes and startup leveling ---
+
+namespace {
+
+// The device standing at rest as it powers up, turned from the nominal mount's vertical as tilted_gravity(), on both
+// IMUs (or one), then init_sensors(). Returns its result
+ErrorCode init_standing(float tilt_x_deg, float tilt_z_deg = 0.0f) {
     init_motor_following();
-    set_imu_accel(0, {6.0f, 4.0f, -3.0f});
-    set_imu_accel(1, {-2.0f, 12.0f, 5.0f});
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
+    set_tilt(tilt_x_deg, tilt_z_deg);
+    return sensing::init_sensors();
 }
 
-// --- IMU device axes ---
+// Degrees between two vectors, for checking axes
+float angle_between_deg(const Vec3& a, const Vec3& b) {
+    return sensing::_angle_deg(a, b);
+}
 
-void test_bad_imu_device_axes_fail_the_check() {
-    const Vec3 bad_sets[][3] = {
-        {{2.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},   // not unit length
-        {{1.0f, 0.0f, 0.0f}, {0.6f, 0.8f, 0.0f}, {0.0f, 0.0f, 1.0f}},   // not perpendicular
-        {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}},  // left-handed
-        {{NAN, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},    // NaN
+// An IMU's accelerometer reading now, in m/s^2 in its own axes
+Vec3 imu_reading(int index) {
+    const fake::Imu& imu = fake::imus[index];
+    return {imu.accel_mg[0] * sensing::MPS2_PER_MG, imu.accel_mg[1] * sensing::MPS2_PER_MG,
+            imu.accel_mg[2] * sensing::MPS2_PER_MG};
+}
+
+}  // namespace
+
+void test_nominal_mount_has_device_y_along_the_imus_minus_y() {
+    // The main board stands vertical with KiCad's -Y up. The IMUs' +Y runs toward pins 12-14 (datasheet Figure 5),
+    // which the footprints' 180 degree turn points along KiCad's +Y: up is the IMUs' -Y
+    const Vec3& device_y = sensing::IMU_NOMINAL_DEVICE_AXES[1];
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, device_y[0]);
+    TEST_ASSERT_EQUAL_FLOAT(-1.0f, device_y[1]);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, device_y[2]);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_device_axes(sensing::IMU_NOMINAL_DEVICE_AXES, "x"));
+    // The fake IMUs power up as mounted, so the device stands on the nominal vertical
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(0.0f));
+    for (int index = 0; index < sensing::IMU_COUNT; index++) {
+        TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, angle_between_deg(device_y, imu_reading(index)));
+    }
+}
+
+void test_bad_device_axes_fail_the_check() {
+    const sensing::DeviceAxes bad_sets[] = {
+        {{{2.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}},   // not unit length
+        {{{1.0f, 0.0f, 0.0f}, {0.6f, 0.8f, 0.0f}, {0.0f, 0.0f, 1.0f}}},   // not perpendicular
+        {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, -1.0f}}},  // left-handed
+        {{{NAN, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}},    // NaN
     };
-    for (const auto& axes : bad_sets) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::_check_imu_device_axes(axes, "U5"));
+    for (const sensing::DeviceAxes& axes : bad_sets) {
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::_check_device_axes(axes, "Some axes"));
     }
-    TEST_ASSERT_EQUAL(4, count_logs("ERROR", "IMU U5's IMU_DEVICE_AXES"));
-    const Vec3 identity[3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
-    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_imu_device_axes(identity, "U5"));
+    TEST_ASSERT_EQUAL(4, count_logs("ERROR", "Some axes aren't unit length"));
+    const sensing::DeviceAxes identity = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_device_axes(identity, "Some axes"));
 }
 
-void test_imu_device_axes_in_sensing_are_valid() {
-    for (int index = 0; index < sensing::IMU_COUNT; index++) {
-        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
-                          sensing::_check_imu_device_axes(sensing::IMU_DEVICE_AXES[index], sensing::IMU_NAMES[index]));
+void test_leveling_puts_device_y_on_the_measured_up() {
+    // Leaning on its mount, any way within the limit: device_y follows gravity, and the axes stay a valid set
+    const float tilts[][2] = {{0.0f, 0.0f}, {10.0f, 0.0f}, {-10.0f, 0.0f}, {0.0f, 15.0f}, {12.0f, -9.0f}};
+    for (const auto& tilt : tilts) {
+        setUp();
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(tilt[0], tilt[1]));
+        for (int index = 0; index < sensing::IMU_COUNT; index++) {
+            const Vec3 gravity = sensing::_to_device_axes(imu_reading(index));
+            TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, gravity[0]);
+            TEST_ASSERT_FLOAT_WITHIN(0.02f, GRAVITY_MPS2, gravity[1]);
+            TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, gravity[2]);
+        }
+        TEST_ASSERT_FLOAT_WITHIN(0.1f, hypotf(tilt[0], tilt[1]),
+                                 angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[1], sensing::_device_axes[1]));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_device_axes(sensing::_device_axes, "x"));
+        TEST_ASSERT_EQUAL(1, count_logs("INFO", "IMUs leveled"));
     }
 }
 
-void test_real_mount_turns_readings_into_device_axes() {
-    for (int index = 0; index < sensing::IMU_COUNT; index++) {
-        const Vec3 device = {1.5f, GRAVITY_MPS2, -0.5f};
-        const Vec3 back = sensing::_to_device_axes(index, imu_axes_from_device(index, device));
-        for (int axis = 0; axis < 3; axis++) {
-            TEST_ASSERT_FLOAT_WITHIN(1e-5f, device[axis], back[axis]);
+void test_leveling_keeps_the_nominal_heading() {
+    // The smallest turn: leaning about device_z leaves device_z where it was, and about device_x leaves device_x
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(15.0f, 0.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[2], sensing::_device_axes[2]));
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 15.0f, angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[0], sensing::_device_axes[0]));
+    setUp();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(0.0f, 15.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 0.0f, angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[0], sensing::_device_axes[0]));
+    TEST_ASSERT_FLOAT_WITHIN(0.1f, 15.0f, angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[2], sensing::_device_axes[2]));
+}
+
+void test_leveling_turns_readings_into_device_axes_and_back() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(12.0f, -9.0f));
+    const Vec3 device = {1.5f, GRAVITY_MPS2, -0.5f};
+    const Vec3 back = sensing::_to_device_axes(imu_axes_from_device(device));
+    for (int axis = 0; axis < 3; axis++) {
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, device[axis], back[axis]);
+    }
+}
+
+void test_leveling_fails_past_its_limit_off_vertical_in_every_direction() {
+    const float limit = sensing::LEVELING_MAX_TILT_DEG;
+    const float directions[][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}, {0.6f, 0.8f}};
+    for (const auto& direction : directions) {
+        for (const float tilt_deg : {limit - CHECK_MARGIN_DEG, limit + CHECK_MARGIN_DEG}) {
+            setUp();
+            const bool within = tilt_deg <= limit;
+            TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE,
+                              init_standing(tilt_deg * direction[0], tilt_deg * direction[1]));
+            TEST_ASSERT_EQUAL(within ? 0 : 1, count_logs("ERROR", "off vertical as it powered up"));
+            if (!within) {
+                // A failed leveling leaves the nominal mount
+                TEST_ASSERT_EQUAL_FLOAT(-1.0f, sensing::_device_axes[1][1]);
+            }
         }
     }
+}
+
+void test_leveling_fails_lying_flat_or_upside_down() {
+    // Lying flat (90 degrees off) and upside down (180, where the smallest turn has no axis)
+    const Vec3 ups[] = {{0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+    for (const Vec3& up : ups) {
+        setUp();
+        init_motor_following();
+        for (fake::Imu& imu : fake::imus) {
+            for (int axis = 0; axis < 3; axis++) {
+                imu.accel_mg[axis] = static_cast<int32_t>(1000.0f * up[axis]);
+            }
+        }
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_EQUAL(1, count_logs("ERROR", "off vertical as it powered up"));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_device_axes(sensing::_device_axes, "x"));
+    }
+}
+
+void test_leveling_needs_the_device_still() {
+    // One IMU's reads jumping along an axis by just under, then just over, the limit
+    const float limit = sensing::LEVELING_STILL_MPS2;
+    for (int index = 0; index < sensing::IMU_COUNT; index++) {
+        for (int axis = 0; axis < 3; axis++) {
+            for (const float span : {limit - 0.05f, limit + 0.05f}) {
+                setUp();
+                fake::imus[index].shake_mg[axis] = static_cast<int32_t>(lroundf(span / sensing::MPS2_PER_MG));
+                const bool still = span <= limit;
+                TEST_ASSERT_ERROR(still ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE,
+                                  init_standing(0.0f));
+                char expected[48];
+                snprintf(expected, sizeof(expected), "IMU %s moved while leveling", sensing::IMU_NAMES[index]);
+                TEST_ASSERT_EQUAL(still ? 0 : 1, count_logs("ERROR", expected));
+            }
+        }
+    }
+}
+
+void test_leveling_needs_gravitys_length() {
+    // Accelerating steadily (e.g. carried in a lift), or reading a scaled gravity: off by just under, then just over
+    const float limit = sensing::LEVELING_STILL_MPS2;
+    for (const float off : {limit - 0.05f, limit + 0.05f, -(limit - 0.05f), -(limit + 0.05f)}) {
+        setUp();
+        init_motor_following();
+        for (int index = 0; index < sensing::IMU_COUNT; index++) {
+            set_imu_accel(index, {0.0f, GRAVITY_MPS2 + off, 0.0f});
+        }
+        const bool within = fabsf(off) <= limit;
+        TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_EQUAL(within ? 0 : 1, count_logs("ERROR", "not gravity's"));
+    }
+}
+
+void test_leveling_needs_the_imus_to_agree_and_averages_them() {
+    // U6 leaning from U5 by just under, then just over, the limit
+    const float limit = sensing::LEVELING_IMU_AGREEMENT_DEG;
+    for (const float apart_deg : {limit - CHECK_MARGIN_DEG, limit + CHECK_MARGIN_DEG}) {
+        setUp();
+        init_motor_following();
+        set_tilt(0.0f, 0.0f, 0);
+        set_tilt(apart_deg, 0.0f, 1);
+        const bool agree = apart_deg <= limit;
+        TEST_ASSERT_ERROR(agree ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_EQUAL(agree ? 0 : 1, count_logs("ERROR", "IMUs U5 and U6 disagree on up"));
+        if (agree) {
+            // One up for both, half way between them
+            TEST_ASSERT_FLOAT_WITHIN(0.1f, apart_deg / 2.0f,
+                                     angle_between_deg(sensing::IMU_NOMINAL_DEVICE_AXES[1], sensing::_device_axes[1]));
+        }
+    }
+}
+
+void test_leveling_reads_for_leveling_sec_with_a_fresh_sample_each_read() {
+    TEST_ASSERT_TRUE(sensing::LEVELING_READ_MS > 1000.0f / sensing::IMU_ODR_HZ);
+    init_motor_following();
+    for (fake::Imu& imu : fake::imus) {
+        imu.accel_reads = 0;
+    }
+    const uint32_t start_ms = fake::now_ms;
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_level_imus());
+    const uint32_t leveling_ms = uint32_t(sensing::LEVELING_SEC * 1000.0f);
+    TEST_ASSERT_TRUE(fake::now_ms - start_ms >= leveling_ms);
+    TEST_ASSERT_TRUE(fake::now_ms - start_ms <= leveling_ms + sensing::LEVELING_READ_MS);
+    for (const fake::Imu& imu : fake::imus) {
+        TEST_ASSERT_INT_WITHIN(1, int(leveling_ms / sensing::LEVELING_READ_MS), imu.accel_reads);
+    }
+}
+
+void test_leveling_fails_when_a_read_does_and_keeps_the_axes() {
+    for (int index = 0; index < sensing::IMU_COUNT; index++) {
+        setUp();
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(10.0f));
+        const sensing::DeviceAxes before = sensing::_device_axes;
+        fake::imus[index].fifo_read_fails = true;
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::_level_imus());
+        char expected[48];
+        snprintf(expected, sizeof(expected), "IMU %s read failed while leveling", sensing::IMU_NAMES[index]);
+        TEST_ASSERT_EQUAL(1, count_logs("ERROR", expected));
+        TEST_ASSERT_TRUE(before == sensing::_device_axes);
+    }
+}
+
+namespace {
+
+// Set both fake IMUs' accelerometers to a reading in m/s^2 in their own axes. hold_quaternion keeps the orientation
+// they report now (for a push), otherwise it follows the reading
+void set_imu_reading(const Vec3& imu_mps2, bool hold_quaternion) {
+    for (fake::Imu& imu : fake::imus) {
+        if (hold_quaternion) {
+            imu.quaternion = fake::imu_quaternion(imu);
+        }
+        for (int axis = 0; axis < 3; axis++) {
+            imu.accel_mg[axis] = static_cast<int32_t>(lroundf(imu_mps2[axis] / sensing::MPS2_PER_MG));
+        }
+    }
+}
+
+// The shove read on U5 for a 3 m/s^2 push along the body, with the board leaning lean_deg (about device_z) off the
+// nominal vertical. The push is built from the mount's true axes, worked out here rather than taken from sensing: the
+// true device_y is the gravity U5 reads at power-up, and device_z is the nominal one, since the lean turns about it
+Shove shove_on_leaning_mount(float lean_deg) {
+    setUp();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(lean_deg));
+    const Vec3 gravity = imu_reading(0);
+    const float length = sqrtf(sensing::_dot(gravity, gravity));
+    const Vec3 true_y = {gravity[0] / length, gravity[1] / length, gravity[2] / length};
+    const Vec3& true_z = sensing::IMU_NOMINAL_DEVICE_AXES[2];
+    const Vec3 true_x = sensing::_cross(true_y, true_z);
+
+    // Level on the patient, then the push
+    set_imu_reading({GRAVITY_MPS2 * true_y[0], GRAVITY_MPS2 * true_y[1], GRAVITY_MPS2 * true_y[2]}, false);
+    take_tilt_baseline();
+    read_for_ms(ControlMode::COMPRESSIONS, 2000);
+    Vec3 pushed;
+    for (int axis = 0; axis < 3; axis++) {
+        pushed[axis] = 3.0f * true_x[axis] + GRAVITY_MPS2 * true_y[axis];
+    }
+    set_imu_reading(pushed, true);
+    read_for_ms(ControlMode::COMPRESSIONS, 200);
+    const std::optional<Shove> shove = sensing::_shove_mps2(sensing::_imu_states[0]);
+    TEST_ASSERT_TRUE(shove.has_value());
+    return *shove;
+}
+
+}  // namespace
+
+void test_a_shove_on_a_leaning_mount_reads_as_on_an_upright_one() {
+    // Leveled axes read the push in full along device_x, as on the nominal vertical. Unleveled ones would read cos 15
+    // of it (0.1 m/s^2 short here), and part of it along device_y
+    const Shove upright = shove_on_leaning_mount(0.0f);
+    const Shove leaning = shove_on_leaning_mount(15.0f);
+    TEST_ASSERT_TRUE(upright[0] > sensing::compression_limits.shove_x_mps2);
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, upright[0], leaning[0]);
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, leaning[1]);
 }
 
 // --- IMU reads ---
@@ -300,14 +525,14 @@ void test_tilt_baseline_is_the_average_of_the_first_reads() {
     int reads = 0;
     for (uint32_t elapsed = 0; elapsed + TICK_MS < uint32_t(sensing::TILT_BASELINE_SEC * 1000.0f); elapsed += TICK_MS) {
         const float lean = (elapsed / TICK_MS) % 2 ? 2.0f : -2.0f;
-        TEST_ASSERT_FALSE(sensing::_update_tilt(state, tilted_quaternion(0, lean), now_ms).has_value());
+        TEST_ASSERT_FALSE(sensing::_update_tilt(state, tilted_quaternion(lean), now_ms).has_value());
         lean_sum += lean;
         reads++;
         now_ms += TICK_MS;
     }
     // The read that completes it goes into it, and is compared with it: level, against the average of every read. An
     // odd number of leaning reads leaves one lean over, spread across them all
-    const std::optional<float> tilt = sensing::_update_tilt(state, level_quaternion(0), now_ms + TICK_MS);
+    const std::optional<float> tilt = sensing::_update_tilt(state, level_quaternion(), now_ms + TICK_MS);
     TEST_ASSERT_TRUE(tilt.has_value());
     TEST_ASSERT_FLOAT_WITHIN(0.01f, fabsf(lean_sum) / float(reads + 1), *tilt);
 }
@@ -316,7 +541,7 @@ void test_tilt_baseline_is_the_average_of_the_first_reads() {
 sensing::ImuState level_baseline_state(uint32_t& now_ms) {
     sensing::ImuState state;
     for (uint32_t elapsed = 0; elapsed <= uint32_t(sensing::TILT_BASELINE_SEC * 1000.0f); elapsed += TICK_MS) {
-        sensing::_update_tilt(state, level_quaternion(0), now_ms);
+        sensing::_update_tilt(state, level_quaternion(), now_ms);
         now_ms += TICK_MS;
     }
     TEST_ASSERT_TRUE(state.tilt_baseline.has_value());
@@ -327,10 +552,10 @@ void test_tilt_is_the_angle_in_any_direction_on_the_next_read() {
     uint32_t now_ms = 0;
     sensing::ImuState state = level_baseline_state(now_ms);
     // Each read on its own, no averaging
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 5.0f, *sensing::_update_tilt(state, tilted_quaternion(0, 3.0f, 4.0f), now_ms));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 7.0f, *sensing::_update_tilt(state, tilted_quaternion(0, -7.0f), now_ms + 20));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, *sensing::_update_tilt(state, tilted_quaternion(0, 0.0f, -2.0f), now_ms + 40));
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, *sensing::_update_tilt(state, level_quaternion(0), now_ms + 60));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 5.0f, *sensing::_update_tilt(state, tilted_quaternion(3.0f, 4.0f), now_ms));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 7.0f, *sensing::_update_tilt(state, tilted_quaternion(-7.0f), now_ms + 20));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, *sensing::_update_tilt(state, tilted_quaternion(0.0f, -2.0f), now_ms + 40));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, *sensing::_update_tilt(state, level_quaternion(), now_ms + 60));
 }
 
 void test_heading_drift_doesnt_change_the_tilt() {
@@ -338,21 +563,21 @@ void test_heading_drift_doesnt_change_the_tilt() {
     uint32_t now_ms = 0;
     sensing::ImuState state;
     for (uint32_t elapsed = 0; elapsed <= uint32_t(sensing::TILT_BASELINE_SEC * 1000.0f); elapsed += TICK_MS) {
-        sensing::_update_tilt(state, tilted_quaternion(0, 6.0f, 0.0f, 0.0f), now_ms);
+        sensing::_update_tilt(state, tilted_quaternion(6.0f, 0.0f, 0.0f), now_ms);
         now_ms += TICK_MS;
     }
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, *sensing::_update_tilt(state, tilted_quaternion(0, 6.0f, 0.0f, 90.0f), now_ms));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, *sensing::_update_tilt(state, tilted_quaternion(6.0f, 0.0f, 90.0f), now_ms));
     // Leaning further, or sideways, still reads right with the heading drifted
-    TEST_ASSERT_FLOAT_WITHIN(0.02f, 3.0f, *sensing::_update_tilt(state, tilted_quaternion(0, 9.0f, 0.0f, 120.0f), now_ms));
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, 3.0f, *sensing::_update_tilt(state, tilted_quaternion(9.0f, 0.0f, 120.0f), now_ms));
     const float sideways = sensing::_angle_deg(tilted_gravity(6.0f), tilted_gravity(6.0f, 4.0f));
     TEST_ASSERT_FLOAT_WITHIN(0.02f, sideways,
-                             *sensing::_update_tilt(state, tilted_quaternion(0, 6.0f, 4.0f, -75.0f), now_ms));
+                             *sensing::_update_tilt(state, tilted_quaternion(6.0f, 4.0f, -75.0f), now_ms));
 }
 
 void test_tilt_works_with_a_z_down_world() {
     // A chip whose world has z down: every up flips, the angle between them doesn't
-    const Vec3 level_up = imu_axes_from_device(0, LEVEL);
-    const Vec3 tipped_up = imu_axes_from_device(0, tilted_gravity(4.0f, 3.0f));
+    const Vec3 level_up = imu_axes_from_device(LEVEL);
+    const Vec3 tipped_up = imu_axes_from_device(tilted_gravity(4.0f, 3.0f));
     sensing::ImuState state;
     uint32_t now_ms = 0;
     for (uint32_t elapsed = 0; elapsed <= uint32_t(sensing::TILT_BASELINE_SEC * 1000.0f); elapsed += TICK_MS) {
@@ -465,7 +690,7 @@ void test_tilt_comes_from_the_quaternion_not_the_accelerometer() {
     init_sensing();
     take_tilt_baseline();
     for (int index = 0; index < sensing::IMU_COUNT; index++) {
-        fake::imus[index].quaternion = level_quaternion(index);
+        fake::imus[index].quaternion = level_quaternion();
     }
     for (int tick = 0; tick < 50; tick++) {
         const Vec3 shaken = tilted_gravity(tick % 5 == 0 ? 10.0f : 0.0f);
@@ -481,7 +706,7 @@ void test_tilt_comes_from_the_quaternion_not_the_accelerometer() {
 // Every IMU's accelerometer reads gravity plus a push (m/s^2 along device_x and device_z), its quaternion level
 void set_push(float along_x, float along_z = 0.0f) {
     for (int index = 0; index < sensing::IMU_COUNT; index++) {
-        fake::imus[index].quaternion = level_quaternion(index);
+        fake::imus[index].quaternion = level_quaternion();
         set_imu_accel(index, {along_x, GRAVITY_MPS2, along_z}, false);
     }
 }
@@ -653,7 +878,7 @@ void test_a_tilt_and_a_shove_on_the_same_read_log_both_checks() {
     fake::console.clear();
     // Tipped (quaternion) and pushed (accelerometer) at once
     for (int index = 0; index < sensing::IMU_COUNT; index++) {
-        fake::imus[index].quaternion = tilted_quaternion(index, 10.0f);
+        fake::imus[index].quaternion = tilted_quaternion(10.0f);
     }
     for (int index = 0; index < sensing::IMU_COUNT; index++) {
         set_imu_accel(index, {4.0f, GRAVITY_MPS2, 0.0f}, false);
@@ -867,10 +1092,19 @@ int main() {
     RUN_TEST(test_init_sensors_fails_when_an_imu_configuration_fails);
     RUN_TEST(test_init_sensors_fails_when_the_first_imu_read_fails);
     RUN_TEST(test_init_sensors_fails_without_a_motor_reply);
-    RUN_TEST(test_init_sensors_doesnt_need_the_frame_still);
-    RUN_TEST(test_bad_imu_device_axes_fail_the_check);
-    RUN_TEST(test_imu_device_axes_in_sensing_are_valid);
-    RUN_TEST(test_real_mount_turns_readings_into_device_axes);
+    RUN_TEST(test_nominal_mount_has_device_y_along_the_imus_minus_y);
+    RUN_TEST(test_bad_device_axes_fail_the_check);
+    RUN_TEST(test_leveling_puts_device_y_on_the_measured_up);
+    RUN_TEST(test_leveling_keeps_the_nominal_heading);
+    RUN_TEST(test_leveling_turns_readings_into_device_axes_and_back);
+    RUN_TEST(test_leveling_fails_past_its_limit_off_vertical_in_every_direction);
+    RUN_TEST(test_leveling_fails_lying_flat_or_upside_down);
+    RUN_TEST(test_leveling_needs_the_device_still);
+    RUN_TEST(test_leveling_needs_gravitys_length);
+    RUN_TEST(test_leveling_needs_the_imus_to_agree_and_averages_them);
+    RUN_TEST(test_leveling_reads_for_leveling_sec_with_a_fresh_sample_each_read);
+    RUN_TEST(test_leveling_fails_when_a_read_does_and_keeps_the_axes);
+    RUN_TEST(test_a_shove_on_a_leaning_mount_reads_as_on_an_upright_one);
     RUN_TEST(test_read_imu_returns_the_acceleration_and_the_latest_quaternion);
     RUN_TEST(test_read_imu_fails_if_any_read_does);
     RUN_TEST(test_up_is_the_worlds_z_in_the_imus_axes);

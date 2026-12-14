@@ -327,7 +327,7 @@ ErrorCode run_state_machine() {
                 // Redraw only when the displayed second changes
                 const uint32_t run_ms = millis() - *compression_start_ms;
                 const uint32_t total_sec = (cpr_elapsed_ms + run_ms) / 1000;
-                if (!shown_sec || *shown_sec != total_sec) {
+                if (shown_sec != total_sec) {  // also true when there's none
                     error = HMI::draw_timer(total_sec);
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     shown_sec = total_sec;

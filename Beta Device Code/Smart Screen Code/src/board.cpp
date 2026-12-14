@@ -112,7 +112,11 @@ esp_err_t init_lcd(esp_lcd_panel_handle_t* panel) {
     if (error != ESP_OK) {
         return error;
     }
+    // Espressif's timing macro names only some fields and leaves the rest zero, which -Wextra flags
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
     esp_lcd_dpi_panel_config_t dpi_config = EK79007_1024_600_PANEL_60HZ_CONFIG_CF(LCD_COLOR_FMT_RGB565);
+#pragma GCC diagnostic pop
     dpi_config.num_fbs = 1;
     ek79007_vendor_config_t vendor_config = {};
     vendor_config.mipi_config.dsi_bus = bus;

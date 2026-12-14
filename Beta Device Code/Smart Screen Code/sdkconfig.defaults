@@ -1,0 +1,27 @@
+# HeartBridge smart screen: settings on top of ESP-IDF's defaults. PlatformIO builds sdkconfig.screen1 and
+# sdkconfig.screen2 from this file: delete those to apply a change made here.
+
+# Runs on any ESP32-P4 rev 3.x (the default is 3.1 and up). Boards with a rev 1.x chip build with board = esp32-p4,
+# which ignores this, see README.md
+CONFIG_ESP32P4_REV_MIN_300=y
+
+# Room for the main loop's commands
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# 1 ms ticks, so the main loop (src/main.cpp) can run every millisecond
+CONFIG_FREERTOS_HZ=1000
+
+# PSRAM holds the frame buffer, the image under the text and the JPEG buffers
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# Long file names on the SD card, such as kneelFailure.jpg
+CONFIG_FATFS_LFN_HEAP=y
+
+# Bigger app partition, see partitions.csv. The board's flash is at least 16 MB
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# This project's path has spaces, which break the -fmacro-prefix-map flags this option adds
+CONFIG_COMPILER_HIDE_PATHS_MACROS=n

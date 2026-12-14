@@ -1,0 +1,162 @@
+# Limits for run_bench.py. A METRIC passes when min <= value <= max; leave min or max empty for no bound.
+# Values can be decimal or 0x hex. Metrics not listed here are recorded in the results but not judged.
+# Unity's asserts on the board check the hard facts; these limits judge the numbers, so tune them here without
+# reflashing. Datasheet figures are from the STM32G431xx datasheet (DS12589) unless the note says otherwise.
+test,metric,min,max,unit,note
+test_00_identity,dev_id,0x468,0x468,hex,STM32G431/G441 (DBGMCU_IDCODE)
+test_00_identity,flash_kb,128,128,KB,STM32G431VB
+test_00_identity,package,2,2,code,LQFP100 (LL_UTILS_PACKAGETYPE_LQFP100)
+test_00_identity,rdp,0xAA,0xAA,hex,readout protection level 0
+test_00_identity,nswboot0,1,1,bit,BOOT0 comes from the BOOT0 button
+test_00_identity,iwdg_sw,1,1,bit,the watchdog only starts if firmware starts it
+test_00_identity,sysclk_hz,170000000,170000000,Hz,PLL at 170 MHz from the 8 MHz crystal (src/system_clock.cpp)
+test_01_clocks,sysclk_hz,170000000,170000000,Hz,
+test_01_clocks,pclk1_hz,170000000,170000000,Hz,FDCAN's clock: motor.cpp's bit timing assumes it
+test_01_clocks,pclk2_hz,170000000,170000000,Hz,
+test_01_clocks,hse_startup_us,,10000,us,"8 MHz crystals typically start in 1-5 ms; slower means low drive margin (ST AN2867)"
+test_01_clocks,hse_div32_hz,249975,250025,Hz,exactly 250 kHz unless the PLL multipliers are wrong (+/-100 ppm for measurement)
+test_01_clocks,hsi16_hz,15760000,16240000,Hz,"factory-trimmed HSI, about +/-1% at room temperature; off by more means the crystal or the HSI is wrong"
+test_01_clocks,lsi_hz,29500,34000,Hz,LSI datasheet range
+test_02_power_adc,vdda_v,3.20,3.40,V,the 3.3 V rail through FB1
+test_02_power_adc,vbat_v,3.10,3.50,V,VBAT (pin 6) is on the same 3.3 V rail
+test_02_power_adc,vbat_vs_vdda_pct,,3,%,two ADC paths to the same rail should agree
+test_02_power_adc,vrefint_noise_lsb,,4,LSB,standard deviation of 256 VREFINT readings
+test_02_power_adc,die_temp_c,5,70,C,a board on a bench
+test_03_memory,ram_tested_bytes,16384,,bytes,most of the 32 KB is free in this test
+test_03_memory,ram_data_bus_errors,0,0,count,
+test_03_memory,ram_address_errors,0,0,count,
+test_03_memory,ram_march_errors,0,0,count,
+test_04_faults,lsi_hz,29500,34000,Hz,LSI datasheet range
+test_04_faults,iwdg_timeout_ms,85,115,ms,100 ms at 32 kHz; the LSI's range gives about 94-108 ms
+test_04_faults,iwdg_timeout_error_pct,-5,5,%,measured timeout vs the one worked out from the measured LSI
+test_04_faults,fault_bfar,0x60000000,0x60000000,hex,the reserved address the test reads
+test_05_pins,pins_tested,59,59,count,
+test_05_pins,pins_stuck_low,0,0,count,
+test_05_pins,pins_stuck_high,0,0,count,
+test_05_pins,shorted_pairs_low,0,0,count,
+test_05_pins,shorted_pairs_high,0,0,count,
+test_05_pins,status_led_ok,1,1,bit,
+test_05_pins,fault_led_ok,1,1,bit,
+test_06_fdcan,classic_frames_ok,3000,3000,count,
+test_06_fdcan,fd_frames_ok,3000,3000,count,
+test_06_fdcan,fd_brs_frames_ok,3000,3000,count,
+test_06_fdcan,brs_speedup,3,,x,"64 data bytes at 5 Mbps instead of 1 Mbps: about 4x, the arbitration phase stays at 1 Mbps"
+test_06_fdcan,tx_error_count,0,0,count,
+test_06_fdcan,rx_error_count,0,0,count,
+test_06_fdcan,bus_off,0,0,bit,
+test_07_pwm,pwm25_frequency_hz,24750,25250,Hz,HMI.cpp's 25 kHz
+test_07_pwm,pwm50_frequency_hz,24750,25250,Hz,
+test_07_pwm,pwm75_frequency_hz,24750,25250,Hz,
+test_07_pwm,pwm25_duty_pct,23,27,%,
+test_07_pwm,pwm50_duty_pct,48,52,%,
+test_07_pwm,pwm75_duty_pct,73,77,%,
+test_07_pwm,pwm100_steady_high,1,1,bit,HMI.cpp runs the lasers at 100%
+test_07_pwm,disabled_steady_low,1,1,bit,HMI::disable_lasers()
+test_08_usb_cdc,usb_bytes_echoed,65536,65536,bytes,
+test_08_usb_cdc,usb_echo_bytes_ok,65536,65536,bytes,checked by run_bench.py
+test_08_usb_cdc,usb_echo_kib_per_s,50,,KiB/s,"USB full speed; record the first boards' values, then tighten"
+test_08_usb_cdc,crs_sync_ok,1,1,bit,HSI48 trimmed from the host's start-of-frame packets
+test_08_usb_cdc,crs_sync_errors,0,0,bit,
+test_10_board_signals,pgood,1,1,bit,the 5 V buck's (U4) power-good
+test_10_board_signals,output_pull_downs_ok,3,3,count,"R26, R17, R30 (10k) beat the ~40k internal pull-up"
+test_10_board_signals,go_button_rise_ms,1,10,ms,"C14 (0.1 uF) through the 25-55k internal pull-up: about 2-5 ms. Microseconds means no capacitor or no trace"
+test_10_board_signals,stop_button_rise_ms,1,10,ms,"C10, as Go"
+test_10_board_signals,hinge_inputs_tested,12,12,count,
+test_10_board_signals,hinge_stuck_low,0,0,count,
+test_10_board_signals,hinge_stuck_high,0,0,count,
+test_10_board_signals,pmm_rst_free,1,1,bit,
+test_10_board_signals,can_rxd_idle_high,1,1,bit,U8 drives RXD recessive
+test_11_i2c3_bus,scl_pull_up,1,1,bit,R16 (2.2k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,sda_pull_up,1,1,bit,R22 (2.2k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,scl_rise_ns,,1000,ns,"I2C standard mode allows 1000 ns; 2.2k with ~50 pF is ~100 ns"
+test_11_i2c3_bus,sda_rise_ns,,1000,ns,
+test_11_i2c3_bus,scl_hz_from_timingr,,,Hz,"not judged: the formula leaves out the sync and rise times, so the bus runs a little slower. The PMM35 needs 100 kHz or less"
+test_11_i2c3_bus,bus_idle_high,1,1,bit,
+test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with the PMM port empty
+test_11_i2c3_bus,imu_u5_found,1,1,bit,0x6B
+test_11_i2c3_bus,imu_u6_found,1,1,bit,0x6A
+test_12_imus,u5_who_am_i,0x70,0x70,hex,LSM6DSV16X
+test_12_imus,u6_who_am_i,0x70,0x70,hex,LSM6DSV16X
+test_12_imus,u5_first_rotation_ms,,200,ms,sensing.cpp's IMU_FIRST_READ_TIMEOUT_MS
+test_12_imus,u6_first_rotation_ms,,200,ms,
+test_12_imus,u5_failed_reads,0,0,count,
+test_12_imus,u6_failed_reads,0,0,count,
+test_12_imus,u5_accel_magnitude_g,0.95,1.05,g,"1 g at rest, with room for the zero-g offset and sensitivity tolerance"
+test_12_imus,u6_accel_magnitude_g,0.95,1.05,g,
+test_12_imus,u5_gyro_offset_dps,,5,dps,zero-rate level at rest
+test_12_imus,u6_gyro_offset_dps,,5,dps,
+test_12_imus,u5_rotation_vectors,1,,count,
+test_12_imus,u6_rotation_vectors,1,,count,
+test_12_imus,u5_rotation_norm_error,,0.02,,a unit quaternion
+test_12_imus,u6_rotation_norm_error,,0.02,,
+test_13_can_transceiver,classic_round_trips,5,5,count,every frame reached the acknowledge slot through U8
+test_13_can_transceiver,fd_round_trips,5,5,count,
+test_13_can_transceiver,fd_brs_round_trips,5,5,count,with the 5 Mbps data phase
+test_13_can_transceiver,classic_bit_errors,0,0,count,
+test_13_can_transceiver,fd_bit_errors,0,0,count,
+test_13_can_transceiver,fd_brs_bit_errors,0,0,count,
+test_13_can_transceiver,classic_data_phase_errors,0,0,count,
+test_13_can_transceiver,fd_data_phase_errors,0,0,count,
+test_13_can_transceiver,fd_brs_data_phase_errors,0,0,count,
+test_13_can_transceiver,standby_bit_errors,5,5,count,standby (PD3 high) stops U8 driving the bus
+test_13_can_transceiver,standby_round_trips,0,0,count,
+test_13_can_transceiver,standby_frames_on_txd,5,5,count,each standby frame's attempt showed on TXD (PD1)
+test_13_can_transceiver,standby_rxd_low_samples,0,0,count,RXD (PD0) steady high in standby
+test_13_can_transceiver,standby_pin_low_samples,0,0,count,the standby pin (PD3) stayed high
+test_13_can_transceiver,standby_spaced_round_trips,0,0,count,the same 1 ms apart; its error counts are only recorded
+test_13_can_transceiver,standby_spaced_rxd_low_samples,0,0,count,
+test_13_can_transceiver,standby_spaced_pin_low_samples,0,0,count,
+test_13_can_transceiver,bus_off,0,0,bit,
+test_20_buttons,go_led_ok,1,1,bit,
+test_20_buttons,stop_led_ok,1,1,bit,
+test_20_buttons,leds_off_ok,1,1,bit,
+test_20_buttons,go_reads_when_enabled,1,1,bit,
+test_20_buttons,go_ignored_when_disabled,1,1,bit,Q3 switches the button's ground
+test_20_buttons,stop_reads_when_enabled,1,1,bit,
+test_20_buttons,stop_ignored_when_disabled,1,1,bit,Q2 switches the button's ground
+test_20_buttons,go_release_seen,1,1,bit,
+test_20_buttons,stop_release_seen,1,1,bit,
+test_20_buttons,both_held_seen,1,1,bit,
+test_21_lasers,off_pin_high_samples,0,0,count,
+test_21_lasers,on_pin_high_samples,1000,1000,count,HMI.cpp's 100% duty: steady high
+test_21_lasers,lasers_off_ok,1,1,bit,
+test_21_lasers,lasers_on_ok,1,1,bit,
+test_21_lasers,lasers_off_again_ok,1,1,bit,
+test_22_moteus,supply_voltage_v,19,29.5,V,"the PMM35: its 7S battery (21 to 29.4 V) or wall supply (19 to 24 V), or a bench supply in that range"
+test_22_moteus,startup_fault,0,0,code,
+test_22_moteus,reply_rate_hz,95,101,Hz,"motor.cpp's 100 Hz command loop, a reply to each command"
+test_22_moteus,max_reply_gap_ms,,30,ms,"3 command periods; motor.cpp tolerates 200 ms"
+test_22_moteus,not_position_mode_replies,0,0,count,
+test_22_moteus,fault_replies,0,0,count,
+test_22_moteus,position_span_rot,,0.01,rot,holding still
+test_22_moteus,max_speed_rps,,0.1,rot/s,holding still
+test_22_moteus,min_supply_voltage_v,19,,V,
+test_22_moteus,tx_error_count,0,0,count,FDCAN1's error counters after the run
+test_22_moteus,rx_error_count,0,0,count,
+test_22_moteus,stall_reported,1,1,bit,motor::get_last_error() after 300 ms without commands
+test_22_moteus,watchdog_tripped,1,1,bit,the moteus's position timeout (servo.default_timeout_s)
+test_22_moteus,recovery_ms,,500,ms,"motor.cpp's stop, then position mode again"
+test_23_screens,images_ok,12,12,count,every image in HMI.h's IMAGE_LIST
+test_23_screens,audio_prompts_ok,9,9,count,every prompt in HMI.h's AUDIO_PROMPT_LIST
+test_23_screens,audio_length_mismatches,0,0,count,both SD cards hold the same files
+test_23_screens,slowest_audio_reply_ms,,1000,ms,AUD to both screens until both replied
+test_23_screens,missing_image_reported,1,1,bit,ERR NOFILE comes back as ERROR_UNKNOWN_IMAGE
+test_23_screens,image_ok,1,1,bit,
+test_23_screens,audio_ok,1,1,bit,
+test_23_screens,sides_ok,1,1,bit,each screen shows its own side's images
+test_23_screens,timer_ok,1,1,bit,
+test_23_screens,voltage_ok,1,1,bit,
+test_24_pmm,init_ms,,5000,ms,pmm.cpp's 2.5 s quiet after power-up plus two reads
+test_24_pmm,ready,1,1,bit,
+test_24_pmm,wall_connected,1,1,bit,
+test_24_pmm,battery_present,1,1,bit,
+test_24_pmm,battery_v,25.2,29.5,V,"7S, from sensing.cpp's 25.2 V threshold to full (29.4 V)"
+test_24_pmm,pmm_errors,0,0,hex,the PMM's Error() bits (Spec 5.2 Table 11)
+test_24_pmm,battery_check_ok,1,1,bit,
+test_24_pmm,off_wall_seen,1,1,bit,what takes main out of WAIT
+test_24_pmm,on_wall_seen,1,1,bit,
+test_25_full_startup,ticks,700,760,count,"15 s of 20 ms ticks: 750"
+test_25_full_startup,tick_errors,0,0,count,
+test_25_full_startup,off_wall_ticks,0,0,count,
+test_25_full_startup,tick_overruns,0,0,count,
+test_25_full_startup,max_tick_work_us,,20000,us,main.cpp's LOOP_TICK_MS

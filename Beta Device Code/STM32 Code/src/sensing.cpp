@@ -48,14 +48,21 @@ constexpr bool KNEEL_FAILURE_ENFORCED = true;
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;
 const char* const IMU_NAMES[IMU_COUNT] = {"U5", "U6"};
-// Accelerometer, gyro and game rotation vector (SFLP) rate. Must be faster than the main loop's tick so each read gets
-// a fresh sample. The SFLP runs at 15, 30, 60, 120, 240 or 480 Hz
+// Accelerometer and gyro rate. Must be faster than the main loop's tick so each read gets a fresh sample
 constexpr float IMU_ODR_HZ = 120.0f;
+// Game rotation vector (SFLP) rate. Every one is batched into the FIFO and read out (7 bytes, two transactions), so
+// this sets most of the IMUs' I2C3 traffic, which collides now and then with the PMM35's and the battery's (pmm.h).
+// Must be faster than the main loop's tick so each read gets a fresh one. The SFLP runs at 15, 30, 60, 120, 240 or
+// 480 Hz
+constexpr float SFLP_ODR_HZ = 30.0f;
 constexpr int32_t IMU_ACCEL_FULL_SCALE_G = 4;
 constexpr int32_t IMU_GYRO_FULL_SCALE_DPS = 2000;
 // I2C3 is J11's SMBus too, so the PMM35 and its battery are on it whenever J11 is plugged in: their 10 to 100 kHz
-// (PMM35 Spec 3.5), not the IMUs' 400 kHz
-constexpr uint32_t IMU_I2C_CLOCK_HZ = 100000;
+// (PMM35 Spec 3.5), not the IMUs' 400 kHz. Half that, since its pull-ups are weak for SMBus 1.1: the main board's 22k
+// (R16, R22) in parallel with the PMM35's own 10k, 6.9k in all, at least the 6.8k RRC asks for (Spec 6.3). Their edges
+// take one to two microseconds, more than standard mode's 1 us at 100 kHz. Wire rounds this up to 100 kHz's standard
+// mode, so platformio.ini's I2C_TIMING_SM sets standard mode's timing to 50 kHz
+constexpr uint32_t IMU_I2C_CLOCK_HZ = 50000;
 constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits this long for each IMU's first game rotation vector
 constexpr uint8_t IMU_WHO_AM_I = 0x70;  // LSM6DSV16X's WHO_AM_I register value
 constexpr uint8_t SFLP_GAME_ROTATION_TAG = 0x13;  // FIFO tag of a game rotation vector sample
@@ -77,13 +84,14 @@ constexpr float IMU_MOUNT_TOLERANCE = 0.02f;  // most the axes may be off unit l
 constexpr float TILT_BASELINE_SEC = 1.0f;  // seconds of reads after reset_kneel_failure_checks() averaged into the baseline
 
 // Shove, see Shove
-constexpr float SHOVE_RECENT_WINDOW_SEC = 0.1f;  // about 5 reads, smooths out single-read noise but keeps a push of 0.1-0.3 s
+// 2 reads at the 20 Hz main loop: smooths out single-read noise but keeps a push of 0.1-0.3 s
+constexpr float SHOVE_RECENT_WINDOW_SEC = 0.1f;
 // Two compressions, a whole number so their shaking cancels out of the gravity (plus slow lean) average
 constexpr float SHOVE_GRAVITY_WINDOW_SEC = 2.0f * 60.0f / motor::COMPRESSIONS_PER_MIN;
 // The shove's averages run on their own clock, where a wait between reads (e.g. a pause) counts as at most this long. So
 // the averages carry on from the last reads, instead of starting over from the first few shaken ones
 constexpr float SHOVE_MAX_GAP_SEC = 0.25f;
-// Reads kept for the shove's averages: SHOVE_GRAVITY_WINDOW_SEC at the 50 Hz main loop is about 55, with room to spare
+// Reads kept for the shove's averages: SHOVE_GRAVITY_WINDOW_SEC at the 20 Hz main loop is about 22, with room to spare
 constexpr size_t SHOVE_WINDOW_CAPACITY = 128;
 
 // One read in the shove's window
@@ -168,7 +176,7 @@ bool _read_imu(int index) {
 }
 
 
-// Start an IMU: accelerometer, gyro and game rotation vector at IMU_ODR_HZ, the game rotation vector batched into the
+// Start an IMU: accelerometer and gyro at IMU_ODR_HZ, the game rotation vector at SFLP_ODR_HZ, batched into the
 // FIFO. Then wait for its first game rotation vector, so a dead IMU fails init here instead of at zeroing
 ErrorCode _init_imu(int index) {
     LSM6DSV16XSensor& imu = *_imus[index];
@@ -186,7 +194,7 @@ ErrorCode _init_imu(int index) {
     status |= imu.Set_G_FS(IMU_GYRO_FULL_SCALE_DPS);
     status |= imu.Set_X_ODR(IMU_ODR_HZ);
     status |= imu.Set_G_ODR(IMU_ODR_HZ);
-    status |= imu.Set_SFLP_ODR(IMU_ODR_HZ);
+    status |= imu.Set_SFLP_ODR(SFLP_ODR_HZ);
     status |= imu.Enable_Rotation_Vector();
     status |= imu.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE);
     if (status != LSM6DSV16X_OK) {

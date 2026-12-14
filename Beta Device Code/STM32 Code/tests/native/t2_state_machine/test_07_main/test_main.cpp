@@ -2,7 +2,7 @@
 // Tier 2 (the state machine on whole-module fakes): main.cpp, the CPR machine's state machine, with actuation, HMI,
 // sensing and motor faked whole (with_main.h). Ported from the Pi's test_main.py. Dropped with the hardware: the
 // pigpio daemon, pygame's event pump, and the log files (the beta device only prints). The fake clock moves 1 ms per
-// pass of main's loop, so a tick is 20 ms
+// pass of main's loop, so a tick is 50 ms
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_main.h"
@@ -11,7 +11,7 @@ using fake::Result;
 
 namespace {
 
-constexpr uint32_t TICK_MS = 20;
+constexpr uint32_t TICK_MS = 50;
 
 std::optional<ErrorCode> run_ticks(uint32_t ticks) {
     return run_main_ms(ticks * TICK_MS);
@@ -856,13 +856,14 @@ void test_main_doesnt_wait_after_a_tick_that_overran() {
     std::vector<uint32_t> zeroing_ms;
     fake::modules.zeroing = [&zeroing_ms] {
         zeroing_ms.push_back(fake::now_ms);
-        fake::now_ms += 30;  // a 30 ms zeroing tick
+        fake::now_ms += TICK_MS + 10;  // a zeroing tick 10 ms longer than a tick
         return ErrorCode::NORMAL_OPERATION;
     };
-    run_main_ms(600);
+    run_main_ms(30 * TICK_MS);  // through the startup states, then several zeroing ticks
     TEST_ASSERT_TRUE(zeroing_ms.size() > 5);
     for (size_t i = 1; i < zeroing_ms.size(); i++) {
-        TEST_ASSERT_EQUAL_UINT32(30 + 1, zeroing_ms[i] - zeroing_ms[i - 1]);  // the overrun plus one pass, no wait
+        // The overrun plus one pass, no wait
+        TEST_ASSERT_EQUAL_UINT32(TICK_MS + 10 + 1, zeroing_ms[i] - zeroing_ms[i - 1]);
     }
 }
 
@@ -876,12 +877,12 @@ void test_main_status_led_blinks_while_the_loop_runs() {
 }
 
 void test_main_motor_screens_and_pmm_are_serviced_on_every_pass() {
-    // The fake motor::update() is the clock, so a tick of 20 ms is 20 passes: one per millisecond of the tick
+    // The fake motor::update() is the clock, so a tick of 50 ms is 50 passes: one per millisecond of the tick
     run_ticks(3);
     TEST_ASSERT_EQUAL_UINT32(3 * TICK_MS, fake::now_ms);
     // The PMM's polling too, on every pass (but the last, which stopped inside the fake motor::update())
     TEST_ASSERT_EQUAL(3 * TICK_MS - 1, fake::modules.pmm_updates);
-    TEST_ASSERT_EQUAL_UINT32(20, LOOP_TICK_MS);
+    TEST_ASSERT_EQUAL_UINT32(50, LOOP_TICK_MS);
 }
 
 int main() {

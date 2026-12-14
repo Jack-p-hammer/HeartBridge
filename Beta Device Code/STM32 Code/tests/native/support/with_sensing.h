@@ -14,7 +14,7 @@
 using sensing::Vec3;
 
 constexpr float GRAVITY_MPS2 = 9.80665f;
-constexpr uint32_t TICK_MS = 20;  // main.cpp's loop tick, how often read_sensors() is called
+constexpr uint32_t TICK_MS = 50;  // main.cpp's loop tick, how often read_sensors() is called
 
 inline void reset_sensing() {
     for (sensing::ImuState& state : sensing::_imu_states) {

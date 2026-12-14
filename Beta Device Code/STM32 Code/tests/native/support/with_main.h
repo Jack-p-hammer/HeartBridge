@@ -7,7 +7,7 @@
 // starts straight away), zeroing never finishes and the plunger never gets home.
 //
 // The fake motor::update() is the clock: main.cpp calls it on every pass of its loop (_service()), and each call moves
-// the fake clock on 1 ms, so a 20 ms tick is 20 passes. Once the clock reaches fake::modules.stop_at_ms it throws
+// the fake clock on 1 ms, so a 50 ms tick is 50 passes. Once the clock reaches fake::modules.stop_at_ms it throws
 // StopMainLoop, which is how run_main_ms() gets out of the loop that never returns
 #pragma once
 

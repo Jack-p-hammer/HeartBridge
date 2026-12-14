@@ -6,7 +6,7 @@
 // current.
 //
 // Like motor.cpp: init() once (blocking, it waits for the PMM to answer), then update() on every pass of the main loop.
-// update() makes at most one SMBus transaction per call (about 0.5 ms at 100 kHz), at most one every SLOT_MS.
+// update() makes at most one SMBus transaction per call (about 1 ms at 50 kHz), at most one every SLOT_MS.
 // The PMM and battery are what keep the device powered, so losing either aborts: init() fails if one doesn't answer,
 // and once one stops answering, get_last_error() reports ERROR_PMM_FAILURE (main checks it every tick). The PMM's own
 // Error() bits only show in get_status(), which sensing::battery_check() reads the battery's voltage from.

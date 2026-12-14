@@ -66,11 +66,11 @@ test_10_board_signals,hinge_stuck_low,0,0,count,
 test_10_board_signals,hinge_stuck_high,0,0,count,
 test_10_board_signals,pmm_rst_free,1,1,bit,
 test_10_board_signals,can_rxd_idle_high,1,1,bit,U8 drives RXD recessive
-test_11_i2c3_bus,scl_pull_up,1,1,bit,R16 (2.2k); DNP in the main board's KiCad files on main
-test_11_i2c3_bus,sda_pull_up,1,1,bit,R22 (2.2k); DNP in the main board's KiCad files on main
-test_11_i2c3_bus,scl_rise_ns,,1000,ns,"I2C standard mode allows 1000 ns; 2.2k with ~50 pF is ~100 ns"
-test_11_i2c3_bus,sda_rise_ns,,1000,ns,
-test_11_i2c3_bus,scl_hz_from_timingr,,,Hz,"not judged: the formula leaves out the sync and rise times, so the bus runs a little slower. The PMM35 needs 100 kHz or less"
+test_11_i2c3_bus,scl_pull_up,1,1,bit,R16 (22k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,sda_pull_up,1,1,bit,R22 (22k); DNP in the main board's KiCad files on main
+test_11_i2c3_bus,scl_rise_ns,,6000,ns,"22k alone, timed to the pin reading high: about 4300 ns (2.2k gave 429). Well inside the 10 us SCL low and high times at 50 kHz; the PMM35's 10k in parallel speeds it up 3x"
+test_11_i2c3_bus,sda_rise_ns,,6000,ns,
+test_11_i2c3_bus,scl_hz_from_timingr,,50000,Hz,"platformio.ini's I2C_TIMING_SM: 49883. The formula leaves out the sync and rise times, so the bus runs slower: test_25_full_startup times SCL on the pin"
 test_11_i2c3_bus,bus_idle_high,1,1,bit,
 test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with the PMM port empty
 test_11_i2c3_bus,imu_u5_found,1,1,bit,0x6B
@@ -165,8 +165,43 @@ test_24_pmm,pmm_errors,0,0,hex,the PMM's Error() bits (Spec 5.2 Table 11)
 test_24_pmm,battery_check_ok,1,1,bit,
 test_24_pmm,off_wall_seen,1,1,bit,what takes main out of WAIT
 test_24_pmm,on_wall_seen,1,1,bit,
-test_25_full_startup,ticks,700,760,count,"15 s of 20 ms ticks: 750"
+test_25_full_startup,scl_hz,10000,50000,Hz,"SCL timed on the pin: sensing.cpp's 50 kHz at most, for the 22k pull-ups. The PMM35's SMBus runs at 10 to 100 kHz (Spec 3.5)"
+test_25_full_startup,scl_periods_timed,100,,count,a 16-byte read has 152
+test_25_full_startup,ticks,280,305,count,"15 s of 50 ms ticks: 300"
 test_25_full_startup,tick_errors,0,0,count,
 test_25_full_startup,off_wall_ticks,0,0,count,
 test_25_full_startup,tick_overruns,0,0,count,
-test_25_full_startup,max_tick_work_us,,20000,us,main.cpp's LOOP_TICK_MS
+test_25_full_startup,max_tick_work_us,,50000,us,main.cpp's LOOP_TICK_MS
+test_26_i2c3_soak,polled_ticks,1710,1805,count,"90 s of 50 ms ticks: 1800"
+test_26_i2c3_soak,polled_transactions,,,count,
+test_26_i2c3_soak,polled_failed_nack,,,count,"not judged: recorded to see how often, see the test"
+test_26_i2c3_soak,polled_failed_arlo,,,count,"not judged: lost arbitration to the PMM35 or the battery can happen on a sound bus"
+test_26_i2c3_soak,polled_failed_berr,,,count,"not judged: a misplaced START or STOP, a glitch on SCL or SDA"
+test_26_i2c3_soak,polled_failed_timeout,,,count,"not judged: Wire's 100 ms timeout, see stuck_events"
+test_26_i2c3_soak,polled_failed_other,,,count,not judged
+test_26_i2c3_soak,polled_bad_vectors,0,0,count,"NaN, infinite or too long, from a transaction Wire called fine"
+test_26_i2c3_soak,polled_bad_tags,0,0,count,only game rotation vectors are batched
+test_26_i2c3_soak,polled_bad_accel,0,0,count,not 0.5 to 1.5 g with the board still
+test_26_i2c3_soak,polled_fifo_overruns,0,0,count,
+test_26_i2c3_soak,polled_rotation_vectors,1,,count,about 1.5 per IMU per tick at 30 Hz
+test_26_i2c3_soak,polled_stuck_events,,,count,"not judged: see freed_by_waiting, freed_by_restart and not_freed"
+test_26_i2c3_soak,polled_freed_by_waiting,,,count,waiting out the SMBus 35 ms timeout freed it
+test_26_i2c3_soak,polled_freed_by_restart,,,count,restarting Wire freed it
+test_26_i2c3_soak,polled_not_freed,0,0,count,neither freed it: the phase ended there
+test_26_i2c3_soak,polled_pmm_errors,0,0,count,
+test_26_i2c3_soak,unpolled_ticks,1710,1805,count,"90 s of 50 ms ticks: 1800"
+test_26_i2c3_soak,unpolled_transactions,,,count,
+test_26_i2c3_soak,unpolled_failed_nack,,,count,"not judged: recorded to see how often, see the test"
+test_26_i2c3_soak,unpolled_failed_arlo,,,count,"not judged: lost arbitration to the PMM35 or the battery can happen on a sound bus"
+test_26_i2c3_soak,unpolled_failed_berr,,,count,"not judged: a misplaced START or STOP, a glitch on SCL or SDA"
+test_26_i2c3_soak,unpolled_failed_timeout,,,count,"not judged: Wire's 100 ms timeout, see stuck_events"
+test_26_i2c3_soak,unpolled_failed_other,,,count,not judged
+test_26_i2c3_soak,unpolled_bad_vectors,0,0,count,"NaN, infinite or too long, from a transaction Wire called fine"
+test_26_i2c3_soak,unpolled_bad_tags,0,0,count,only game rotation vectors are batched
+test_26_i2c3_soak,unpolled_bad_accel,0,0,count,not 0.5 to 1.5 g with the board still
+test_26_i2c3_soak,unpolled_fifo_overruns,0,0,count,
+test_26_i2c3_soak,unpolled_rotation_vectors,1,,count,about 1.5 per IMU per tick at 30 Hz
+test_26_i2c3_soak,unpolled_stuck_events,,,count,"not judged: see freed_by_waiting, freed_by_restart and not_freed"
+test_26_i2c3_soak,unpolled_freed_by_waiting,,,count,waiting out the SMBus 35 ms timeout freed it
+test_26_i2c3_soak,unpolled_freed_by_restart,,,count,restarting Wire freed it
+test_26_i2c3_soak,unpolled_not_freed,0,0,count,neither freed it: the phase ended there

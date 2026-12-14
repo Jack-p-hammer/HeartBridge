@@ -48,8 +48,8 @@ void test_timing_constants_fit_the_watchdog_and_lost_frame_gaps() {
     TEST_ASSERT_TRUE(3 * COMMAND_PERIOD_MS < 100);
     // A lost frame or a stop's round trip is tolerated
     TEST_ASSERT_TRUE(motor::MOTOR_RESPONSE_TOLERANCE_MS >= 5 * COMMAND_PERIOD_MS);
-    // The history covers more than the 20 ms main loop tick between get_states_since() calls
-    TEST_ASSERT_TRUE(motor::STATE_HISTORY_LENGTH * COMMAND_PERIOD_MS > 2 * 20);
+    // The history covers more than the 50 ms main loop tick between get_states_since() calls
+    TEST_ASSERT_TRUE(motor::STATE_HISTORY_LENGTH * COMMAND_PERIOD_MS > 2 * 50);
 }
 
 void test_torque_limit_is_the_ideal_ball_screw_conversion() {

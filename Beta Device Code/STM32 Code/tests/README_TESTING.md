@@ -12,7 +12,7 @@ Each tier needs the one before it to pass on the same board.
 |---|---|---|---|---|
 | 0 | `real_hw/t0_mcu/` | The MCU board on the main board (its only power), nothing plugged into the main board's ports, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
 | 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_15` written, not yet run on hardware |
-| 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_25` written, not yet run on hardware |
+| 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_26` written, not yet run on hardware |
 
 `real_hw_t0` builds only `src/system_clock.cpp` from the firmware, so tier 0 still works when the rest of the firmware is broken. `real_hw` builds all of `src/` except `main.cpp`, so tier 1 and 2 tests can call the firmware's modules (`motor`, `sensing`, `HMI`, `screens`, `pmm`) from their own `setup()`.
 
@@ -50,7 +50,7 @@ The MCU board seated on the main board, the main board powered on its Battery IN
 | Test | What it checks | Needs you to |
 |---|---|---|
 | `test_10_board_signals` | Each main-board signal's idle level: the enables', laser's and RS485 driver enable's 10k pull-downs (R26, R17, R30, R19), the buttons' 0.1 uF filter capacitors (timed charging), the 12 hinge inputs and PMM_RST free of shorts, the 5 V buck's PGOOD, the CAN transceiver driving RXD | |
-| `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22) and rise times, its clock (at most 100 kHz for the PMM), and a scan that finds the two IMUs and nothing else | |
+| `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22, 22k) and rise times, its clock from TIMINGR (at most 50 kHz, for the pull-ups' slow edges), and a scan that finds the two IMUs and nothing else | |
 | `test_12_imus` | Both LSM6DSV16X IMUs set up as `sensing.cpp` does: WHO_AM_I, the game rotation vector, 1 g at rest, the gyro's offset, no failed reads | Leave the board still |
 | `test_13_can_transceiver` | FDCAN1 through the CAN transceiver (U8) and back at 1 Mbps / 5 Mbps: with no other node every frame should reach the acknowledge slot intact, and none should in standby (PD3) | |
 | `test_14_rs485_transceiver` | The screens' RS485 link up to the bus: USART2 and hardware DE as `screens.cpp` sets them up, one of its frames traced on TX (PD5) and DE (PD4) (bit time, DE high around the frame), then the transceiver (U7) driving A/B from GPIO. U7's DE and /RE are tied, so it can't read its own frames back | Read A - B on a multimeter (red on the RS485_A test point, black on RS485_B) and answer 3 questions |
@@ -58,7 +58,7 @@ The MCU board seated on the main board, the main board powered on its Battery IN
 
 ## Tier 2 tests
 
-Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` says which before it starts (see each test's `// Needs:` line). The tier takes about 10 min, mostly answering questions and swapping hardware.
+Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` says which before it starts (see each test's `// Needs:` line). The tier takes about 13 min, mostly answering questions and swapping hardware, plus `test_26`'s 3 min soak.
 
 | Test | What it checks | Needs you to |
 |---|---|---|
@@ -67,7 +67,8 @@ Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` 
 | `test_22_moteus` | `motor.cpp` with the real moteus: the startup stop, 5 s of the 100 Hz command loop (a reply to every command, position mode, holding still, no CAN errors), and the moteus's watchdog tripping when the loop stalls and `motor.cpp` recovering from it. The motor is energized but doesn't move | |
 | `test_23_screens` | Both screens through `HMI.cpp`: the pings, every image and audio prompt in `HMI.h` on both SD cards, a missing image reported as `ERROR_UNKNOWN_IMAGE`. Each screen on its own (its card holds its side's images, its LCD, speaker and RS485) is the screens' own tests, `Smart Screen Code/tests/README_TESTING.md`: run those first. With `--screen 1` or `2`, that screen alone (see Running) | Answer 5 questions about what the screens show and play, one about each screen showing its own side's images |
 | `test_24_pmm` | The PMM35 and battery through `pmm.cpp` and `sensing.cpp`: `pmm::init()`, every status value, the battery check, and the wall flag following the wall supply | Unplug the PMM's wall supply and plug it back in |
-| `test_25_full_startup` | Everything together: `main.cpp`'s INIT_STARTUP in its order, then 15 s of its loop in WAIT with the per-tick checks and the IMUs read every tick (so they share I2C3 with the PMM as during CPR). No errors, and every tick's work done within its 20 ms | Plug in everything |
+| `test_25_full_startup` | Everything together: `main.cpp`'s INIT_STARTUP in its order, then I2C3's clock timed on SCL (10 to 50 kHz), then 15 s of its loop in WAIT with the per-tick checks and the IMUs read every tick (so they share I2C3 with the PMM as during CPR). No errors, and every tick's work done within its 50 ms | Plug in everything |
+| `test_26_i2c3_soak` | The IMUs read over I2C3 as `sensing.cpp` reads them, for 90 s with `pmm.cpp` polling the PMM35 and 90 s without, checking every one of Wire's results. Counts failed transactions by the I2C peripheral's error bits (lost arbitration, bus error, NACK, timeout; recorded, not judged: the PMM35 and the battery are bus masters too). A stuck bus is traced (which line is held low) and freed by waiting out the SMBus 35 ms timeout, then by restarting Wire; one neither frees fails it, as does bad data from transactions Wire called fine (NaN or too-long game rotation vectors, wrong FIFO tags, an accelerometer far from 1 g), which fails it. For `test_25`'s NaN tilt from U6 | Plug in the PMM35 with its battery and wall supply. Leave the board still |
 
 ## Running
 
@@ -79,10 +80,10 @@ python tests/host/run_bench.py --tier 0                  # every tier 0 test
 python tests/host/run_bench.py --only test_00_identity   # one test (or several, comma-separated)
 python tests/host/run_bench.py --tier 0 --port /dev/cu.usbmodem14203   # if it can't pick the ST-LINK's port
 python tests/host/run_bench.py --tier 2                  # pauses before each test for its hardware
-python tests/host/run_bench.py --only test_23_screens --screen 1   # smart screen 1 alone
+python tests/host/run_bench.py --only test_23_screens --screen 1   # talk to smart screen 1 only, both plugged in
 ```
 
-`--screen 1` or `--screen 2` runs the screen tests (`test_23_screens`, `test_25_full_startup`) with that smart screen alone, for when only one is plugged in. It builds every test with `-D BENCH_SCREEN=<n>` (through `PLATFORMIO_BUILD_FLAGS`), and those tests call `screens::use_only(n)`: the firmware pings and commands that screen only. `test_23` then asks about that screen, and skips the pair's checks (both cards' prompts the same length). The results CSV gets a `setting,screen` row, and `test_23` a `screens_in_use` metric, so a one-screen run isn't mistaken for a two-screen one. Switching `--screen` on or off rebuilds everything once. Without it, both screens, as before.
+`--screen 1` or `--screen 2` runs the screen tests (`test_23_screens`, `test_25_full_startup`) talking to that smart screen only, for when the other can't answer yet (not flashed, or its card not loaded). **Keep both screens plugged into the RS485 ports anyway:** each screen carries one of the bus's two 120 Ohm terminators (R27 on the main board is DNP), so with one unplugged the bus has only one. The other screen only has to be connected, not answering. It builds every test with `-D BENCH_SCREEN=<n>` (through `PLATFORMIO_BUILD_FLAGS`), and those tests call `screens::use_only(n)`: the firmware pings and commands that screen only. `test_23` then asks about that screen, and skips the pair's checks (both cards' prompts the same length). The results CSV gets a `setting,screen` row, and `test_23` a `screens_in_use` metric, so a one-screen run isn't mistaken for a two-screen one. Switching `--screen` on or off rebuilds everything once. Without it, both screens, as before.
 
 `--list` also shows what each tier 1 and 2 test, and `test_08`, needs plugged in.
 

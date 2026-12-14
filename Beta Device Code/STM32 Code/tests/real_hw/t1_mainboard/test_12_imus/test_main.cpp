@@ -1,7 +1,7 @@
 // test_12_imus
 // Tier 1 (the MCU board on the main board): the two LSM6DSV16X IMUs, U5 (0x6B) and U6 (0x6A), on I2C3. Each is set up
-// as sensing.cpp sets it up (accelerometer and gyro at 120 Hz, 4 g and 2000 dps, the game rotation vector into the
-// FIFO), then read at rest:
+// as sensing.cpp sets it up (accelerometer and gyro at 120 Hz, 4 g and 2000 dps, the game rotation vector at 30 Hz
+// into the FIFO), then read at rest:
 // - WHO_AM_I, and that the game rotation vector starts within sensing.cpp's 200 ms
 // - the game rotation vector is a unit quaternion
 // - the accelerometer reads 1 g, whatever way the board lies; its noise is recorded
@@ -21,7 +21,8 @@
 namespace {
 
 // As sensing.cpp
-constexpr float IMU_ODR_HZ = 120.0f;
+constexpr float IMU_ODR_HZ = 120.0f;  // accelerometer and gyro
+constexpr float SFLP_ODR_HZ = 30.0f;  // the game rotation vector
 constexpr int32_t IMU_ACCEL_FULL_SCALE_G = 4;
 constexpr int32_t IMU_GYRO_FULL_SCALE_DPS = 2000;
 constexpr uint8_t IMU_WHO_AM_I = 0x70;
@@ -91,7 +92,7 @@ void _test_found_and_configured(int index) {
     status |= s.Set_G_FS(IMU_GYRO_FULL_SCALE_DPS);
     status |= s.Set_X_ODR(IMU_ODR_HZ);
     status |= s.Set_G_ODR(IMU_ODR_HZ);
-    status |= s.Set_SFLP_ODR(IMU_ODR_HZ);
+    status |= s.Set_SFLP_ODR(SFLP_ODR_HZ);
     status |= s.Enable_Rotation_Vector();
     status |= s.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE);
     TEST_ASSERT_EQUAL_INT_MESSAGE(LSM6DSV16X_OK, status, "configuration failed");

@@ -23,9 +23,9 @@
 
 namespace sensing {
 
-// Start I2C3, the IMUs' bus, at 100 kHz: it's J11's SMBus too, so the PMM35 and its battery are on it. Its own step, so
-// pmm::init() can run (and wait out the PMM's battery authentication) before init_sensors() talks to the IMUs.
-// Returns NORMAL_OPERATION
+// Start I2C3, the IMUs' bus, at 50 kHz (sensing.cpp's IMU_I2C_CLOCK_HZ): it's J11's SMBus too, so the PMM35 and its
+// battery are on it. Its own step, so pmm::init() can run (and wait out the PMM's battery authentication) before
+// init_sensors() talks to the IMUs. Returns NORMAL_OPERATION
 ErrorCode init_i2c3_bus();
 
 // Start both IMUs, check the IMU device axes, and take the rotary encoder's startup (absolute zero) position. Call

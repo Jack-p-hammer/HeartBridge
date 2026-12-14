@@ -11,7 +11,7 @@
 // Left out: the crystal (PF0, PF1), NRST, SWD and SWO (PA13, PA14, PB3), the ST-LINK's serial port (PA9, PA10), USB
 // (PA11, PA12), BOOT0 (PB8, pulled down by R7 and R8) and the LEDs (PB0, PB1), which have their own check. And the 14
 // pins the main board's circuits hold, which would read as stuck or shorted: the CAN transceiver's (PD0, PD1, PD3),
-// the RS485 transceiver's (PD4 to PD6), I2C3 with its 2.2k pull-ups (PC8, PC9), the buttons with their 0.1 uF filter
+// the RS485 transceiver's (PD4 to PD6), I2C3 with its 22k pull-ups (PC8, PC9), the buttons with their 0.1 uF filter
 // capacitors (PD8, PD9), the enables' and laser's 10k pull-downs (PB12 to PB14) and the 5 V buck's PGOOD (PE4).
 // Tier 1 checks those (test_10_board_signals, test_11_i2c3_bus, test_13_can_transceiver, test_14_rs485_transceiver,
 // test_15_rs485_drive). A short from one of them to a tested pin mostly still shows here, as that pin stuck at the

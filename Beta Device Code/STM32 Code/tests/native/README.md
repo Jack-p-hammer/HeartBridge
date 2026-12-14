@@ -95,7 +95,7 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - Against the PMM35 Specification Rev D: pmm.cpp's addresses and command codes (Tables 5, 6, 7, 10), ChargerStatus() and Error() bits (Tables 9, 11), flash setting steps, and the 20 ms flash wait pinned to the Spec's numbers. Bytes on the wire match the Spec's examples: writing CustomChargingCurrent() 2000 mA -> `66 60 D0 07`, a Read Word of InputVoltage() -> `12 3E 13 3E 49` = 18.75 V. Every poll is a Read Word to the Spec's address bytes. A read without its repeated start -> nothing read (the fake bus answers only a proper Read Word).
 
 ### t1_modules/test_04_sensing (57), from `test_sensing.py`
-- init_i2c3_bus(): I2C3 started within the PMM35's 10 to 100 kHz (the PMM port shares it), no IMU touched yet. init_sensors(): both IMUs started, the bus not restarted or reclocked, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rate faster than the main loop tick and equal to the SFLP's.
+- init_i2c3_bus(): I2C3 started within the PMM35's 10 to 100 kHz (the PMM port shares it), no IMU touched yet. init_sensors(): both IMUs started, the bus not restarted or reclocked, absolute zero captured. IMU missing, IMU configuration failure, first read failure, no motor reply -> ERROR_SENSOR_FAILURE. Doesn't need the frame still. IMU rates faster than the main loop tick: accelerometer and gyro at IMU_ODR_HZ, the game rotation vector at SFLP_ODR_HZ, one the SFLP runs at and no faster than the others.
 - IMU device axes: bad axes fail the check, sensing's are valid, the real mount turns readings into device axes.
 - read_imu(): acceleration and the latest quaternion. Any read failing -> failure.
 - Tilt maths: up is the world's z in the IMU's axes, independent of heading and quaternion sign. Angle between vectors, NaN -> NaN.
@@ -142,4 +142,4 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - PAUSE: holds at the zeroed position, Pause resumes after the audio, Next alone doesn't. Dual press -> RESET_DEVICE, which stays until the plunger is home, then WAIT. Failures route by their error.
 - KNEEL_FAILURE: retracts the plunger to the top every tick (so the next zeroing starts there), Next -> ALIGNMENT only once it's home, stays without Next, no ongoing monitoring. A retract failure -> ABORT.
 - CPR timer: holds while paused and resumes from the total, redraws only when the second changes, holds through a kneel failure and resumes, RESET_DEVICE zeroes it.
-- Loop timing: waits out each 20 ms tick, no wait after a tick that overran. The status LED blinks while the loop runs. Motor, screens and PMM serviced on every pass.
+- Loop timing: waits out each 50 ms tick, no wait after a tick that overran. The status LED blinks while the loop runs. Motor, screens and PMM serviced on every pass.

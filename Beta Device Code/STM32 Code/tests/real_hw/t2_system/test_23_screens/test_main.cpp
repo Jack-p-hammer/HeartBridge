@@ -12,12 +12,13 @@
 //   and the battery voltage on both
 // With run_bench.py --screen 1 or 2 (which builds with -D BENCH_SCREEN=<n>, see screens::use_only()), it's that screen
 // alone: the same checks on it, less the pair's (both cards' prompts the same length). For checking one screen's link
-// and SD card when the other isn't there.
+// and SD card when the other can't answer yet. The other stays plugged in: each screen carries one of the bus's two
+// terminators.
 //
 // Needs: both smart screens on the two RS485 ports, powered from the screens' two USB-C power ports, each with its
 // address set (1 and 2) and its SD card loaded with its side's images/ and audio/ (checked with the screens'
-// test_11_sd_files). A screen that's only just been powered needs a few seconds to boot. With --screen, only that
-// screen.
+// test_11_sd_files). A screen that's only just been powered needs a few seconds to boot. With --screen, still both
+// screens plugged in: each carries one of the bus's two terminators.
 #include <Arduino.h>
 #include <unity.h>
 

@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr uint32_t LOOP_TICK_MS = 20;  // 20ms per tick, 50 Hz
+constexpr uint32_t LOOP_TICK_MS = 50;  // 50 ms per tick, 20 Hz
 
 // Unfold animation frames, cycled every UNFOLD_FRAME_MS
 const HMI::Image UNFOLD_FRAMES[] = {HMI::Image::UNFOLD_1, HMI::Image::UNFOLD_2, HMI::Image::UNFOLD_3,

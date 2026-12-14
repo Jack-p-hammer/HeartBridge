@@ -97,7 +97,7 @@ void test_init_sensors_starts_both_imus_and_captures_absolute_zero() {
         TEST_ASSERT_TRUE(imu.rotation_vector_enabled);
         TEST_ASSERT_EQUAL_FLOAT(sensing::IMU_ODR_HZ, imu.accel_odr_hz);
         TEST_ASSERT_EQUAL_FLOAT(sensing::IMU_ODR_HZ, imu.gyro_odr_hz);
-        TEST_ASSERT_EQUAL_FLOAT(sensing::IMU_ODR_HZ, imu.sflp_odr_hz);
+        TEST_ASSERT_EQUAL_FLOAT(sensing::SFLP_ODR_HZ, imu.sflp_odr_hz);
         TEST_ASSERT_EQUAL(sensing::IMU_ACCEL_FULL_SCALE_G, imu.accel_full_scale_g);
         TEST_ASSERT_EQUAL(sensing::IMU_GYRO_FULL_SCALE_DPS, imu.gyro_full_scale_dps);
         TEST_ASSERT_EQUAL(LSM6DSV16X_STREAM_MODE, imu.fifo_mode);
@@ -110,11 +110,14 @@ void test_init_sensors_starts_both_imus_and_captures_absolute_zero() {
     TEST_ASSERT_EQUAL(sensing::KNEEL_FAILURE_ENFORCED ? 0 : 1, count_logs("WARNING", "checks are OFF"));
 }
 
-void test_imu_rate_is_faster_than_the_main_loop_tick_and_one_the_sflp_runs_at() {
+void test_imu_rates_are_faster_than_the_main_loop_tick_and_the_sflps_one_it_runs_at() {
     TEST_ASSERT_TRUE(sensing::IMU_ODR_HZ > 1000.0f / TICK_MS);
+    TEST_ASSERT_TRUE(sensing::SFLP_ODR_HZ > 1000.0f / TICK_MS);
+    // The SFLP is fused from the accelerometer and gyro, so it can't outrun them
+    TEST_ASSERT_TRUE(sensing::SFLP_ODR_HZ <= sensing::IMU_ODR_HZ);
     bool sflp_rate = false;
     for (const float rate : {15.0f, 30.0f, 60.0f, 120.0f, 240.0f, 480.0f}) {
-        sflp_rate = sflp_rate || rate == sensing::IMU_ODR_HZ;
+        sflp_rate = sflp_rate || rate == sensing::SFLP_ODR_HZ;
     }
     TEST_ASSERT_TRUE(sflp_rate);
 }
@@ -293,15 +296,20 @@ void test_tilt_baseline_is_the_average_of_the_first_reads() {
     sensing::ImuState state;
     uint32_t now_ms = 1000;
     // Leaning 2 degrees each way, read after read, for TILT_BASELINE_SEC: no tilt until it's taken
+    float lean_sum = 0.0f;
+    int reads = 0;
     for (uint32_t elapsed = 0; elapsed + TICK_MS < uint32_t(sensing::TILT_BASELINE_SEC * 1000.0f); elapsed += TICK_MS) {
         const float lean = (elapsed / TICK_MS) % 2 ? 2.0f : -2.0f;
         TEST_ASSERT_FALSE(sensing::_update_tilt(state, tilted_quaternion(0, lean), now_ms).has_value());
+        lean_sum += lean;
+        reads++;
         now_ms += TICK_MS;
     }
-    // The read that completes it is compared with it: level, the average
+    // The read that completes it goes into it, and is compared with it: level, against the average of every read. An
+    // odd number of leaning reads leaves one lean over, spread across them all
     const std::optional<float> tilt = sensing::_update_tilt(state, level_quaternion(0), now_ms + TICK_MS);
     TEST_ASSERT_TRUE(tilt.has_value());
-    TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.0f, *tilt);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, fabsf(lean_sum) / float(reads + 1), *tilt);
 }
 
 // A state whose baseline is a level frame
@@ -854,7 +862,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_init_i2c3_bus_starts_it_within_the_pmms_clock);
     RUN_TEST(test_init_sensors_starts_both_imus_and_captures_absolute_zero);
-    RUN_TEST(test_imu_rate_is_faster_than_the_main_loop_tick_and_one_the_sflp_runs_at);
+    RUN_TEST(test_imu_rates_are_faster_than_the_main_loop_tick_and_the_sflps_one_it_runs_at);
     RUN_TEST(test_init_sensors_fails_when_an_imu_is_missing);
     RUN_TEST(test_init_sensors_fails_when_an_imu_configuration_fails);
     RUN_TEST(test_init_sensors_fails_when_the_first_imu_read_fails);

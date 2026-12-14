@@ -3,6 +3,9 @@
 // sharing the firmware's main loop, and the PMM and the IMUs sharing I2C3.
 // - main.cpp's INIT_STARTUP, step by step in its order, each timed: actuation::init_motor(), HMI::init_HMI(),
 //   sensing::init_i2c3_bus(), pmm::init(), sensing::init_sensors(), sensing::battery_check()
+// - I2C3's clock once they've all run: SCL timed on the pin during a read of IMU U5, at most sensing.cpp's 50 kHz for
+//   the 22k pull-ups' slow edges, and at least the PMM35's 10 kHz. test_11_i2c3_bus only works it out from TIMINGR,
+//   which leaves out the edges
 // - RUN_MS of main.cpp's loop in WAIT: every pass services the motor, the screens and the PMM (main.cpp's _service());
 //   every LOOP_TICK_MS tick runs main's per-tick checks (actuation::check_motor(), HMI::check_screens(),
 //   pmm::get_last_error()) and WAIT's sensing::off_wall_power(). Each tick also reads the IMUs as compressions do
@@ -10,11 +13,12 @@
 // - no errors from any of them, still on the wall, and every tick's work done within its tick
 // Nothing moves: the moteus holds still, as in WAIT.
 // With run_bench.py --screen 1 or 2 (which builds with -D BENCH_SCREEN=<n>, see screens::use_only()), the firmware
-// uses that screen alone, for running the device with one screen.
+// talks to that screen only, for when the other can't answer yet. Both stay plugged in: each screen carries one of
+// the bus's two terminators.
 //
 // Needs: everything, as assembled: the moteus on the CAN-FD port, both screens on the RS485 ports (powered from their
 // USB-C power ports), the PMM35 on the PMM port with its battery and its wall supply plugged in, the buttons on their
-// ports, the lasers on the Laser port. The frame still on the bench. With --screen, only that screen.
+// ports, the lasers on the Laser port. The frame still on the bench. With --screen, still both screens plugged in.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -32,8 +36,24 @@
 
 namespace {
 
-constexpr uint32_t LOOP_TICK_MS = 20;  // as main.cpp
+constexpr uint32_t LOOP_TICK_MS = 50;  // as main.cpp
 constexpr uint32_t RUN_MS = 15000;
+
+// I2C3's clock, timed on SCL (see test_i2c3_clock)
+constexpr float I2C3_MAX_HZ = 50000.0f;   // sensing.cpp's IMU_I2C_CLOCK_HZ, for the 22k pull-ups' slow edges
+constexpr float SMBUS_MIN_HZ = 10000.0f;  // the PMM35's SMBus runs at 10 to 100 kHz (PMM35 Spec 3.5)
+constexpr uint32_t SCL_BIT = 8;            // PC8, in GPIOC's registers
+constexpr uint8_t IMU_U5_ADDRESS = 0x6B;
+// OUT_TEMP_L: the temperature, gyro and accel outputs follow it. Reading them changes nothing
+constexpr uint8_t IMU_OUTPUT_REGISTER = 0x20;
+constexpr uint8_t TRACE_BYTES = 16;            // read from it: 9 SCL clocks each, plus 9 for the address
+constexpr int MAX_SCL_RISES = 200;
+constexpr int MIN_PERIODS_TIMED = 100;
+constexpr uint32_t I2C_STEP_TIMEOUT_US = 10000;  // for the bus to free up, or a step of the read; a byte takes 200 us
+// A period this much longer than the shortest one was held low, see _scl_hz()
+constexpr float STRETCHED_PERIOD_RATIO = 1.5f;
+constexpr uint32_t I2C_INTERRUPTS = I2C_CR1_TXIE | I2C_CR1_RXIE | I2C_CR1_ADDRIE | I2C_CR1_NACKIE | I2C_CR1_STOPIE |
+                                    I2C_CR1_TCIE | I2C_CR1_ERRIE;
 
 bool _started = false;
 
@@ -58,6 +78,102 @@ void _step(const char* name, ErrorCode (*step)()) {
     }
 }
 
+// Wait for an I2C3 ISR flag. False on a NACK or once I2C_STEP_TIMEOUT_US has passed
+bool _wait_i2c3(uint32_t flag) {
+    const uint32_t timeout_cycles = SystemCoreClock / 1000000 * I2C_STEP_TIMEOUT_US;
+    const uint32_t start = DWT->CYCCNT;
+    while ((I2C3->ISR & flag) == 0) {
+        if ((I2C3->ISR & I2C_ISR_NACKF) != 0 || DWT->CYCCNT - start > timeout_cycles) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Wait for I2C3 to be free: the PMM35 and the battery are bus masters too (pmm.h). False after I2C_STEP_TIMEOUT_US
+bool _wait_i2c3_free() {
+    const uint32_t timeout_cycles = SystemCoreClock / 1000000 * I2C_STEP_TIMEOUT_US;
+    const uint32_t start = DWT->CYCCNT;
+    while ((I2C3->ISR & I2C_ISR_BUSY) != 0) {
+        if (DWT->CYCCNT - start > timeout_cycles) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Read TRACE_BYTES of IMU U5's outputs with I2C3's registers, as Wire would, recording the CPU cycle count at each SCL
+// rise of the read part. GPIOC's IDR reads the pin in its I2C function too. The peripheral clocks the bytes out by
+// itself, at the speed TIMINGR sets, and each byte is taken as soon as it's in, so it never holds SCL low. Wire's
+// interrupts are off meanwhile, so its handler doesn't take the read. Returns the rises recorded, 0 if the read failed
+int _trace_scl_rises(uint32_t (&rises)[MAX_SCL_RISES]) {
+    const uint32_t cr1 = I2C3->CR1;
+    I2C3->CR1 = cr1 & ~I2C_INTERRUPTS;
+    I2C3->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF;
+    int count = 0;
+    bool ok = false;
+    if (_wait_i2c3_free()) {
+        I2C3->CR2 = (IMU_U5_ADDRESS << 1) | (1U << I2C_CR2_NBYTES_Pos) | I2C_CR2_START;
+        ok = _wait_i2c3(I2C_ISR_TXIS);
+        if (ok) {
+            I2C3->TXDR = IMU_OUTPUT_REGISTER;
+            ok = _wait_i2c3(I2C_ISR_TC);
+        }
+    }
+    if (ok) {
+        I2C3->CR2 = (IMU_U5_ADDRESS << 1) | I2C_CR2_RD_WRN |
+                    (static_cast<uint32_t>(TRACE_BYTES) << I2C_CR2_NBYTES_Pos) | I2C_CR2_AUTOEND | I2C_CR2_START;
+        const uint32_t mask = 1UL << SCL_BIT;
+        const uint32_t timeout_cycles = SystemCoreClock / 1000000 * I2C_STEP_TIMEOUT_US;
+        __disable_irq();
+        const uint32_t start = DWT->CYCCNT;
+        uint32_t last = GPIOC->IDR & mask;
+        while ((I2C3->ISR & I2C_ISR_STOPF) == 0 && DWT->CYCCNT - start < timeout_cycles) {
+            const uint32_t now = DWT->CYCCNT;
+            const uint32_t level = GPIOC->IDR & mask;
+            if (level != 0 && last == 0 && count < MAX_SCL_RISES) {
+                rises[count++] = now;
+            }
+            last = level;
+            if ((I2C3->ISR & I2C_ISR_RXNE) != 0) {
+                (void)I2C3->RXDR;
+            }
+        }
+        __enable_irq();
+        ok = (I2C3->ISR & I2C_ISR_STOPF) != 0 && (I2C3->ISR & I2C_ISR_NACKF) == 0;
+    }
+    I2C3->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF;
+    I2C3->CR2 = 0;
+    I2C3->CR1 = cr1;
+    return ok ? count : 0;
+}
+
+// SCL's frequency from its rises: the mean period, leaving out any period over STRETCHED_PERIOD_RATIO times the
+// shortest (SCL held low by the IMU or between bytes, which only slows the bus). periods_timed: how many went in.
+// 0 if there are fewer than two rises
+float _scl_hz(const uint32_t (&rises)[MAX_SCL_RISES], int count, int& periods_timed) {
+    periods_timed = 0;
+    if (count < 2 || count > MAX_SCL_RISES) {
+        return 0.0f;
+    }
+    uint32_t shortest = UINT32_MAX;
+    for (int i = 1; i < count; i++) {
+        shortest = min(shortest, rises[i] - rises[i - 1]);
+    }
+    uint64_t sum = 0;
+    for (int i = 1; i < count; i++) {
+        const uint32_t period = rises[i] - rises[i - 1];
+        if (period <= shortest * STRETCHED_PERIOD_RATIO) {
+            sum += period;
+            periods_timed++;
+        }
+    }
+    if (periods_timed == 0 || sum == 0) {
+        return 0.0f;
+    }
+    return static_cast<float>(SystemCoreClock) * periods_timed / static_cast<float>(sum);
+}
+
 }  // namespace
 
 
@@ -74,6 +190,26 @@ void test_init_startup() {
     _step("init_sensors", sensing::init_sensors);
     _step("battery_check", sensing::battery_check);
     _started = true;
+}
+
+
+// I2C3's clock after INIT_STARTUP, so after every module that uses the bus has set it up. TIMINGR gives an upper
+// bound that leaves out the rise time (test_11_i2c3_bus): timing SCL on the pin includes it
+void test_i2c3_clock() {
+    if (!_started) {
+        TEST_IGNORE_MESSAGE("INIT_STARTUP failed, see test_init_startup");
+    }
+    bench::metric("i2c3_timingr", I2C3->TIMINGR, "hex");
+    uint32_t rises[MAX_SCL_RISES] = {};
+    const int count = _trace_scl_rises(rises);
+    TEST_ASSERT_TRUE_MESSAGE(count > 0, "the read of IMU U5 failed, or I2C3 stayed busy (see the console log)");
+    int periods_timed = 0;
+    const float scl_hz = _scl_hz(rises, count, periods_timed);
+    bench::metric("scl_periods_timed", periods_timed, "count");
+    bench::metric("scl_hz", scl_hz, "Hz");
+    TEST_ASSERT_TRUE_MESSAGE(periods_timed >= MIN_PERIODS_TIMED, "too few SCL clocks timed");
+    TEST_ASSERT_TRUE_MESSAGE(scl_hz <= I2C3_MAX_HZ, "I2C3 runs faster than 50 kHz: is I2C_TIMING_SM set?");
+    TEST_ASSERT_TRUE_MESSAGE(scl_hz >= SMBUS_MIN_HZ, "I2C3 runs slower than the PMM35's 10 kHz");
 }
 
 
@@ -148,6 +284,7 @@ void setup() {
     bench::begin("test_25_full_startup");
     UNITY_BEGIN();
     RUN_TEST(test_init_startup);
+    RUN_TEST(test_i2c3_clock);
     RUN_TEST(test_main_loop_in_wait);
     UNITY_END();
     bench::end();

@@ -2,12 +2,15 @@
 // Tier 1 (the MCU board on the main board): I2C3, the IMUs' bus and the PMM port's SMBus, on PC8 (SCL) and PC9
 // (SDA). With nothing on the PMM port, only the two IMUs should be on it.
 //
-// - Pull-ups: each line must read high with the STM32's ~40k internal pull-down on, which takes a pull-up much
-//   stronger than it. The I2C pins themselves have no pull (the stm32duino variant sets them open drain, no pull), and
-//   the MCU board has none on them, so the main board's 2.2k R16 (SCL) and R22 (SDA) are the bus's only pull-ups.
-//   NOTE: both are marked DNP in the main board's KiCad files on main
-// - Rise time: each line is driven low, let go, and timed until it reads high. I2C at 100 kHz allows 1000 ns
-// - The bus clock, from I2C3's TIMINGR as sensing::init_i2c3_bus() set it: at most 100 kHz, for the PMM35 (pmm.h)
+// - Pull-ups: each line is driven low, let go, and must read high within PULL_UP_TIMEOUT_NS. The I2C pins themselves
+//   have no pull (the stm32duino variant sets them open drain, no pull), and the MCU board has none on them, so the
+//   main board's 22k R16 (SCL) and R22 (SDA) are the bus's only pull-ups with the PMM unplugged (it adds its own 10k).
+//   Without them a line let go stays low far longer, held by its capacitance against only leakage. (Racing the STM32's
+//   internal pull-down instead doesn't work: it can be as strong as 25k.) NOTE: both are marked DNP in the main
+//   board's KiCad files on main
+// - Rise time: the same, timed. 22k alone is slow, so I2C3 runs at 50 kHz (sensing.cpp's IMU_I2C_CLOCK_HZ)
+// - The bus clock, from I2C3's TIMINGR as sensing::init_i2c3_bus() set it: at most 50 kHz, as platformio.ini's
+//   I2C_TIMING_SM makes it. The formula leaves out the edges, which only slow it, so it's the fastest the bus can run
 // - A scan of every address: the IMUs U5 (0x6B, SA0 high) and U6 (0x6A), and nothing else
 //
 // Needs: the main board only, nothing plugged into the main board's ports.
@@ -24,18 +27,15 @@ namespace {
 constexpr uint32_t SCL_BIT = 8;  // PC8, in GPIOC's registers
 constexpr uint32_t SDA_BIT = 9;  // PC9
 constexpr uint32_t RISE_TIMEOUT_NS = 100000;
+// A line let go rises within this through a pull-up: 22k takes about 4 us (2.2k took 429 ns on this bus). With none,
+// leakage of a microamp or so into its ~200 pF would take over 300 us
+constexpr float PULL_UP_TIMEOUT_NS = 50000.0f;
+// sensing.cpp's IMU_I2C_CLOCK_HZ: the 22k pull-ups' slow edges need it
+constexpr float I2C3_MAX_HZ = 50000.0f;
 constexpr uint8_t IMU_U6_ADDRESS = 0x6A;
 constexpr uint8_t IMU_U5_ADDRESS = 0x6B;
 constexpr uint8_t FIRST_ADDRESS = 0x08;  // 0x00-0x07 and 0x78-0x7F are reserved
 constexpr uint8_t LAST_ADDRESS = 0x77;
-
-bool _pull_up_present(uint32_t pin) {
-    pinMode(pin, INPUT_PULLDOWN);
-    delayMicroseconds(50);
-    const bool high = digitalRead(pin) == HIGH;
-    pinMode(pin, INPUT);
-    return high;
-}
 
 // Drive the line low, let go, and time it back up. Nanoseconds, RISE_TIMEOUT_NS if it never read high
 float _rise_ns(uint32_t pin, uint32_t bit) {
@@ -72,12 +72,12 @@ uint32_t _i2c3_kernel_hz() {
 
 
 void test_pull_ups() {
-    const bool scl = _pull_up_present(IMU_SCL_PIN);
-    const bool sda = _pull_up_present(IMU_SDA_PIN);
+    const bool scl = _rise_ns(IMU_SCL_PIN, SCL_BIT) < PULL_UP_TIMEOUT_NS;
+    const bool sda = _rise_ns(IMU_SDA_PIN, SDA_BIT) < PULL_UP_TIMEOUT_NS;
     bench::metric("scl_pull_up", scl ? 1 : 0, "bit");
     bench::metric("sda_pull_up", sda ? 1 : 0, "bit");
-    TEST_ASSERT_TRUE_MESSAGE(scl, "SCL (PC8) has no pull-up: is R16 (2.2k) fitted on the main board?");
-    TEST_ASSERT_TRUE_MESSAGE(sda, "SDA (PC9) has no pull-up: is R22 (2.2k) fitted on the main board?");
+    TEST_ASSERT_TRUE_MESSAGE(scl, "SCL (PC8) has no pull-up: is R16 (22k) fitted on the main board?");
+    TEST_ASSERT_TRUE_MESSAGE(sda, "SDA (PC9) has no pull-up: is R22 (22k) fitted on the main board?");
 }
 
 
@@ -102,6 +102,7 @@ void test_bus_clock() {
     bench::metric("timingr", timingr, "hex");
     bench::metric("scl_hz_from_timingr", scl_hz, "Hz");
     TEST_ASSERT_TRUE_MESSAGE(scl_hz > 0.0f, "I2C3 isn't set up");
+    TEST_ASSERT_TRUE_MESSAGE(scl_hz <= I2C3_MAX_HZ, "I2C3 runs faster than 50 kHz: is I2C_TIMING_SM set?");
 }
 
 

@@ -24,7 +24,7 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 
 | File | Pi equivalent | What it does |
 |---|---|---|
-| `src/main.cpp` | `main.py` | The state machine, ticking at 50 Hz. Each pass of the loop also services the motor and screens. |
+| `src/main.cpp` | `main.py` | The state machine, ticking at 20 Hz. Each pass of the loop also services the motor and screens. |
 | `src/actuation.*` | `actuation.py` | Zeroing, compressions, pause, abort, retraction. |
 | `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check (the battery's voltage, through `pmm.*`), I2C3. |
 | `src/motor.*` | `moteus_thread.py` | The moteus over FDCAN1. The command loop is `motor::update()`, since there are no threads. |
@@ -59,5 +59,5 @@ The modules match the Pi's. Each is a namespace of free functions with file-loca
 - **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
 - **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
 - **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
-- **RRC PMM35** (SMBus on J11): `src/pmm.*` runs from `main.cpp`. It watches the PMM and battery (aborting if either stops answering) and gives `sensing::battery_check()` the battery's voltage. The threshold (`BATTERY_THRESHOLD_V`, 25.2 V) is the moteus check's 3.6 V a cell, for the RRC3570's 7 cells (full is 29.4 V): calibrate it against the battery. The wall flag starts the device (WAIT). The charge isn't used yet. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (`sensing::get_i2c3_bus()`). sensing.cpp runs I2C3 at 100 kHz for it, the PMM35's most (Spec 3.5): the PMM35 and battery sit on the bus whenever J11 is plugged in.
+- **RRC PMM35** (SMBus on J11): `src/pmm.*` runs from `main.cpp`. It watches the PMM and battery (aborting if either stops answering) and gives `sensing::battery_check()` the battery's voltage. The threshold (`BATTERY_THRESHOLD_V`, 25.2 V) is the moteus check's 3.6 V a cell, for the RRC3570's 7 cells (full is 29.4 V): calibrate it against the battery. The wall flag starts the device (WAIT). The charge isn't used yet. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (`sensing::get_i2c3_bus()`). sensing.cpp runs I2C3 at 50 kHz, within the PMM35's 10 to 100 kHz (Spec 3.5) and slow enough for the pull-ups (the main board's 22k R16 and R22, with the PMM35's own 10k): the PMM35 and battery sit on the bus whenever J11 is plugged in. The core's Wire can't run below 100 kHz by itself, so `platformio.ini`'s `I2C_TIMING_SM` sets the timing.
 - **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.

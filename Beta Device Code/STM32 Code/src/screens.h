@@ -22,9 +22,9 @@ struct AudioReply {
     uint32_t length_ms = 0;   // length of one play of the prompt, from the reply
 };
 
-// Use one screen alone, for testing with only that screen on the bus (tests/host/run_bench.py --screen). Both screens
-// are in use by default, as on the device. Call before init(): init() then waits for that screen only, and
-// send_to_all() sends to it only.
+// Use one screen alone, for testing that screen while the other can't answer (tests/host/run_bench.py --screen). Both
+// stay on the bus, since each carries one of its two terminators. Both screens are in use by default, as on the
+// device. Call before init(): init() then waits for that screen only, and send_to_all() sends to it only.
 //   address: 1 or 2 for that screen alone, 0 for both
 // Returns NORMAL_OPERATION, or ERROR_INIT_FAILURE for any other address (the screens in use stay as they were)
 ErrorCode use_only(int address);

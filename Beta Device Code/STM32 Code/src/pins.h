@@ -37,7 +37,7 @@ constexpr uint32_t FAULT_LED_PIN = PB1;   // red, high = on
 
 // --- RRC PMM35 battery module on the main board's J11 (PMM Port), see pmm.cpp ---
 // J11's SMBus is the IMUs' I2C3 above: J11 pin 2 is SDA and pin 3 SCL, each through a 33 ohm resistor (R21, R18) with
-// the main board's 2.2k pull-ups to 3.3 V (R22, R16). J11 pin 5 drives the main board's LED5, not the MCU
+// the main board's 22k pull-ups to 3.3 V (R22, R16). J11 pin 5 drives the main board's LED5, not the MCU
 constexpr uint32_t PMM_RST_PIN = PC11;  // J2 pin 24 to J11 pin 4, the PMM's NRST. No pull on either board. Leave
                                         // high-impedance: low resets the PMM
 

@@ -54,7 +54,7 @@ Some notes:
 
 ## Current test inventory
 
-120 tests. Format: `case -> result`. In suite order.
+132 tests. Format: `case -> result`. In suite order.
 
 ### t0_drivers/test_00_board (19), against Waveshare's board support package (`waveshare/esp32_p4_wifi6_touch_lcd_7b` 3.0.2)
 - Pins: the backlight, LCD reset, I2C, I2S and amplifier pins, I2C port 1 and `/sdcard` are the BSP's.
@@ -83,7 +83,7 @@ Some notes:
 - Keeping up: refilling within the buffer's time never lets it run dry (24 kHz up to 300 ms between refills, 44.1 kHz up to 150 ms). Slower than the buffer's time (186 ms at 44.1 kHz) -> gaps.
 - The real prompts (`src/audio/`): all nine play and give their length. 24 kHz mono, except `kneelFailure.wav` at 44.1 kHz. `alignment.wav` -> 4440 ms.
 
-### t1_protocol/test_03_bus (35), [SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md)
+### t1_protocol/test_03_bus (45), [SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md)
 - init(): UART1, 115200 8N1, no flow control, a 2048-byte receive buffer, no transmit buffer, TX GPIO27, RX GPIO26, no DE pin. Each UART call failing -> its error, logged. Without the UART -> nothing read or sent.
 - The protocol doc's example frames -> the replies it shows (and this suite's checksums match the doc's). The doc's `OK,6840` is only an example: the real `alignment.wav` -> `OK,4440`.
 - Replies: this screen's address, the SEQ, the status, an uppercase checksum, for every SEQ 0-255.
@@ -96,6 +96,7 @@ Some notes:
 - Lines: `\r` ignored anywhere. A frame split across passes runs once whole. 40 frames at once -> 40 replies in order. Up to 96 characters read, longer dropped, and the next line read from its start.
 - Repeated SEQ: the same SEQ and command -> the same reply again without running it (an IMG not redrawn, a prompt not restarted), ERR replies too. A new SEQ runs it again, across 255 to 0. The same SEQ with another command runs it (an MCU restart). Only the last command is resent. Ignored frames in between don't forget it. The first command after power-up runs whatever its SEQ.
 - Logs: each command and its reply.
+- RS485 echo (RS485_ECHO, the `*_echo` builds): off in the native build, as in `screen1` and `screen2`, and said at init when on. Each line received is printed before it runs, the reply unchanged. Ignored lines printed too. Unprintable bytes as `\xNN`, a backslash as `\\`. Bytes with no line end printed once a burst ends, and once only. A run longer than ECHO_BYTES in pieces. An empty line printed, and the next line whole. `_escape()` refuses text it doesn't fit in, or none. An overrun echo buffer (can't happen) -> dropped, logged, and the echo carries on.
 
 ### t2_system/test_04_main (7), with the real board.cpp
 - Startup: mounts the card, starts the display (the LCD, then the backlight once the screen is black), audio (the codec's I2C) and bus in order, then "Ready", with no errors.

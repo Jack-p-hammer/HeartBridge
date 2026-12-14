@@ -54,7 +54,7 @@ Some notes:
 
 ## Current test inventory
 
-315 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+326 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
 ### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
 - Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
@@ -72,7 +72,7 @@ Some notes:
 - Replies: state is stale until the first reply, then mirrors replies. Other controllers' frames skipped. A lost reply is tolerated. Lost replies past the tolerance, a fault, or replying but not following past the tolerance -> ERROR_MOTOR_FAILURE. A fault is reported straight away. The tolerance starts at the command loop's first command, not at init()'s stop reply, so main's blocking inits in between don't trip it. The status check doesn't log. get_last_error() logs the reason.
 - get_states_since(): empty when nothing is newer, newer replies oldest first, only the last STATE_HISTORY_LENGTH kept, works across millis() wrapping.
 
-### t0_drivers/test_02_screens (25), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
+### t0_drivers/test_02_screens (35), new: the RS485 link to the smart screens ([SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md))
 - Framing: checksums and framing match the protocol's examples.
 - Queue: send to all reaches both screens in order, one command at a time, each waiting for its reply. A full queue refuses the command whole. The queue works as it wraps. A long body is cut to fit.
 - Sequence numbers: each new command gets the next one, a retry keeps it, wraps after 255.
@@ -80,6 +80,7 @@ Some notes:
 - ERR replies: IMG NOFILE -> ERROR_UNKNOWN_IMAGE, others -> ERROR_SCREEN_FAILURE. The first error is kept until read, then cleared, except that a later ERROR_UNKNOWN_IMAGE (fatal) replaces an ERROR_SCREEN_FAILURE.
 - AUD replies carry the prompt length and start time. A failed AUD never counts as replied.
 - init(): USART2 with hardware DE. Each screen pinged once when both answer. Waits for a slow-booting screen, alternating pings between screens that haven't answered. A screen that never answers -> ERROR_INIT_FAILURE.
+- One screen alone (use_only(), for `run_bench.py --screen`): both in use by default, 1 or 2 picks one, 0 both, any other address -> ERROR_INIT_FAILURE with the choice kept. count_in_use() follows each choice, 0 if none. No screen in use (can't happen, checked anyway) -> init() and send_to_all() refuse, nothing sent. init() pings only that screen (a warning names the other), waits for it while it boots, ERROR_INIT_FAILURE if it never answers. send_to_all() reaches only it, and a full queue holds one copy per command.
 
 ### t0_drivers/test_03_pmm (53), new: the PMM35 battery module over SMBus
 The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boards, not from pmm.cpp: factory defaults (InputCurrentLimit 8000 mA, CustomChargingCurrent off), the full ChargerStatus() word (Level 3, polling, Power Fail when unplugged), on the PMM port's real bus (the IMUs' I2C3), and only the codes the STM32 core's Wire returns (3 for any NACK, 4 for a timeout or lost arbitration, reads whole or nothing).
@@ -117,7 +118,7 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> ERROR_MOTOR_FAILURE.
 - retract_plunger(): home -> (NORMAL_OPERATION, true) without logging. Away -> retracts to the top, logs once each way. Refused command -> failure. End to end, the plunger gets home.
 
-### t1_modules/test_06_hmi (35), from `test_HMI.py`
+### t1_modules/test_06_hmi (36), from `test_HMI.py`
 - init_HMI(): buttons, LEDs and lasers, then the screens. A screen that doesn't answer -> ERROR_INIT_FAILURE.
 - enable/disable_next/pause_button(): write their LED pins.
 - Buttons trip on release, not press. The first press after power-up isn't locked out. A release inside the lockout -> ignored. Lockout works across millis() wrapping. disable forgets a held button, enable doesn't.
@@ -126,7 +127,7 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - Screen commands: each image's file, every image and prompt is on the screens' SD card (`Smart Screen Code/src/`), clear, voltage, timer in whole seconds. set_audio() sends the prompt and repeat delay (NaN or negative -> 0), restarts even for the same prompt. stop_audio() -> finished.
 - set_image_audio(): image then audio. Image failure -> audio not sent. Audio failure -> propagated. A full queue -> ERROR_SCREEN_FAILURE.
 - check_screens(): a screen failure reported once.
-- audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. The trailing silence is under every prompt waited on.
+- audio_finished(): elapsed time against the prompt length, waits for the slowest screen, never while a screen hasn't replied, straight away for a prompt shorter than the trailing silence, true before any prompt, a new prompt not finished until its own replies. With one screen (screens::use_only()), waits for that screen alone. The trailing silence is under every prompt waited on.
 
 ### t2_state_machine/test_07_main (53), from `test_main.py`
 - ERROR_STATE_MAP routes each error to its state (ERROR_PMM_FAILURE -> ABORT). FATAL_ERRORS holds the terminal codes. An error with no route -> ABORT, not overwritten.

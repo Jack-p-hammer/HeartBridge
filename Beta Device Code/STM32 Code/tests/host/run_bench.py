@@ -6,6 +6,7 @@ Run from `Beta Device Code/STM32 Code/`:
     python tests/host/run_bench.py --tier 0                   # every tier 0 test
     python tests/host/run_bench.py --only test_00_identity    # one test (or several, comma-separated)
     python tests/host/run_bench.py --tier 0 --port /dev/cu.usbmodem14203
+    python tests/host/run_bench.py --only test_23_screens --screen 1   # smart screen 1 alone, screen 2 not plugged in
 
 For each test it opens the ST-LINK's virtual COM port, then builds and flashes the test (`pio test --without-testing`).
 When the board prints BENCH,READY it sends the start byte, then reads the board's lines until BENCH,DONE: Unity's
@@ -22,6 +23,10 @@ From tier 1 on, each test lists what must be plugged in for it, in a "// Needs:"
 test_main.cpp, as do the tier 0 tests that need something extra (test_08_usb_cdc's USB cable). Before each of those
 tests the script shows that list and waits for Enter, so the hardware can be swapped between tests: only what a test
 needs is plugged in while it runs.
+
+--screen 1 or 2 runs the screen tests (test_23_screens, test_25_full_startup) with that smart screen alone, for when
+only one is plugged in: every test is built with -D BENCH_SCREEN=<n>, and they call screens::use_only(n). Without it,
+both screens. The run's results record which screen it was.
 
 Needs pyserial. PlatformIO's own Python has it: ~/.platformio/penv/bin/python tests/host/run_bench.py ...
 """
@@ -60,6 +65,7 @@ PAUSE_FROM_TIER = 1           # from this tier on, pause before each test for it
 NEEDS_TAG = "Needs:"
 TEST_ENVS = {"test_08_usb_cdc": "real_hw_t0_usb"}
 BAUD = 115200                 # bench::CONSOLE_BAUD
+SCREEN_DEFINE = "BENCH_SCREEN"  # --screen's build flag, see test_23_screens
 START_BYTE = b"S"             # bench::HOST_START_BYTE
 STLINK_USB_VENDOR_ID = 0x0483  # STMicroelectronics, the ST-LINK's virtual COM port
 # The board's own USB serial port (stm32duino's CDC, test_08_usb_cdc) has the same vendor ID: told apart by product ID
@@ -138,7 +144,7 @@ class Test:
 @dataclass
 class Row:
     test: str
-    kind: str    # unity, metric, fault, error
+    kind: str    # unity, metric, fault, error, setting
     name: str
     value: str = ""
     unit: str = ""
@@ -247,12 +253,28 @@ class LineReader:
         self.buffer = b""
 
 
-def flash(pio: str, test: Test, log) -> bool:
+def build_env(screen: Optional[int]) -> dict:
+    """The environment for PlatformIO: this one, plus --screen's define in PLATFORMIO_BUILD_FLAGS, which PlatformIO
+    adds to every environment's build_flags"""
+    if screen not in (None, 1, 2):
+        raise ValueError(f"--screen is 1 or 2, not {screen!r}")
+    env = dict(os.environ)
+    if screen is not None:
+        env["PLATFORMIO_BUILD_FLAGS"] = " ".join(
+            flag for flag in (env.get("PLATFORMIO_BUILD_FLAGS", ""), f"-D {SCREEN_DEFINE}={screen}") if flag)
+    return env
+
+
+def flash(pio: str, test: Test, log, screen: Optional[int] = None) -> bool:
     print(f"  building and flashing over the ST-LINK...", flush=True)
     command = [pio, "test", "-e", test.env, "-f", test.pio_name, "--without-testing"]
+    env = build_env(screen)
     log.write("$ " + " ".join(command) + "\n")
+    if screen is not None:
+        log.write(f"PLATFORMIO_BUILD_FLAGS={env['PLATFORMIO_BUILD_FLAGS']}\n")
     try:
-        result = subprocess.run(command, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=FLASH_TIMEOUT_SEC)
+        result = subprocess.run(command, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=FLASH_TIMEOUT_SEC,
+                                env=env)
     except subprocess.TimeoutExpired:
         print(f"  build/flash timed out after {FLASH_TIMEOUT_SEC:.0f} s")
         return False
@@ -400,15 +422,16 @@ def usb_echo(test: Test, limits: dict) -> list:
     return rows
 
 
-def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, timeout_sec: float) -> bool:
-    """Flash and run one test, adding its rows to run. Returns whether it passed"""
+def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, timeout_sec: float,
+             screen: Optional[int] = None) -> bool:
+    """Flash and run one test, adding its rows to run. Returns whether it passed. screen: --screen, or None"""
     print(f"\n[{test.name}]  tier {test.tier}, env {test.env}")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOGS_DIR / f"{run.started:%Y%m%d-%H%M%S}_{test.name}.log"
     rows_before = len(run.rows)
 
     with log_path.open("w") as log:
-        if not flash(pio, test, log):
+        if not flash(pio, test, log, screen):
             run.rows.append(Row(test.name, "error", "build_flash", result="ERROR", detail=f"see {log_path.name}"))
             return False
 
@@ -548,10 +571,12 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
     return passed
 
 
-def pause_for_hardware(test: Test) -> None:
+def pause_for_hardware(test: Test, screen: Optional[int] = None) -> None:
     """Show what the test needs plugged in, and wait for the operator to plug it in"""
     needs = test.needs or "(the test doesn't say: see its test_main.cpp)"
     print(f"\n[{test.name}] needs: {needs}")
+    if screen is not None and "screen" in needs.lower():
+        print(f"  --screen {screen}: only smart screen {screen} (address {screen}), not the other.")
     print("  Plug in only that. Unplug the rest.")
     if not sys.stdin.isatty():
         print("  (no keyboard: not waiting)")
@@ -619,6 +644,9 @@ def main() -> int:
     parser.add_argument("--port", help="the ST-LINK's serial port (found automatically if there's one)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds each test may take (default 300)")
     parser.add_argument("--list", action="store_true", help="list the tests and exit")
+    parser.add_argument("--screen", type=int, choices=(1, 2),
+                        help="run the screen tests with this smart screen alone (1 or 2), the other not plugged in. "
+                             "Default: both")
     args = parser.parse_args()
 
     tests = discover_tests()
@@ -651,14 +679,19 @@ def main() -> int:
     limits = load_limits()
     run = Run()
     print(f"{len(tests)} test(s), ST-LINK port {port_name}, commit {commit}")
+    if args.screen is not None:
+        print(f"Smart screen {args.screen} alone (--screen {args.screen}): every test is built with "
+              f"-D {SCREEN_DEFINE}={args.screen}")
+        run.rows.append(Row("-", "setting", "screen", value=str(args.screen), result="RECORDED",
+                            detail=f"--screen {args.screen}: the screen tests used smart screen {args.screen} alone"))
 
     passed = []
     try:
         with serial.Serial(port_name, BAUD, timeout=0.25) as port:
             for test in tests:
                 if test.tier >= PAUSE_FROM_TIER or test.needs:
-                    pause_for_hardware(test)
-                passed.append(run_test(port, pio, test, run, limits, args.timeout))
+                    pause_for_hardware(test, args.screen)
+                passed.append(run_test(port, pio, test, run, limits, args.timeout, args.screen))
     except serial.SerialException as error:
         print(f"Serial port error: {error}")
         run.rows.append(Row("-", "error", "serial", result="ERROR", detail=str(error)))

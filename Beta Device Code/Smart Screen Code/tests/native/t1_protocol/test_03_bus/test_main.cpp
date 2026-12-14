@@ -508,6 +508,145 @@ void test_each_command_run_is_logged_with_its_reply() {
     TEST_ASSERT_EQUAL(1, count_logs('E', "bus: FOO,1: ERR,BADCMD"));
 }
 
+// --- RS485 echo (RS485_ECHO, the screen1_echo and screen2_echo builds) ---
+
+namespace {
+
+// A frame as it's printed in an echo line: without its "\n"
+std::string echoed(const std::string& frame_text) {
+    return frame_text.substr(0, frame_text.size() - 1);
+}
+
+// The console lines that are echo lines ("I bus: RX..."), in order
+std::vector<std::string> echo_lines() {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start < fake::console.size()) {
+        const size_t end = fake::console.find('\n', start);
+        const std::string line = fake::console.substr(start, end - start);
+        if (line.rfind("I bus: RX", 0) == 0) {
+            lines.push_back(line);
+        }
+        start = end == std::string::npos ? fake::console.size() : end + 1;
+    }
+    return lines;
+}
+
+// The screen started, with the echo on
+void start_screen_echoing() {
+    bus::_echo = true;
+    start_screen();
+}
+
+}  // namespace
+
+void test_echo_is_off_unless_the_build_turns_it_on() {
+    TEST_ASSERT_EQUAL(0, RS485_ECHO);  // the native build, like screen1 and screen2
+    TEST_ASSERT_FALSE(bus::_echo);
+    start_screen();
+    assert_reply(reply(7, "OK"), run(7, "PING"), "PING");
+    bus::update();
+    TEST_ASSERT_EQUAL(0, echo_lines().size());
+    TEST_ASSERT_EQUAL(0, count_logs('I', "RS485 echo on"));
+}
+
+void test_echo_says_so_at_init() {
+    start_screen();
+    TEST_ASSERT_EQUAL(0, count_logs('I', "RS485 echo on"));
+    bus::_echo = true;
+    TEST_ASSERT_EQUAL(ESP_OK, bus::init());
+    TEST_ASSERT_EQUAL(1, count_logs('I', "RS485 echo on: every byte received is printed, as \"RX: ...\""));
+}
+
+void test_echo_prints_each_line_before_running_it_and_the_reply_is_unchanged() {
+    start_screen_echoing();
+    const std::string ping = command(7, "PING");
+    assert_reply(reply(7, "OK"), send(ping), "PING with the echo on");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(ping)).c_str(), lines[0].c_str());
+    TEST_ASSERT_TRUE(fake::console.find("I bus: RX: ") < fake::console.find("I bus: PING: OK"));
+}
+
+void test_echo_prints_the_lines_the_screen_ignores() {
+    start_screen_echoing();
+    const std::string other_screen = command(8, "PING", 2);
+    const std::string other_reply = frame('<', "2,8,OK");
+    const std::string bad_checksum = ">1,9,PING*00\n";
+    TEST_ASSERT_EQUAL_STRING("", send(other_screen + other_reply + bad_checksum).c_str());
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(3, lines.size());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(other_screen)).c_str(), lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(other_reply)).c_str(), lines[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: >1,9,PING*00", lines[2].c_str());
+}
+
+void test_echo_escapes_bytes_that_arent_printable() {
+    start_screen_echoing();
+    send(std::string("\x8F\r\\A\x7F\x1F ~", 8) + std::string(1, '\0') + "\n");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: \\x8F\\x0D\\\\A\\x7F\\x1F ~\\x00", lines[0].c_str());
+    TEST_ASSERT_EQUAL(1, count_logs('I', "RX: "));
+}
+
+void test_echo_prints_bytes_with_no_line_end_once_a_burst_ends() {
+    start_screen_echoing();
+    TEST_ASSERT_EQUAL_STRING("", send("\x55\xAA").c_str());
+    TEST_ASSERT_EQUAL(0, echo_lines().size());  // more may come in the next pass
+    bus::update();  // nothing more: the burst is over
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX (no line end yet): U\\xAA", lines[0].c_str());
+    bus::update();
+    TEST_ASSERT_EQUAL(1, echo_lines().size());  // printed once
+}
+
+void test_echo_prints_a_long_run_in_pieces_of_echo_bytes() {
+    start_screen_echoing();
+    send(std::string(2 * bus::ECHO_BYTES + 5, 'A') + "\n");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(3, lines.size());
+    const std::string piece = "I bus: RX (no line end yet): " + std::string(bus::ECHO_BYTES, 'A');
+    TEST_ASSERT_EQUAL_STRING(piece.c_str(), lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(piece.c_str(), lines[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: AAAAA", lines[2].c_str());
+}
+
+void test_echo_prints_an_empty_line_and_the_next_line_whole() {
+    start_screen_echoing();
+    const std::string ping = command(7, "PING");
+    assert_reply(reply(7, "OK"), send("\n" + ping), "PING after an empty line");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(2, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: ", lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(ping)).c_str(), lines[1].c_str());
+}
+
+void test_escape_refuses_text_it_doesnt_fit_in() {
+    char text[8] = "unused";
+    TEST_ASSERT_EQUAL(0, bus::_escape(0x8F, text, 4));  // "\x8F" and its '\0' need 5
+    TEST_ASSERT_EQUAL_STRING("unused", text);
+    TEST_ASSERT_EQUAL(4, bus::_escape(0x8F, text, 5));
+    TEST_ASSERT_EQUAL_STRING("\\x8F", text);
+    TEST_ASSERT_EQUAL(0, bus::_escape('A', text, 1));
+    TEST_ASSERT_EQUAL(0, bus::_escape('A', nullptr, sizeof(text)));
+    TEST_ASSERT_EQUAL(1, bus::_escape('A', text, 2));
+    TEST_ASSERT_EQUAL_STRING("A", text);
+}
+
+// Invariant: the echo never holds more than ECHO_BYTES, but if memory ever said so, the bytes are dropped, logged
+void test_echo_drops_an_overrun_echo_buffer_and_logs_it() {
+    start_screen_echoing();
+    bus::_echo_length = bus::ECHO_BYTES + 1;
+    bus::update();
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Echo buffer overrun (129 bytes), dropped"));
+    TEST_ASSERT_EQUAL(0, bus::_echo_length);
+    TEST_ASSERT_EQUAL(0, echo_lines().size());
+    assert_reply(reply(7, "OK"), run(7, "PING"), "PING after the overrun");
+    TEST_ASSERT_EQUAL(1, echo_lines().size());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_init_starts_uart1_at_115200_8n1_with_no_flow_control_on_the_rs485_pins);
@@ -545,5 +684,15 @@ int main() {
     RUN_TEST(test_frames_ignored_in_between_dont_forget_the_last_command);
     RUN_TEST(test_the_first_command_after_power_up_runs_whatever_its_seq);
     RUN_TEST(test_each_command_run_is_logged_with_its_reply);
+    RUN_TEST(test_echo_is_off_unless_the_build_turns_it_on);
+    RUN_TEST(test_echo_says_so_at_init);
+    RUN_TEST(test_echo_prints_each_line_before_running_it_and_the_reply_is_unchanged);
+    RUN_TEST(test_echo_prints_the_lines_the_screen_ignores);
+    RUN_TEST(test_echo_escapes_bytes_that_arent_printable);
+    RUN_TEST(test_echo_prints_bytes_with_no_line_end_once_a_burst_ends);
+    RUN_TEST(test_echo_prints_a_long_run_in_pieces_of_echo_bytes);
+    RUN_TEST(test_echo_prints_an_empty_line_and_the_next_line_whole);
+    RUN_TEST(test_escape_refuses_text_it_doesnt_fit_in);
+    RUN_TEST(test_echo_drops_an_overrun_echo_buffer_and_logs_it);
     return UNITY_END();
 }

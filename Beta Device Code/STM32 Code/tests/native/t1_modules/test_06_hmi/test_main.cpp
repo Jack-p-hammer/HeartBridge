@@ -529,6 +529,27 @@ void test_audio_finished_before_any_prompt_has_ever_played() {
     TEST_ASSERT_TRUE(HMI::audio_finished());
 }
 
+// One screen alone (screens::use_only(), for run_bench.py --screen): the other never gets the prompt, so it isn't
+// waited for
+void test_audio_finished_with_one_screen_waits_for_it_alone() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    fake::smart_screens[1].answering = false;  // not on the bus
+    init_both();
+    fake::smart_screens[0].audio_length_ms = 2000;
+    HMI::set_audio(AudioPrompt::UNFOLD, HMI::DEFAULT_AUDIO_REPEAT_DELAY_SEC);
+    TEST_ASSERT_FALSE(HMI::audio_finished());  // screen 1 hasn't replied
+
+    run_hmi_ms(3);
+    TEST_ASSERT_TRUE(screens::get_audio_reply(0).replied);
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[1].received.size());
+    const uint32_t speech_end_ms = screens::get_audio_reply(0).reply_ms + 2000 - HMI::AUDIO_TRAILING_SILENCE_MS;
+    fake::now_ms = speech_end_ms - 1;
+    TEST_ASSERT_FALSE(HMI::audio_finished());
+    fake::now_ms = speech_end_ms;
+    TEST_ASSERT_TRUE(HMI::audio_finished());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::check_screens());
+}
+
 void test_a_new_prompt_is_not_finished_until_its_own_replies() {
     init_both();
     HMI::set_audio(AudioPrompt::ALIGNMENT, 1.0f);
@@ -580,6 +601,7 @@ int main() {
     RUN_TEST(test_audio_finished_never_while_a_screen_hasnt_replied);
     RUN_TEST(test_audio_finished_straight_away_for_prompt_shorter_than_trailing_silence);
     RUN_TEST(test_audio_finished_before_any_prompt_has_ever_played);
+    RUN_TEST(test_audio_finished_with_one_screen_waits_for_it_alone);
     RUN_TEST(test_a_new_prompt_is_not_finished_until_its_own_replies);
     RUN_TEST(test_audio_trailing_silence_is_under_every_waited_on_prompt);
     return UNITY_END();

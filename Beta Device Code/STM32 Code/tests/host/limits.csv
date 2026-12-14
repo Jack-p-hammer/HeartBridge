@@ -114,6 +114,9 @@ test_14_rs485_transceiver,tx_bit_us,6,10,us,"One bit at 115200 baud is 8.7 us; t
 test_14_rs485_transceiver,de_high_us,500,2500,us,"A PING frame is 13-16 characters: 1.1-1.4 ms at 115200 baud, plus DE's half-bit guards"
 test_14_rs485_transceiver,tx_bits_undriven,0,0,count,no TX bit while DE was low
 test_14_rs485_transceiver,bus_driven_ok,3,3,count,"A - B on the multimeter: positive with D high, negative with D low, near 0 with DE low"
+test_15_rs485_drive,driver_off_ok,1,1,bit,A minus B about 0 V with U7's driver off
+test_15_rs485_drive,d_low_ok,1,1,bit,A minus B negative with the driver on and D low
+test_15_rs485_drive,d_high_ok,1,1,bit,A minus B positive with the driver on and D high
 test_20_buttons,go_led_ok,1,1,bit,
 test_20_buttons,stop_led_ok,1,1,bit,
 test_20_buttons,leds_off_ok,1,1,bit,

@@ -116,7 +116,8 @@ This firmware ports the Raspberry Pi system to the new boards. Keep the Python c
 - **R27 (RS485 termination on the main board) is DNP** (noted in `PINOUT.md`).
 - **R20 (10k pull-up on `Screen_Data_Dir`, U7's DE and /RE) is DNP.** With R19's 10k pull-down also fitted, the line idled at 1.65 V. The user removed R20 from the assembled board on 2026-12-14, so R19 alone holds U7 in receive until the MCU drives PD4 (noted in `PINOUT.md`).
 - **`*_HandSolder` footprints on the main board are relics** of earlier revisions, not deliberate. A HandSolder part excluded from the BoM but still on the board is a missed BoM entry, and its footprint probably needs updating to the current package. Boards are stencilled and reflowed, so parts don't need to be sized for hand soldering.
-- DRC rules follow JLCPCB's recommendations. JLC also assembles the boards.
+- DRC rules follow JLCPCB's recommendations. JLC assembles the MCU board; the main boards are assembled in-house.
+- **U7 (THVD1439, RS485) pin 1 is easy to misread.** The parts have no top-side dot. They have a line on top and a dot on the underside, at opposite ends. The first main boards were built using the underside dot as pin 1, which put U7 on 180 degrees round. That left RS485_A following USART_TX, RS485_B stuck near 0.4 V and nothing on the bus. `test_14_rs485_transceiver`'s driver-off check catches it. Check pin 1 from the electrical result, not the markings.
 - When sourcing parts, give the manufacturer part number, not a distributor's product number.
 
 ## Environment

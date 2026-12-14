@@ -4,7 +4,7 @@ The main board's STM32 (`STM32 Code/src/screens.cpp`) commands the two Waveshare
 
 ## Link
 
-- **Bus:** one half-duplex RS485 pair. The main board's THVD1439 is Y-split to both screens (J15, J16). The MCU drives its DE from USART2's hardware DE (PD4). The screens' transceivers switch direction by themselves.
+- **Bus:** one half-duplex RS485 pair. The main board's THVD1439 is Y-split to both screens (J15, J16). The MCU drives its DE from USART2's hardware DE (PD4). Until then the main board's R19 holds DE low, so it listens. The screens' transceivers switch direction by themselves.
 - **UART:** 115200 baud, 8N1.
 - **Who talks:** the MCU is the only master. A screen only transmits to reply to a command addressed to it, so the two screens never talk over each other. The MCU waits for each reply (or its timeout) before sending the next command.
 - **Termination:** each screen has its own 120 Ohm terminator, and the screens are the two ends of the bus. So the main board's R27 (120 Ohm across A-B, at the Y-split) should be DNP. See `STM32 Code/PINOUT.md`.

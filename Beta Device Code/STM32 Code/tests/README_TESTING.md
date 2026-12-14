@@ -11,7 +11,7 @@ Each tier needs the one before it to pass on the same board.
 | Tier | Folder | What's plugged in | PlatformIO env | Status |
 |---|---|---|---|---|
 | 0 | `real_hw/t0_mcu/` | The MCU board on the main board (its only power), nothing plugged into the main board's ports, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
-| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_13` written, not yet run on hardware |
+| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_14` written, not yet run on hardware |
 | 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_25` written, not yet run on hardware |
 
 `real_hw_t0` builds only `src/system_clock.cpp` from the firmware, so tier 0 still works when the rest of the firmware is broken. `real_hw` builds all of `src/` except `main.cpp`, so tier 1 and 2 tests can call the firmware's modules (`motor`, `sensing`, `HMI`, `screens`, `pmm`) from their own `setup()`.
@@ -45,7 +45,7 @@ The MCU board seated on the main board, powered as for tier 1, with nothing plug
 
 ## Tier 1 tests
 
-The MCU board seated on the main board, the main board powered on its Battery IN connector from a bench supply at about 26 V (the 7S battery's range is 21 to 29.4 V, the PMM35's wall supply 19 to 24 V), and the ST-LINK on the MCU board. Nothing plugged into the main board's ports. About 1 min.
+The MCU board seated on the main board, the main board powered on its Battery IN connector from a bench supply at about 26 V (the 7S battery's range is 21 to 29.4 V, the PMM35's wall supply 19 to 24 V), and the ST-LINK on the MCU board. Nothing plugged into the main board's ports. `test_14` also needs a multimeter on the RS485 test points. About 1 min, plus a few seconds for each of `test_14`'s questions.
 
 | Test | What it checks | Needs you to |
 |---|---|---|
@@ -53,6 +53,7 @@ The MCU board seated on the main board, the main board powered on its Battery IN
 | `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22) and rise times, its clock (at most 100 kHz for the PMM), and a scan that finds the two IMUs and nothing else | |
 | `test_12_imus` | Both LSM6DSV16X IMUs set up as `sensing.cpp` does: WHO_AM_I, the game rotation vector, 1 g at rest, the gyro's offset, no failed reads | Leave the board still |
 | `test_13_can_transceiver` | FDCAN1 through the CAN transceiver (U8) and back at 1 Mbps / 5 Mbps: with no other node every frame should reach the acknowledge slot intact, and none should in standby (PD3) | |
+| `test_14_rs485_transceiver` | The screens' RS485 link up to the bus: USART2 and hardware DE as `screens.cpp` sets them up, one of its frames traced on TX (PD5) and DE (PD4) (bit time, DE high around the frame), then the transceiver (U7) driving A/B from GPIO. U7's DE and /RE are tied, so it can't read its own frames back | Read A - B on a multimeter (red on the RS485_A test point, black on RS485_B) and answer 3 questions |
 
 ## Tier 2 tests
 

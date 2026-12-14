@@ -58,7 +58,7 @@ test_08_usb_cdc,usb_echo_kib_per_s,50,,KiB/s,"USB full speed; record the first b
 test_08_usb_cdc,crs_sync_ok,1,1,bit,HSI48 trimmed from the host's start-of-frame packets
 test_08_usb_cdc,crs_sync_errors,0,0,bit,
 test_10_board_signals,pgood,1,1,bit,the 5 V buck's (U4) power-good
-test_10_board_signals,output_pull_downs_ok,3,3,count,"R26, R17, R30 (10k) beat the ~40k internal pull-up"
+test_10_board_signals,output_pull_downs_ok,4,4,count,"R26, R17, R30, R19 (10k) beat the ~40k internal pull-up"
 test_10_board_signals,go_button_rise_ms,1,10,ms,"C14 (0.1 uF) through the 25-55k internal pull-up: about 2-5 ms. Microseconds means no capacitor or no trace"
 test_10_board_signals,stop_button_rise_ms,1,10,ms,"C10, as Go"
 test_10_board_signals,hinge_inputs_tested,12,12,count,

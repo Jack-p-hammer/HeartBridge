@@ -49,7 +49,7 @@ The MCU board seated on the main board, the main board powered on its Battery IN
 
 | Test | What it checks | Needs you to |
 |---|---|---|
-| `test_10_board_signals` | Each main-board signal's idle level: the enables' and laser's 10k pull-downs (R26, R17, R30), the buttons' 0.1 uF filter capacitors (timed charging), the 12 hinge inputs and PMM_RST free of shorts, the 5 V buck's PGOOD, the CAN transceiver driving RXD | |
+| `test_10_board_signals` | Each main-board signal's idle level: the enables', laser's and RS485 driver enable's 10k pull-downs (R26, R17, R30, R19), the buttons' 0.1 uF filter capacitors (timed charging), the 12 hinge inputs and PMM_RST free of shorts, the 5 V buck's PGOOD, the CAN transceiver driving RXD | |
 | `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22) and rise times, its clock (at most 100 kHz for the PMM), and a scan that finds the two IMUs and nothing else | |
 | `test_12_imus` | Both LSM6DSV16X IMUs set up as `sensing.cpp` does: WHO_AM_I, the game rotation vector, 1 g at rest, the gyro's offset, no failed reads | Leave the board still |
 | `test_13_can_transceiver` | FDCAN1 through the CAN transceiver (U8) and back at 1 Mbps / 5 Mbps: with no other node every frame should reach the acknowledge slot intact, and none should in standby (PD3) | |

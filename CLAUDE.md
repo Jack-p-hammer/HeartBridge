@@ -112,8 +112,9 @@ This firmware ports the Raspberry Pi system to the new boards. Keep the Python c
 
 - The current board files are under `hardware/pcb` on `main`. Other branches may carry older copies, so check which branch you're reviewing.
 - **J2 pins 7 (`Force_AIn`) and 15 (`Chest_Switch`) are unused on purpose.** On the CPR machine boards (`hardware/pcb/main-board` and `mcu-board`), these are routed on the MCU board but left unconnected on the main board. The user confirmed on 2026-11-25 that both signals are unused, so skip them in ERC/DRC and board-to-board connectivity reviews.
-- **R16/R22 (I2C pull-ups) are DNP on purpose**, because the RRC PMM35 provides the SMBus pull-ups. This is also noted in the schematic, and the user has removed them from the assembled board.
+- **R16/R22 (2.2k I2C pull-ups) are fitted on the assembled main board** (user confirmed 2026-12-14), though the KiCad files on `main` mark them DNP. They're I2C3's only pull-ups when the PMM is unplugged, and `test_11_i2c3_bus` requires them.
 - **R27 (RS485 termination on the main board) is DNP** (noted in `PINOUT.md`).
+- **R20 (10k pull-up on `Screen_Data_Dir`, U7's DE and /RE) is DNP.** With R19's 10k pull-down also fitted, the line idled at 1.65 V. The user removed R20 from the assembled board on 2026-12-14, so R19 alone holds U7 in receive until the MCU drives PD4 (noted in `PINOUT.md`).
 - **`*_HandSolder` footprints on the main board are relics** of earlier revisions, not deliberate. A HandSolder part excluded from the BoM but still on the board is a missed BoM entry, and its footprint probably needs updating to the current package. Boards are stencilled and reflowed, so parts don't need to be sized for hand soldering.
 - DRC rules follow JLCPCB's recommendations. JLC also assembles the boards.
 - When sourcing parts, give the manufacturer part number, not a distributor's product number.

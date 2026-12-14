@@ -35,6 +35,7 @@ typedef struct {
     uart_stop_bits_t stop_bits;
     uart_hw_flowcontrol_t flow_ctrl;
     uint8_t rx_flow_ctrl_thresh;
+    uint32_t rx_glitch_filt_thresh;
     uart_sclk_t source_clk;
     struct {
         uint32_t allow_pd : 1;

@@ -13,6 +13,7 @@ pio run                         # build both screens' firmware
 pio run -e screen1 -t upload    # flash the screen at address 1
 pio run -e screen2 -t upload    # flash the screen at address 2
 pio device monitor              # console (log of each command), 115200 baud
+pio run -e screen1_echo -t upload    # screen 1, also printing every byte received on RS485 (see below)
 pio test -e native              # the unit tests, on this computer (no board)
 ```
 
@@ -74,6 +75,23 @@ python scripts/screen_test.py COM5 --selftest               # every command, che
 ```
 
 `--selftest` shows every image, the timer and voltage, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
+
+## Seeing what arrives on RS485
+
+The `screen1_echo` and `screen2_echo` builds are `screen1` and `screen2` with `RS485_ECHO` on (`src/config.h`). The console also shows every byte the screen receives on the bus, before the screen handles it, so the bus can be checked with `pio device monitor -b 115200`. They answer the MCU as usual. Their first build compiles ESP-IDF again for the new environment.
+
+```
+I (1821) bus: RS485 echo on: every byte received is printed, as "RX: ..."
+I (5310) bus: RX: >1,7,PING*16                   a line, without its "\n"
+I (5311) bus: PING: OK                           what the screen did with it, as in every build
+I (5820) bus: RX: <2,8,OK*0E                     lines the screen ignores are printed too
+I (6100) bus: RX (no line end yet): \x8F\xE3     bytes with no "\n", once a burst ends
+```
+
+- Unprintable bytes show as `\xNN`, a backslash as `\\`. A run of more than 128 bytes without a `\n` is printed in pieces.
+- Nothing after `RS485 echo on` while the MCU is sending: nothing reaches this screen's receiver.
+- `\xNN` garbage: bytes arrive but don't decode, as with A and B swapped.
+- The screen doesn't hear its own replies (its transceiver's receiver is off while it sends, see `test_17_rs485_uart`), so only what other nodes send is printed.
 
 ## Layout
 

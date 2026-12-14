@@ -57,7 +57,8 @@ enum class AudioPrompt {
 constexpr float DEFAULT_AUDIO_REPEAT_DELAY_SEC = 1.0f;  // for prompts that don't have a specific one
 
 // Set up the buttons, their LEDs and the lasers (all off), then start the screens (see screens::init(), which waits
-// for both to answer). Returns NORMAL_OPERATION if successful, ERROR_INIT_FAILURE if a screen didn't answer
+// for both to answer, or for the one screens::use_only() picked). Returns NORMAL_OPERATION if successful,
+// ERROR_INIT_FAILURE if a screen didn't answer
 ErrorCode init_HMI();
 
 // Service the screens' link. Non-blocking: call on every pass of the main loop, including while it waits out a tick
@@ -105,7 +106,7 @@ ErrorCode enable_lasers();
 // Disable alignment lasers: stop the PWM and drive the laser pin low. Returns NORMAL_OPERATION
 ErrorCode disable_lasers();
 
-// Whether the current prompt's speech has played once on every screen, ignoring its file's trailing silence
+// Whether the current prompt's speech has played once on every screen in use, ignoring its file's trailing silence
 // (AUDIO_TRAILING_SILENCE_SEC). Only reports elapsed time; playback keeps looping. False until the screens reply to the
 // prompt's command. True if no audio is playing (none set or stopped)
 bool audio_finished();

@@ -185,8 +185,11 @@ bool audio_finished() {
     if (!_audio_playing) {
         return true;
     }
-    // Finished once the speech has played on every screen. A screen that hasn't replied yet hasn't started
+    // Finished once the speech has played on every screen in use. A screen that hasn't replied yet hasn't started
     for (int index = 0; index < screens::SCREEN_COUNT; index++) {
+        if (!screens::in_use(index)) {
+            continue;
+        }
         const screens::AudioReply reply = screens::get_audio_reply(index);
         if (!reply.replied) {
             return false;

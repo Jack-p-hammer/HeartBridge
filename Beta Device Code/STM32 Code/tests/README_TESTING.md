@@ -53,6 +53,7 @@ The MCU board seated on the main board, the main board powered on its Battery IN
 | `test_11_i2c3_bus` | I2C3's pull-ups (R16, R22) and rise times, its clock (at most 100 kHz for the PMM), and a scan that finds the two IMUs and nothing else | |
 | `test_12_imus` | Both LSM6DSV16X IMUs set up as `sensing.cpp` does: WHO_AM_I, the game rotation vector, 1 g at rest, the gyro's offset, no failed reads | Leave the board still |
 | `test_13_can_transceiver` | FDCAN1 through the CAN transceiver (U8) and back at 1 Mbps / 5 Mbps: with no other node every frame should reach the acknowledge slot intact, and none should in standby (PD3) | |
+| `test_14_rs485_drive` | The screens' RS485 transmit path without a screen: PD4 and PD5 held as plain outputs so U7 (THVD1439) drives the bus to each level and stays there. Driver off: A minus B about 0 V. Driver on, D low: negative. D high: positive. Checks PD4 to U7's DE, PD5 to its D, U7, and the bus on J15/J16 | A multimeter on DC volts, red on TP9 (A), black on TP8 (B). Answer 3 questions about what it reads |
 
 ## Tier 2 tests
 
@@ -63,7 +64,7 @@ Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` 
 | `test_20_buttons` | The Go and Stop buttons through `HMI.cpp`: each LED lights only while enabled, a held button reads only while enabled, and HMI's readers see a release of each and both held | Answer 5 questions, hold and press the buttons |
 | `test_21_lasers` | `HMI::enable_lasers()` and `disable_lasers()` | Answer 3 questions |
 | `test_22_moteus` | `motor.cpp` with the real moteus: the startup stop, 5 s of the 100 Hz command loop (a reply to every command, position mode, holding still, no CAN errors), and the moteus's watchdog tripping when the loop stalls and `motor.cpp` recovering from it. The motor is energized but doesn't move | |
-| `test_23_screens` | Both screens through `HMI.cpp`: the pings, every image and audio prompt in `HMI.h` on both SD cards, a missing image reported as `ERROR_UNKNOWN_IMAGE`. Each screen on its own (its card holds its side's images, its LCD, speaker and RS485) is the screens' own tests, `Smart Screen Code/tests/README_TESTING.md`: run those first | Answer 5 questions about what the screens show and play, one about each screen showing its own side's images |
+| `test_23_screens` | Both screens through `HMI.cpp`: the pings, every image and audio prompt in `HMI.h` on both SD cards, a missing image reported as `ERROR_UNKNOWN_IMAGE`. Each screen on its own (its card holds its side's images, its LCD, speaker and RS485) is the screens' own tests, `Smart Screen Code/tests/README_TESTING.md`: run those first. With `--screen 1` or `2`, that screen alone (see Running) | Answer 5 questions about what the screens show and play, one about each screen showing its own side's images |
 | `test_24_pmm` | The PMM35 and battery through `pmm.cpp` and `sensing.cpp`: `pmm::init()`, every status value, the battery check, and the wall flag following the wall supply | Unplug the PMM's wall supply and plug it back in |
 | `test_25_full_startup` | Everything together: `main.cpp`'s INIT_STARTUP in its order, then 15 s of its loop in WAIT with the per-tick checks and the IMUs read every tick (so they share I2C3 with the PMM as during CPR). No errors, and every tick's work done within its 20 ms | Plug in everything |
 
@@ -77,7 +78,10 @@ python tests/host/run_bench.py --tier 0                  # every tier 0 test
 python tests/host/run_bench.py --only test_00_identity   # one test (or several, comma-separated)
 python tests/host/run_bench.py --tier 0 --port /dev/cu.usbmodem14203   # if it can't pick the ST-LINK's port
 python tests/host/run_bench.py --tier 2                  # pauses before each test for its hardware
+python tests/host/run_bench.py --only test_23_screens --screen 1   # smart screen 1 alone
 ```
+
+`--screen 1` or `--screen 2` runs the screen tests (`test_23_screens`, `test_25_full_startup`) with that smart screen alone, for when only one is plugged in. It builds every test with `-D BENCH_SCREEN=<n>` (through `PLATFORMIO_BUILD_FLAGS`), and those tests call `screens::use_only(n)`: the firmware pings and commands that screen only. `test_23` then asks about that screen, and skips the pair's checks (both cards' prompts the same length). The results CSV gets a `setting,screen` row, and `test_23` a `screens_in_use` metric, so a one-screen run isn't mistaken for a two-screen one. Switching `--screen` on or off rebuilds everything once. Without it, both screens, as before.
 
 `--list` also shows what each tier 1 and 2 test, and `test_08`, needs plugged in.
 

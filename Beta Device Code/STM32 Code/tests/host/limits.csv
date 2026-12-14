@@ -107,6 +107,9 @@ test_13_can_transceiver,standby_spaced_round_trips,0,0,count,the same 1 ms apart
 test_13_can_transceiver,standby_spaced_rxd_low_samples,0,0,count,
 test_13_can_transceiver,standby_spaced_pin_low_samples,0,0,count,
 test_13_can_transceiver,bus_off,0,0,bit,
+test_14_rs485_drive,driver_off_ok,1,1,bit,A minus B about 0 V with U7's driver off
+test_14_rs485_drive,d_low_ok,1,1,bit,A minus B negative with the driver on and D low
+test_14_rs485_drive,d_high_ok,1,1,bit,A minus B positive with the driver on and D high
 test_20_buttons,go_led_ok,1,1,bit,
 test_20_buttons,stop_led_ok,1,1,bit,
 test_20_buttons,leds_off_ok,1,1,bit,

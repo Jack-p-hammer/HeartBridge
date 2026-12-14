@@ -20,6 +20,8 @@ const char* const TAG = "bus";
 constexpr size_t RX_BUFFER_BYTES = 2048;  // UART driver's receive buffer: holds what comes in while a command runs
 constexpr size_t LINE_CHARS = 96;  // longest frame, without its "\n". The MCU's are at most 72
 constexpr size_t MAX_ARGS = 4;  // most arguments after CMD (AUD has 2)
+constexpr size_t ECHO_BYTES = 128;  // most bytes on one echo line: a longer run without "\n" is printed in pieces
+constexpr char HEX_DIGITS[] = "0123456789ABCDEF";
 
 // The line being read
 char _rx_line[LINE_CHARS + 1];
@@ -32,6 +34,11 @@ unsigned _last_seq = 0;
 char _last_body[LINE_CHARS + 1];  // the frame from CMD up to the '*'
 char _last_reply[LINE_CHARS + 8];  // the whole reply frame, "\n" included
 
+// RS485_ECHO (config.h): the bytes received since the last echo line. A variable so the unit tests can turn it on
+bool _echo = RS485_ECHO == 1;
+uint8_t _echo_bytes[ECHO_BYTES];
+size_t _echo_length = 0;
+
 
 // The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
 uint8_t _checksum(const char* start, const char* end) {
@@ -40,6 +47,66 @@ uint8_t _checksum(const char* start, const char* end) {
         checksum ^= static_cast<uint8_t>(*c);
     }
     return checksum;
+}
+
+
+// Write byte into text as itself if it's printable, a backslash as "\\", anything else as "\xNN". Returns the number of
+// characters written, 0 if they don't fit in size (which counts the '\0' that ends them)
+size_t _escape(uint8_t byte, char* text, size_t size) {
+    char escaped[5] = {static_cast<char>(byte), '\0', '\0', '\0', '\0'};
+    if (byte == '\\') {
+        escaped[1] = '\\';
+    } else if (byte < 0x20 || byte > 0x7E) {
+        escaped[0] = '\\';
+        escaped[1] = 'x';
+        escaped[2] = HEX_DIGITS[byte >> 4];
+        escaped[3] = HEX_DIGITS[byte & 0x0F];
+    }
+    const size_t length = strlen(escaped);
+    if (text == nullptr || length >= size) {
+        return 0;
+    }
+    memcpy(text, escaped, length + 1);
+    return length;
+}
+
+
+// RS485_ECHO: print the bytes received since the last echo line, escaped (_escape()), and start the next.
+// ended_line: they ended with "\n". Otherwise they're printed as they stand, marked as having no line end yet: the
+// end of a burst without one, or a run too long for one echo line
+void _echo_flush(bool ended_line) {
+    if (!_echo || (_echo_length == 0 && !ended_line)) {
+        return;
+    }
+    if (_echo_length > ECHO_BYTES) {
+        ESP_LOGE(TAG, "Echo buffer overrun (%u bytes), dropped", static_cast<unsigned>(_echo_length));
+        _echo_length = 0;
+        return;
+    }
+    char text[ECHO_BYTES * 4 + 1];
+    text[0] = '\0';
+    size_t used = 0;
+    for (size_t index = 0; index < _echo_length; index++) {
+        used += _escape(_echo_bytes[index], text + used, sizeof(text) - used);
+    }
+    _echo_length = 0;
+    ESP_LOGI(TAG, "RX%s: %s", ended_line ? "" : " (no line end yet)", text);
+}
+
+
+// RS485_ECHO: keep one byte received for the echo. "\n" prints the line it ends, and a full echo line is printed first
+void _echo_byte(uint8_t byte) {
+    if (!_echo) {
+        return;
+    }
+    if (byte == '\n') {
+        _echo_flush(true);
+        return;
+    }
+    if (_echo_length >= ECHO_BYTES) {
+        _echo_flush(false);
+    }
+    _echo_bytes[_echo_length++] = byte;
 }
 
 
@@ -228,6 +295,9 @@ esp_err_t init() {
     }
     ESP_LOGI(TAG, "RS485 on UART%d (TX GPIO%d, RX GPIO%d) at %d baud, address %d", UART_PORT, RS485_TX_PIN,
              RS485_RX_PIN, BAUD, SCREEN_ADDRESS);
+    if (_echo) {
+        ESP_LOGI(TAG, "RS485 echo on: every byte received is printed, as \"RX: ...\"");
+    }
     return ESP_OK;
 }
 
@@ -236,6 +306,9 @@ void update() {
     uint8_t chunk[128];
     size_t buffered = 0;
     uart_get_buffered_data_len(UART_PORT, &buffered);
+    if (buffered == 0) {
+        _echo_flush(false);  // RS485_ECHO: the end of a burst, so bytes with no line end are printed now
+    }
     while (buffered > 0) {
         const int read = uart_read_bytes(UART_PORT, chunk, buffered < sizeof(chunk) ? buffered : sizeof(chunk), 0);
         if (read <= 0) {
@@ -243,6 +316,7 @@ void update() {
         }
         buffered -= read;
         for (int index = 0; index < read; index++) {
+            _echo_byte(chunk[index]);
             const char c = static_cast<char>(chunk[index]);
             if (c == '\r') {
                 continue;

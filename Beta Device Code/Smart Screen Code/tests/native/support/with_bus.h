@@ -38,6 +38,8 @@ inline void reset_bus() {
     bus::_last_seq = 0;
     bus::_last_body[0] = '\0';
     bus::_last_reply[0] = '\0';
+    bus::_echo = RS485_ECHO == 1;
+    bus::_echo_length = 0;
 }
 
 // The checksum of a frame's body, the text between '>'/'<' and '*': two uppercase hex digits

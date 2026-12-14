@@ -13,7 +13,7 @@ namespace {
 constexpr uint32_t BAUD = 115200;
 constexpr uint32_t REPLY_TIMEOUT_MS = 500;  // from sending a command to giving up on its reply. IMG replies once drawn
 constexpr int SEND_ATTEMPTS = 3;  // tries at each command before it fails
-constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for both screens to answer a ping. TODO: Measure the screens' boot time
+constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for the screens in use to answer a ping. TODO: Measure the screens' boot time
 constexpr size_t QUEUE_LENGTH = 16;  // commands waiting to go out
 constexpr size_t BODY_CHARS = 48;  // longest command body, e.g. "AUD,kneelFailure.wav,1000"
 constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and "*CK\n"
@@ -46,8 +46,20 @@ size_t _rx_length = 0;
 bool _rx_overflow = false;  // the line ran past LINE_CHARS, so it's dropped when it ends
 
 ErrorCode _last_error = ErrorCode::NORMAL_OPERATION;  // first error since get_last_error(), see there
+bool _in_use[SCREEN_COUNT] = {true, true};  // the screens init() and send_to_all() use, see use_only()
 bool _screen_answered[SCREEN_COUNT] = {false, false};  // any valid reply since init(), for init()'s pings
 AudioReply _audio_replies[SCREEN_COUNT];
+
+
+// Whether every screen in use has answered since init()
+bool _all_answered() {
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        if (_in_use[index] && !_screen_answered[index]) {
+            return false;
+        }
+    }
+    return true;
+}
 
 
 // The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
@@ -162,18 +174,53 @@ void _init_serial() {
 }  // namespace
 
 
+ErrorCode use_only(int address) {
+    if (address < 0 || address > SCREEN_COUNT) {
+        LOG_ERROR("No screen %d: use_only() takes 1, 2, or 0 for both", address);
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        _in_use[index] = address == 0 || index == address - 1;
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+bool in_use(int index) {
+    return index >= 0 && index < SCREEN_COUNT && _in_use[index];
+}
+
+
+int count_in_use() {
+    int count = 0;
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        count += _in_use[index] ? 1 : 0;
+    }
+    return count;
+}
+
+
 ErrorCode init() {
     LOG_DEBUG("Initializing screens...");
+    if (count_in_use() == 0) {
+        LOG_ERROR("No screen in use");  // use_only() never leaves none: memory corrupted
+        return ErrorCode::ERROR_INIT_FAILURE;
+    }
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        if (!_in_use[index]) {
+            LOG_WARNING("Screen %d not in use (screens::use_only())", index + 1);
+        }
+    }
     _init_serial();
 
-    // One ping at a time, taking turns between the screens that haven't answered, so one that's still booting doesn't
-    // hold up the other
+    // One ping at a time, taking turns between the screens in use that haven't answered, so one that's still booting
+    // doesn't hold up the other
     const uint32_t start_ms = millis();
     int last_pinged = SCREEN_COUNT - 1;
-    while (!(_screen_answered[0] && _screen_answered[1]) && millis() - start_ms < BOOT_TIMEOUT_MS) {
+    while (!_all_answered() && millis() - start_ms < BOOT_TIMEOUT_MS) {
         if (_queue_count == 0) {
             int index = (last_pinged + 1) % SCREEN_COUNT;
-            if (_screen_answered[index]) {
+            if (_screen_answered[index] || !_in_use[index]) {
                 index = last_pinged;
             }
             _enqueue(index + 1, CommandKind::PING, "PING");
@@ -185,7 +232,7 @@ ErrorCode init() {
     _last_error = ErrorCode::NORMAL_OPERATION;
 
     for (int index = 0; index < SCREEN_COUNT; index++) {
-        if (!_screen_answered[index]) {
+        if (_in_use[index] && !_screen_answered[index]) {
             LOG_ERROR("Screen %d didn't answer within %lu ms", index + 1, (unsigned long)BOOT_TIMEOUT_MS);
             return ErrorCode::ERROR_INIT_FAILURE;
         }
@@ -196,12 +243,19 @@ ErrorCode init() {
 
 
 ErrorCode send_to_all(CommandKind kind, const char* body) {
-    if (_queue_count + SCREEN_COUNT > QUEUE_LENGTH) {
+    const int in_use_count = count_in_use();
+    if (in_use_count == 0) {
+        LOG_ERROR("No screen in use, \"%s\" not sent", body);  // use_only() never leaves none: memory corrupted
+        return ErrorCode::ERROR_SCREEN_FAILURE;
+    }
+    if (_queue_count + in_use_count > QUEUE_LENGTH) {
         LOG_ERROR("Screen command queue full, \"%s\" not sent", body);
         return ErrorCode::ERROR_SCREEN_FAILURE;
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
-        _enqueue(index + 1, kind, body);
+        if (_in_use[index]) {
+            _enqueue(index + 1, kind, body);
+        }
     }
     return ErrorCode::NORMAL_OPERATION;
 }

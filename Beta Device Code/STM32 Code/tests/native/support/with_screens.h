@@ -91,6 +91,7 @@ inline void reset_screens() {
     screens::_rx_overflow = false;
     screens::_last_error = ErrorCode::NORMAL_OPERATION;
     for (int index = 0; index < screens::SCREEN_COUNT; index++) {
+        screens::_in_use[index] = true;
         screens::_screen_answered[index] = false;
         screens::_audio_replies[index] = screens::AudioReply();
         fake::smart_screens[index] = fake::SmartScreen();

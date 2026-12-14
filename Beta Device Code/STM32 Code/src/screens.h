@@ -22,12 +22,26 @@ struct AudioReply {
     uint32_t length_ms = 0;   // length of one play of the prompt, from the reply
 };
 
-// Start USART2 with hardware DE, then ping both screens until each answers, for up to BOOT_TIMEOUT_MS (they boot
-// slower than the MCU). Blocking. Returns NORMAL_OPERATION if both answered, ERROR_INIT_FAILURE if either didn't
+// Use one screen alone, for testing with only that screen on the bus (tests/host/run_bench.py --screen). Both screens
+// are in use by default, as on the device. Call before init(): init() then waits for that screen only, and
+// send_to_all() sends to it only.
+//   address: 1 or 2 for that screen alone, 0 for both
+// Returns NORMAL_OPERATION, or ERROR_INIT_FAILURE for any other address (the screens in use stay as they were)
+ErrorCode use_only(int address);
+
+// Whether a screen (index 0 or 1) is in use: both, unless use_only() picked one
+bool in_use(int index);
+
+// How many screens are in use: SCREEN_COUNT, unless use_only() picked one
+int count_in_use();
+
+// Start USART2 with hardware DE, then ping the screens in use (both, unless use_only()) until each answers, for up to
+// BOOT_TIMEOUT_MS (they boot slower than the MCU). Blocking. Returns NORMAL_OPERATION if every screen in use answered,
+// ERROR_INIT_FAILURE if one didn't
 ErrorCode init();
 
-// Queue a command for every screen. body is the command and its arguments, e.g. "IMG,StartUp.jpg". Non-blocking.
-// Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if the queue is full (the command isn't sent)
+// Queue a command for every screen in use. body is the command and its arguments, e.g. "IMG,StartUp.jpg".
+// Non-blocking. Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if the queue is full (the command isn't sent)
 ErrorCode send_to_all(CommandKind kind, const char* body);
 
 // Send queued commands and collect their replies, retrying any that time out. Non-blocking: call on every pass of the

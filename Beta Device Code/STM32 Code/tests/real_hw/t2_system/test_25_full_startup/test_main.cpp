@@ -9,10 +9,12 @@
 //   (sensing::read_sensors()), so the IMUs and the PMM's polling share I2C3 the way they do during CPR
 // - no errors from any of them, still on the wall, and every tick's work done within its tick
 // Nothing moves: the moteus holds still, as in WAIT.
+// With run_bench.py --screen 1 or 2 (which builds with -D BENCH_SCREEN=<n>, see screens::use_only()), the firmware
+// uses that screen alone, for running the device with one screen.
 //
 // Needs: everything, as assembled: the moteus on the CAN-FD port, both screens on the RS485 ports (powered from their
 // USB-C power ports), the PMM35 on the PMM port with its battery and its wall supply plugged in, the buttons on their
-// ports, the lasers on the Laser port. The frame still on the bench.
+// ports, the lasers on the Laser port. The frame still on the bench. With --screen, only that screen.
 #include <Arduino.h>
 #include <unity.h>
 
@@ -21,7 +23,12 @@
 #include "bench.h"
 #include "motor.h"
 #include "pmm.h"
+#include "screens.h"
 #include "sensing.h"
+
+#if defined(BENCH_SCREEN) && BENCH_SCREEN != 1 && BENCH_SCREEN != 2
+#error "BENCH_SCREEN (run_bench.py --screen) must be 1 or 2"
+#endif
 
 namespace {
 
@@ -55,6 +62,11 @@ void _step(const char* name, ErrorCode (*step)()) {
 
 
 void test_init_startup() {
+#ifdef BENCH_SCREEN
+    TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::NORMAL_OPERATION, screens::use_only(BENCH_SCREEN),
+                              "screens::use_only() refused run_bench.py --screen's screen");
+    bench::info("screen %d alone (run_bench.py --screen %d)", BENCH_SCREEN, BENCH_SCREEN);
+#endif
     _step("init_motor", actuation::init_motor);
     _step("init_hmi", HMI::init_HMI);
     _step("init_i2c3_bus", sensing::init_i2c3_bus);

@@ -5,5 +5,7 @@ idf_component_register(
              esp_driver_gpio esp_lcd esp_mm fatfs sdmmc
 )
 
-# The strictest warnings, for this component only (ESP-IDF itself builds with -Wall but not -Wextra)
-target_compile_options(${COMPONENT_LIB} PRIVATE -Wextra -Wpedantic)
+# -Wextra for this component only (ESP-IDF itself builds with -Wall but not -Wextra). No -Wpedantic: ESP-IDF's own headers
+# use GCC extensions, which it flags hundreds of times in every file that includes them. The native tests build these
+# same files with -Wpedantic against the fakes instead
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wextra)

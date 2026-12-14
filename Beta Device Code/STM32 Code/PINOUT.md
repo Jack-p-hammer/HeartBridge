@@ -15,7 +15,7 @@ The board is built with the **STM32G431VBT6** (JLC's stock). The MCU board's BoM
 | CAN Standby | PD3 (85) | GPIO out | 23 | U8 STBY | low = normal, high = standby |
 | USART_TX | PD5 (87) | USART2_TX (AF7) | 33 | U7 THVD1439 D | RS485 to both screens (J15, J16 in parallel) |
 | USART_RX | PD6 (88) | USART2_RX (AF7) | 40 | U7 THVD1439 R | |
-| Screen_Data_Dir | PD4 (86) | USART2_RTS_DE (AF7), or GPIO | 26 | U7 DE and /RE (tied) | high = transmit. Hardware DE can drive it |
+| Screen_Data_Dir | PD4 (86) | USART2_RTS_DE (AF7), or GPIO | 26 | U7 DE and /RE (tied) | high = transmit. Hardware DE can drive it. R19 (10k) pulls it low, so U7 listens until the MCU drives the pin. R20 (10k pull-up) is DNP: with both fitted the line idled at 1.65 V |
 | I2C_SCL | PC8 (67) | I2C3_SCL (AF8) | 5 | U5, U6 LSM6DSV16X; J11 PMM port pin 3 (33 Ohm) | |
 | I2C_SDA | PC9 (68) | I2C3_SDA (AF8) | 3 | U5, U6 LSM6DSV16X; J11 PMM port pin 2 (33 Ohm) | U5 at 0x6B (SA0 high), U6 at 0x6A (SA0 low) |
 | Go_Button | PD8 (55) | GPIO in | 16 | J12 pin 3, 0.1 uF to GND | the "Next" button |

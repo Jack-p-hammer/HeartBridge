@@ -218,6 +218,39 @@ void test_vlt_out_of_range_or_not_a_number_is_badcmd() {
     TEST_ASSERT_FALSE(display::_voltage.shown);
 }
 
+void test_code_draws_the_error_code_and_its_state() {
+    const std::string longest(24, 'A');
+    const struct {
+        std::string name;
+        std::string state;
+    } cases[] = {{"MOTOR_NO_REPLY", "ZEROING"}, {"SCREEN1_NO_REPLY", "UNFOLD_CUT_CLOTHES"}, {"E06", "7"}, {"_", "_"},
+                 {longest, longest}};
+    start_screen();
+    unsigned seq = 0;
+    for (const auto& c : cases) {
+        assert_reply(reply(seq, "OK"), run(seq, "CODE," + c.name + "," + c.state), c.name);
+        TEST_ASSERT_TRUE(display::_error_code.shown);
+        TEST_ASSERT_EQUAL_MESSAGE(display::_text_width(c.name.c_str(), display::ERROR_CODE_SHRINK),
+                                  display::_error_code.rect.width, c.name.c_str());
+        TEST_ASSERT_EQUAL_MESSAGE(display::_text_width(("in " + c.state).c_str(), display::ERROR_STATE_SHRINK),
+                                  display::_error_state.rect.width, c.state.c_str());
+        seq++;
+    }
+}
+
+void test_code_with_a_bad_name_or_state_is_badcmd() {
+    const std::string cases[] = {"", std::string(25, 'A'), "motor_no_reply", "MOTOR NO REPLY", "MOTOR-NO-REPLY",
+                                 " MOTOR", "MOTOR.", "M\xC3\x89"};
+    start_screen();
+    unsigned seq = 0;
+    for (const std::string& bad : cases) {
+        assert_badcmd(seq++, "CODE," + bad + ",ZEROING");
+        assert_badcmd(seq++, "CODE,MOTOR_NO_REPLY," + bad);
+    }
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_FALSE(display::_error_state.shown);
+}
+
 void test_aud_plays_the_prompt_and_replies_with_one_plays_length() {
     start_screen();
     Wav wav;
@@ -264,7 +297,8 @@ void test_audstop_stops_the_prompt_and_is_ok_with_nothing_playing() {
 
 void test_each_command_with_the_wrong_number_of_arguments_is_badcmd() {
     const char* const cases[] = {"PING,1",  "IMG",          "IMG,a.jpg,b.jpg", "CLR,1", "TMR", "TMR,1,2", "VLT",
-                                 "VLT,1,2", "AUD,a.wav",    "AUD,a.wav,0,0",   "AUD",   "AUDSTOP,1", "PING,"};
+                                 "VLT,1,2", "AUD,a.wav",    "AUD,a.wav,0,0",   "AUD",   "AUDSTOP,1", "PING,",
+                                 "CODE",    "CODE,A",    "CODE,A,B,C"};
     start_screen();
     sd_write_jpeg("a.jpg", fake::LCD_WIDTH, fake::LCD_HEIGHT);
     sd_write_wav("a.wav", Wav());
@@ -662,6 +696,8 @@ int main() {
     RUN_TEST(test_tmr_with_anything_but_a_whole_number_is_badcmd);
     RUN_TEST(test_vlt_draws_volts_and_dash_erases_them);
     RUN_TEST(test_vlt_out_of_range_or_not_a_number_is_badcmd);
+    RUN_TEST(test_code_draws_the_error_code_and_its_state);
+    RUN_TEST(test_code_with_a_bad_name_or_state_is_badcmd);
     RUN_TEST(test_aud_plays_the_prompt_and_replies_with_one_plays_length);
     RUN_TEST(test_aud_replies_nofile_or_audio);
     RUN_TEST(test_aud_with_a_bad_repeat_is_badcmd);

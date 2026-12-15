@@ -14,6 +14,13 @@ constexpr uint16_t STARTUP_REPLY_TIMEOUT_US = 5000;  // init()'s wait for each s
 // gaps: an occasional lost frame costs a cycle or two, and a stop takes a cycle or two to get back to position mode
 constexpr uint32_t MOTOR_RESPONSE_TOLERANCE_MS = 200;
 
+// The moteus's fault codes with an error of their own (its firmware's fw/error.h)
+constexpr int FAULT_OVER_VOLTAGE = 34;
+constexpr int FAULT_OVER_TEMPERATURE = 38;
+constexpr int FAULT_UNDER_VOLTAGE = 40;
+constexpr int FAULT_FET_JUNCTION_OVER_TEMPERATURE = 51;
+constexpr int FAULT_MOTOR_OVER_TEMPERATURE = 52;
+
 // CAN-FD bit timing, from the 170 MHz FDCAN clock (system_clock.cpp). Both phases are 17 time quanta per bit:
 // 1 sync + 12 + 4, sampling at 76%. The data phase rate only matters for frames with bit rate switching (BRS): the
 // library sends without it, but the moteus's replies are read either way
@@ -57,11 +64,12 @@ MotorState _state_history[STATE_HISTORY_LENGTH];
 size_t _history_next = 0;
 size_t _history_count = 0;
 
-// Latest command cycle's communication error. Not the moteus's own fault register (MotorState::fault)
-ErrorCode _last_error = ErrorCode::ERROR_INIT_FAILURE;
 // millis() of the latest reply in MODE_POSITION. Also set at the first reply and at update()'s first command, so the
 // moteus gets MOTOR_RESPONSE_TOLERANCE_MS from then to reach position mode
 uint32_t _last_following_ms = 0;
+// The longest update() has gone without sending a command since _last_following_ms, to tell a main loop that was held up
+// from a moteus that stopped following
+uint32_t _longest_gap_ms = 0;
 
 bool _initialized = false;  // init() has started CAN-FD, so update() can use it
 // update() has sent its first command since init(). Until then the moteus is stopped (init()'s startup stop) and isn't
@@ -79,24 +87,57 @@ int _stop_attempt = 0;  // stop commands sent for the pending stop
 bool _stop_in_flight = false;
 
 
+// The error for a moteus fault code
+ErrorCode _fault_error(int fault) {
+    switch (fault) {
+        case FAULT_UNDER_VOLTAGE:
+            return ErrorCode::ERROR_MOTOR_UNDERVOLTAGE;
+        case FAULT_OVER_VOLTAGE:
+            return ErrorCode::ERROR_MOTOR_OVERVOLTAGE;
+        case FAULT_OVER_TEMPERATURE:
+        case FAULT_FET_JUNCTION_OVER_TEMPERATURE:
+        case FAULT_MOTOR_OVER_TEMPERATURE:
+            return ErrorCode::ERROR_MOTOR_OVERTEMP;
+        default:
+            return ErrorCode::ERROR_MOTOR_FAULT_OTHER;
+    }
+}
+
+
+// How long it's been at now_ms since the last command, or since _last_following_ms if that's later
+uint32_t _command_gap_ms(uint32_t now_ms) {
+    return min(now_ms - _last_send_ms, now_ms - _last_following_ms);
+}
+
+
 // The check behind get_last_error(): what it reports, and the reason to print when the fault or not-following check
 // failed (nullptr otherwise). Doesn't print
 ErrorCode _motor_status(char* reason, size_t reason_size) {
     reason[0] = '\0';
     if (_state.stale) {
-        return _last_error;
+        return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
     if (_state.mode == MODE_FAULT) {
         snprintf(reason, reason_size, "Moteus faulted: fault code %d", _state.fault);
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        return _fault_error(_state.fault);
     }
-    const uint32_t not_following_ms = millis() - _last_following_ms;
+    const uint32_t now_ms = millis();
+    const uint32_t not_following_ms = now_ms - _last_following_ms;
     if (not_following_ms > MOTOR_RESPONSE_TOLERANCE_MS) {
+        // The main loop's doing if it left the moteus without commands past its watchdog, and without that gap this would
+        // still be within the tolerance
+        const uint32_t gap_ms = max(_longest_gap_ms, _command_gap_ms(now_ms));
+        if (gap_ms > MOTOR_WATCHDOG_MS && not_following_ms - gap_ms <= MOTOR_RESPONSE_TOLERANCE_MS) {
+            snprintf(reason, reason_size, "Main loop stalled: the moteus got no command for %lu ms (its watchdog is "
+                     "%lu ms)", (unsigned long)gap_ms, (unsigned long)MOTOR_WATCHDOG_MS);
+            return ErrorCode::ERROR_LOOP_STALLED;
+        }
         snprintf(reason, reason_size,
                  "Moteus not following commands for %lu ms: latest reply mode %d (position mode is %d), latest "
                  "command %s", (unsigned long)not_following_ms, _state.mode, MODE_POSITION,
                  _awaiting_reply ? "unanswered" : "replied");
-        return ErrorCode::ERROR_MOTOR_FAILURE;
+        const bool replying = now_ms - _state.timestamp_ms <= MOTOR_RESPONSE_TOLERANCE_MS;
+        return replying ? ErrorCode::ERROR_MOTOR_NOT_ENABLED : ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -121,10 +162,10 @@ void _record_reply() {
         _history_count++;
     }
 
-    _last_error = ErrorCode::NORMAL_OPERATION;
     _awaiting_reply = false;
     if (first_reply || _state.mode == MODE_POSITION) {
         _last_following_ms = _state.timestamp_ms;
+        _longest_gap_ms = 0;
     }
 
     if (_stop_pending && _stop_in_flight) {
@@ -242,7 +283,7 @@ ErrorCode init() {
 
     if (!_init_fdcan()) {
         LOG_ERROR("FDCAN1 initialization failed");
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_CAN_INIT_FAILED;
     }
 
     // A previous run leaves the moteus latched in position timeout mode, ignoring commands until a stop: clear it.
@@ -284,12 +325,12 @@ void update() {
     if (now_ms - _last_send_ms < COMMAND_PERIOD_MS) {
         return;
     }
+    _longest_gap_ms = max(_longest_gap_ms, _command_gap_ms(now_ms));
     _last_send_ms = now_ms;
 
     // The last command's reply never came: a lost frame. The next command goes out anyway, and get_last_error()
     // tolerates the gap for MOTOR_RESPONSE_TOLERANCE_MS
     if (_awaiting_reply) {
-        _last_error = ErrorCode::ERROR_MOTOR_FAILURE;
         char reason[160];
         const bool failing = _motor_status(reason, sizeof(reason)) != ErrorCode::NORMAL_OPERATION;
         if (_stop_in_flight) {
@@ -306,6 +347,7 @@ void update() {
     if (!_command_loop_started) {
         _command_loop_started = true;
         _last_following_ms = now_ms;
+        _longest_gap_ms = 0;
     }
     _send_command();
     _awaiting_reply = true;
@@ -335,12 +377,12 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
             // below doesn't apply: actuation::zeroing() stops the descent at its travel limit. Written so NaN fails
             if (!(descent_velocity_mps > 0.0f)) {
                 LOG_ERROR("Zeroing descent needs a positive speed, got %f m/s", descent_velocity_mps);
-                return ErrorCode::ERROR_MOTOR_FAILURE;
+                return ErrorCode::INTERNAL_ERROR;
             }
             if (!(descent_max_force_n > 0.0f && descent_max_force_n <= MAX_PLUNGER_FORCE_N)) {
                 LOG_ERROR("Zeroing descent needs a force cap above 0 and at most %g N, got %f N",
                           MAX_PLUNGER_FORCE_N, descent_max_force_n);
-                return ErrorCode::ERROR_MOTOR_FAILURE;
+                return ErrorCode::INTERNAL_ERROR;
             }
             target.position = NAN;
             target.velocity = descent_velocity_mps * BLDC_ROTATIONS_PER_M;  // rotations per second, signed by the gear train
@@ -355,7 +397,7 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
             if (!(compression_speed_limit_mps > 0.0f && compression_accel_limit_mps2 > 0.0f)) {
                 LOG_ERROR("Compressions need positive velocity and accel limits, got %f m/s and %f m/s^2",
                           compression_speed_limit_mps, compression_accel_limit_mps2);
-                return ErrorCode::ERROR_MOTOR_FAILURE;
+                return ErrorCode::INTERNAL_ERROR;
             }
             target.position = zero_position + compression_setpoint_m * BLDC_ROTATIONS_PER_M;  // rotations, relative to zeroed position
             target.velocity = 0.0f;  // stop at the end of the stroke
@@ -383,7 +425,7 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
             break;
         default:
             LOG_ERROR("Invalid control mode: %d", static_cast<int>(control_mode));
-            return ErrorCode::ERROR_MOTOR_FAILURE;
+            return ErrorCode::INTERNAL_ERROR;
     }
 
     // Never command the plunger past either end of the ball screw
@@ -391,7 +433,7 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
         const float travel_m = (target.position - abs_zero_position) / BLDC_ROTATIONS_PER_M;
         if (!(travel_m >= 0.0f && travel_m <= BALL_SCREW_TRAVEL_M)) {
             LOG_ERROR("Ball screw target out of travel: %f m, limit %f m", travel_m, BALL_SCREW_TRAVEL_M);
-            return ErrorCode::ERROR_MOTOR_FAILURE;
+            return ErrorCode::ERROR_MOTOR_BAD_TARGET;
         }
     }
 

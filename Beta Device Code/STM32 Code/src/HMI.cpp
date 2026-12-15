@@ -2,6 +2,7 @@
 #include "HMI.h"
 
 #include <math.h>
+#include <string.h>
 #include "debug_print.h"
 #include "pins.h"
 #include "screens.h"
@@ -34,6 +35,8 @@ const char* const AUDIO_PROMPT_FILES[] = {
     AUDIO_PROMPT_LIST(X)
 #undef X
 };
+
+constexpr char ERROR_NAME_PREFIX[] = "ERROR_";  // left out on the screens, where "DEVICE ERROR" already says it
 
 HardwareTimer _laser_timer(TIM15);
 
@@ -140,6 +143,17 @@ ErrorCode draw_timer(uint32_t elapsed_sec) {
     char body[24];
     snprintf(body, sizeof(body), "TMR,%lu", (unsigned long)elapsed_sec);
     return screens::send_to_all(screens::CommandKind::TMR, body);
+}
+
+
+ErrorCode draw_error_code(ErrorCode error, CPRState state) {
+    const char* name = error_name(error);
+    if (strncmp(name, ERROR_NAME_PREFIX, strlen(ERROR_NAME_PREFIX)) == 0) {
+        name += strlen(ERROR_NAME_PREFIX);
+    }
+    char body[48];
+    snprintf(body, sizeof(body), "CODE,%s,%s", name, state_name(state));
+    return screens::send_to_all(screens::CommandKind::CODE, body);
 }
 
 

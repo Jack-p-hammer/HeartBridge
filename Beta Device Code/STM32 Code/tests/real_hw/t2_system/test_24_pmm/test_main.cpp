@@ -98,7 +98,7 @@ void test_battery_check() {
     const ErrorCode error = sensing::battery_check();
     bench::metric("battery_check_ok", error == ErrorCode::NORMAL_OPERATION ? 1 : 0, "bit");
     TEST_ASSERT_EQUAL_STRING_MESSAGE("NORMAL_OPERATION", error_name(error),
-                                     "sensing::battery_check(): ERROR_LOW_BATTERY means charge it first");
+                                     "sensing::battery_check(): ERROR_BATTERY_LOW means charge it first");
 }
 
 

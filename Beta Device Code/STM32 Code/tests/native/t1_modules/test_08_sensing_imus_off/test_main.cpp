@@ -102,7 +102,7 @@ void test_init_sensors_still_captures_the_rotary_absolute_zero() {
 void test_init_sensors_still_fails_without_a_motor_reply() {
     fake::moteus.replying = false;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, sensing::init_sensors());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "absolute zeroing failed"));
 }
 
@@ -127,8 +127,8 @@ void test_read_sensors_never_reads_the_imus() {
 
 void test_read_sensors_still_rejects_a_bad_control_mode() {
     init_sensing();
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::read_sensors(ControlMode::HOLD_POSITION));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::read_sensors(ControlMode::ABORT_RETRACT));
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::read_sensors(ControlMode::HOLD_POSITION));
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::read_sensors(ControlMode::ABORT_RETRACT));
 }
 
 void test_no_kneel_failure_however_the_imus_move() {

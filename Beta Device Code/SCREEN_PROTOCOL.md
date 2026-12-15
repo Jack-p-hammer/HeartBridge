@@ -37,10 +37,11 @@ reply:    <A,SEQ,STATUS[,VALUE...]*CK\n
 | Command | Arguments | What the screen does | Reply |
 |---|---|---|---|
 | `PING` | none | Nothing. Used at startup to find each screen. | `OK` |
-| `IMG` | `FILE` (e.g. `StartUp.jpg`) | Draws `images/FILE` fullscreen, scaled to the screen. This clears any timer or voltage drawn over the last image. | `OK` once drawn. `ERR,NOFILE` if the file isn't there. `ERR,DRAW` if it won't decode or draw. |
-| `CLR` | none | Fills the screen with black. This clears the image and any timer or voltage. | `OK` |
+| `IMG` | `FILE` (e.g. `StartUp.jpg`) | Draws `images/FILE` fullscreen, scaled to the screen. This clears any text drawn over the last image. | `OK` once drawn. `ERR,NOFILE` if the file isn't there. `ERR,DRAW` if it won't decode or draw. |
+| `CLR` | none | Fills the screen with black. This clears the image and any text. | `OK` |
 | `TMR` | `SECONDS` (whole seconds) | Draws the CPR timer in the bottom-right corner over the current image: `MM:SS`, or `H:MM:SS` past an hour. Black text about 1/8 of the screen's height, inset 1/30 of the height from the corner. The image is restored under the old text. | `OK` |
 | `VLT` | `VOLTS` (e.g. `24.3`), or `-` | Draws `Battery: 24.3 V` in white in the middle of the black screen (`CLR`). `-` erases it. | `OK` |
+| `CODE` | `NAME` (e.g. `MOTOR_NO_REPLY`) and `STATE` (e.g. `ZEROING`), each 1 to 24 of `A-Z`, `0-9` and `_` | Draws the name of the error that caused an abort over `abort.jpg`, in black at half the timer's size, centered under the image's "DEVICE ERROR". Under it goes `in STATE`, the state machine's state when it happened, at a third of the timer's size. | `OK` |
 | `AUD` | `FILE`, `REPEAT_MS` | Plays `audio/FILE` on loop from the start (even if it was already playing), with `REPEAT_MS` of silence between repeats. `0` means no gap. | `OK,LENGTH_MS`, the length of one play of the file without the gap. `ERR,NOFILE` or `ERR,AUDIO`. |
 | `AUDSTOP` | none | Stops the audio prompt. | `OK` |
 
@@ -52,7 +53,11 @@ A reply comes once the command has finished: after `IMG` it comes once the image
 - `audio_finished()` times each prompt from the `LENGTH_MS` the screens reply with, the same way the Pi timed it from the `.wav` file's length.
 - What the state machine sees (`HMI::check_screens()`, every tick):
   - `ERR,NOFILE` to `IMG` is `ERROR_UNKNOWN_IMAGE`, which is fatal, as on the Pi.
-  - Every other failure is `ERROR_SCREEN_FAILURE`, which aborts: any other `ERR`, no valid reply after every attempt, or the command queue overflowing.
+  - Every other failure aborts:
+    - No valid reply after every attempt: `ERROR_SCREEN1_NO_REPLY` or `ERROR_SCREEN2_NO_REPLY`.
+    - `ERR,BADCMD`: `ERROR_SCREEN_BAD_COMMAND`.
+    - Any other `ERR` to `AUD` or `AUDSTOP`: `ERROR_SCREEN_AUDIO_FAILED`. To anything else: `ERROR_SCREEN_DRAW_FAILED`.
+    - The command queue overflowing: `ERROR_SCREEN_QUEUE_FULL`.
 - At startup, `HMI::init_HMI()` pings both screens until they answer or `BOOT_TIMEOUT_MS` passes, since the screens take longer to boot than the MCU.
 
 ## Example

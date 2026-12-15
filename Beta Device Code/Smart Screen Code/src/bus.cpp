@@ -133,6 +133,15 @@ bool _valid_file_name(const char* text) {
 }
 
 
+// Whether text is an error code's or a state's name, as the MCU spells them: 1 to ERROR_CODE_CHARS capitals, digits and
+// underscores
+bool _valid_code_field(const char* text) {
+    const size_t length = strlen(text);
+    return length > 0 && length <= display::ERROR_CODE_CHARS &&
+           strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == length;
+}
+
+
 // Run one command. value gets the reply's value after OK, if it has one (AUD's LENGTH_MS)
 Status _run(const char* command, char** args, size_t arg_count, char* value, size_t value_size) {
     value[0] = '\0';
@@ -159,6 +168,9 @@ Status _run(const char* command, char** args, size_t arg_count, char* value, siz
             return display::draw_voltage(&volts);
         }
         return Status::BADCMD;
+    }
+    if (strcmp(command, "CODE") == 0 && arg_count == 2 && _valid_code_field(args[0]) && _valid_code_field(args[1])) {
+        return display::draw_error_code(args[0], args[1]);
     }
     if (strcmp(command, "AUD") == 0 && arg_count == 2 && _valid_file_name(args[0]) &&
         _parse_uint(args[1], audio::MAX_REPEAT_MS, &number)) {

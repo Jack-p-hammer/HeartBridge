@@ -20,6 +20,8 @@ constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and
 // Driver enable assertion and deassertion times around each frame, in 1/16ths of a bit (USART_CR1 DEAT/DEDT), so the
 // transceiver is driving before the first bit and until after the last
 constexpr uint32_t DE_GUARD_SIXTEENTHS = 8;
+constexpr ErrorCode NO_REPLY_ERRORS[SCREEN_COUNT] = {ErrorCode::ERROR_SCREEN1_NO_REPLY,
+                                                     ErrorCode::ERROR_SCREEN2_NO_REPLY};  // by address - 1
 
 struct Command {
     uint8_t address;  // 1 or 2
@@ -73,11 +75,27 @@ uint8_t _checksum(const char* start, const char* end) {
 
 
 // Latch an error for get_last_error(), keeping the first since it was last read, unless a fatal
-// ERROR_UNKNOWN_IMAGE comes after an ERROR_SCREEN_FAILURE: then the fatal one, so it isn't hidden
+// ERROR_UNKNOWN_IMAGE comes after another: then the fatal one, so it isn't hidden
 void _fail(ErrorCode error) {
     if (_last_error == ErrorCode::NORMAL_OPERATION || error == ErrorCode::ERROR_UNKNOWN_IMAGE) {
         _last_error = error;
     }
+}
+
+
+// The error for a command a screen replied ERR to, from the reply's reason (SCREEN_PROTOCOL.md)
+ErrorCode _reply_error(CommandKind kind, const char* reason) {
+    if (strcmp(reason, "BADCMD") == 0) {
+        return ErrorCode::ERROR_SCREEN_BAD_COMMAND;
+    }
+    if (kind == CommandKind::AUD || kind == CommandKind::AUDSTOP) {
+        return ErrorCode::ERROR_SCREEN_AUDIO_FAILED;
+    }
+    // An image the screen doesn't have is fatal, like an image file missing on the Pi. Anything else aborts
+    if (kind == CommandKind::IMG && strcmp(reason, "NOFILE") == 0) {
+        return ErrorCode::ERROR_UNKNOWN_IMAGE;
+    }
+    return ErrorCode::ERROR_SCREEN_DRAW_FAILED;
 }
 
 
@@ -153,9 +171,7 @@ void _handle_line(char* line) {
     } else {
         const char* reason = fields != nullptr ? fields : "";
         LOG_ERROR("Screen %ld failed \"%s\": %s", address, command.body, reason);
-        // An image the screen doesn't have is fatal, like an image file missing on the Pi. Anything else aborts
-        const bool unknown_image = command.kind == CommandKind::IMG && strcmp(reason, "NOFILE") == 0;
-        _fail(unknown_image ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::ERROR_SCREEN_FAILURE);
+        _fail(_reply_error(command.kind, reason));
     }
     _pop();
 }
@@ -177,7 +193,7 @@ void _init_serial() {
 ErrorCode use_only(int address) {
     if (address < 0 || address > SCREEN_COUNT) {
         LOG_ERROR("No screen %d: use_only() takes 1, 2, or 0 for both", address);
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::INTERNAL_ERROR;
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
         _in_use[index] = address == 0 || index == address - 1;
@@ -204,7 +220,7 @@ ErrorCode init() {
     LOG_DEBUG("Initializing screens...");
     if (count_in_use() == 0) {
         LOG_ERROR("No screen in use");  // use_only() never leaves none: memory corrupted
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::INTERNAL_ERROR;
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
         if (!_in_use[index]) {
@@ -234,7 +250,7 @@ ErrorCode init() {
     for (int index = 0; index < SCREEN_COUNT; index++) {
         if (_in_use[index] && !_screen_answered[index]) {
             LOG_ERROR("Screen %d didn't answer within %lu ms", index + 1, (unsigned long)BOOT_TIMEOUT_MS);
-            return ErrorCode::ERROR_INIT_FAILURE;
+            return NO_REPLY_ERRORS[index];
         }
     }
     LOG_INFO("Screens initialized");
@@ -246,11 +262,11 @@ ErrorCode send_to_all(CommandKind kind, const char* body) {
     const int in_use_count = count_in_use();
     if (in_use_count == 0) {
         LOG_ERROR("No screen in use, \"%s\" not sent", body);  // use_only() never leaves none: memory corrupted
-        return ErrorCode::ERROR_SCREEN_FAILURE;
+        return ErrorCode::INTERNAL_ERROR;
     }
     if (_queue_count + in_use_count > QUEUE_LENGTH) {
         LOG_ERROR("Screen command queue full, \"%s\" not sent", body);
-        return ErrorCode::ERROR_SCREEN_FAILURE;
+        return ErrorCode::ERROR_SCREEN_QUEUE_FULL;
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
         if (_in_use[index]) {
@@ -292,7 +308,7 @@ void update() {
         } else {
             LOG_ERROR("Screen %u didn't reply to \"%s\" after %d attempts", command.address, command.body,
                       SEND_ATTEMPTS);
-            _fail(ErrorCode::ERROR_SCREEN_FAILURE);
+            _fail(NO_REPLY_ERRORS[command.address - 1]);
             _pop();
         }
     }

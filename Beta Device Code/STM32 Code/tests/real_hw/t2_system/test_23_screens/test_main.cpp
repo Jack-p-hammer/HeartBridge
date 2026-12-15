@@ -254,6 +254,17 @@ void test_operator_sees_and_hears() {
                                                "Do both screens show 1:02:05 in the bottom right corner, over the image?",
                                                "Does screen ", " show 1:02:05 in the bottom right corner, over the image?"));
 
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::set_image(HMI::Image::ABORT));
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::draw_error_code(ErrorCode::ERROR_ZEROING_NO_CONTACT,
+                                                                        CPRState::ZEROING));
+    TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::NORMAL_OPERATION, _pump(COMMAND_WAIT_MS),
+                              "a screen refused CODE (BADCMD in the console log): flash it with the latest firmware");
+    const bool error_code = _ask("error_code", _question(question, sizeof(question),
+                                                         "Do both screens say ZEROING_NO_CONTACT, then \"in ZEROING\", "
+                                                         "centered under \"DEVICE ERROR\"?",
+                                                         "Does screen ", " say ZEROING_NO_CONTACT, then \"in ZEROING\", "
+                                                         "centered under \"DEVICE ERROR\"?"));
+
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::stop_audio());
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::clear_screen());
     TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::draw_voltage(24.3f));
@@ -270,6 +281,7 @@ void test_operator_sees_and_hears() {
     bench::metric("audio_ok", audio ? 1 : 0, "bit");
     bench::metric("sides_ok", sides ? 1 : 0, "bit");
     bench::metric("timer_ok", timer ? 1 : 0, "bit");
+    bench::metric("error_code_ok", error_code ? 1 : 0, "bit");
     bench::metric("voltage_ok", voltage ? 1 : 0, "bit");
     TEST_ASSERT_TRUE_MESSAGE(image, "the start-up image didn't look right");
     TEST_ASSERT_TRUE_MESSAGE(audio, "the start-up prompt didn't sound right");
@@ -278,6 +290,7 @@ void test_operator_sees_and_hears() {
                                             : "the screen shows the other side's images: its SD card is for the other "
                                               "side (the screens' test_11_sd_files says which side a card is for)");
     TEST_ASSERT_TRUE_MESSAGE(timer, "the CPR timer didn't look right");
+    TEST_ASSERT_TRUE_MESSAGE(error_code, "the error code didn't look right");
     TEST_ASSERT_TRUE_MESSAGE(voltage, "the battery voltage screen didn't look right, or the audio didn't stop");
 }
 

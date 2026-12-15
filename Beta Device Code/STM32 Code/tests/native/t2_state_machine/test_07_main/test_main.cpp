@@ -111,31 +111,27 @@ void tearDown() {}
 
 // --- Routing tables ---
 
-void test_error_state_map_routes_expected_errors_to_states() {
-    const struct {
-        ErrorCode error;
-        std::optional<CPRState> state;
-    } routes[] = {
-        {ErrorCode::ERROR_INIT_FAILURE, CPRState::ABORT},
-        {ErrorCode::ERROR_SENSOR_FAILURE, CPRState::ABORT},
-        {ErrorCode::ERROR_IMU_KNEEL_FAILURE, CPRState::KNEEL_FAILURE},
-        {ErrorCode::ERROR_ZEROING_FAILURE, CPRState::ABORT},
-        {ErrorCode::ERROR_LOW_BATTERY, CPRState::ABORT},
-        {ErrorCode::ERROR_MOTOR_FAILURE, CPRState::ABORT},
-        {ErrorCode::ERROR_SCREEN_FAILURE, CPRState::ABORT},
-        {ErrorCode::ERROR_PMM_FAILURE, CPRState::ABORT},
-        // Not routed (an unrouted error that reaches the routing aborts anyway, see
-        // test_main_an_error_without_a_route_aborts): success, results, and the fatal errors
-        {ErrorCode::NORMAL_OPERATION, std::nullopt},
-        {ErrorCode::ZEROING_FINISHED, std::nullopt},
-        {ErrorCode::EXIT_UNKNOWN, std::nullopt},
-        {ErrorCode::ERROR_UNKNOWN_IMAGE, std::nullopt},
+void test_every_error_routes_to_abort_but_the_exceptions() {
+    const ErrorCode all[] = {
+#define X(name) ErrorCode::name,
+        ERROR_CODE_LIST(X)
+#undef X
+        ErrorCode::NORMAL_OPERATION,
     };
-    for (const auto& route : routes) {
-        const std::optional<CPRState> routed = _routed_state(route.error);
-        TEST_ASSERT_EQUAL_MESSAGE(route.state.has_value(), routed.has_value(), error_name(route.error));
-        if (route.state) {
-            TEST_ASSERT_EQUAL_STRING_MESSAGE(state_name(*route.state), state_name(*routed), error_name(route.error));
+    for (ErrorCode error : all) {
+        std::optional<CPRState> expected = CPRState::ABORT;
+        if (error == ErrorCode::ERROR_IMU_KNEEL_FAILURE) {
+            expected = CPRState::KNEEL_FAILURE;
+        } else if (error == ErrorCode::NORMAL_OPERATION || error == ErrorCode::ZEROING_FINISHED ||
+                   error == ErrorCode::EXIT_UNKNOWN || error == ErrorCode::ERROR_UNKNOWN_IMAGE) {
+            // Success, a result, and the fatal errors. An unrouted error that reaches the routing aborts anyway, see
+            // test_main_an_error_without_a_route_aborts
+            expected = std::nullopt;
+        }
+        const std::optional<CPRState> routed = _routed_state(error);
+        TEST_ASSERT_EQUAL_MESSAGE(expected.has_value(), routed.has_value(), error_name(error));
+        if (expected) {
+            TEST_ASSERT_EQUAL_STRING_MESSAGE(state_name(*expected), state_name(*routed), error_name(error));
         }
     }
 }
@@ -183,13 +179,13 @@ void test_main_routes_each_init_failure_to_abort() {
         ErrorCode error;
         int calls_made;  // of the 6 init steps
     } failures[] = {
-        {&fake::MainModules::init_motor, ErrorCode::ERROR_INIT_FAILURE, 1},
-        {&fake::MainModules::init_HMI, ErrorCode::ERROR_INIT_FAILURE, 2},
-        {&fake::MainModules::init_i2c3_bus, ErrorCode::ERROR_INIT_FAILURE, 3},
-        {&fake::MainModules::init_pmm, ErrorCode::ERROR_INIT_FAILURE, 4},
-        {&fake::MainModules::init_sensors, ErrorCode::ERROR_INIT_FAILURE, 5},
-        {&fake::MainModules::battery_check, ErrorCode::ERROR_LOW_BATTERY, 6},
-        {&fake::MainModules::battery_check, ErrorCode::ERROR_PMM_FAILURE, 6},
+        {&fake::MainModules::init_motor, ErrorCode::ERROR_CAN_INIT_FAILED, 1},
+        {&fake::MainModules::init_HMI, ErrorCode::ERROR_SCREEN2_NO_REPLY, 2},
+        {&fake::MainModules::init_i2c3_bus, ErrorCode::INTERNAL_ERROR, 3},
+        {&fake::MainModules::init_pmm, ErrorCode::ERROR_PMM_NO_REPLY, 4},
+        {&fake::MainModules::init_sensors, ErrorCode::ERROR_IMU_MOVED, 5},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_BATTERY_LOW, 6},
+        {&fake::MainModules::battery_check, ErrorCode::ERROR_BATTERY_NO_REPLY, 6},
     };
     for (const auto& failure : failures) {
         setUp();
@@ -203,14 +199,14 @@ void test_main_routes_each_init_failure_to_abort() {
                                count_calls("sensing::init_sensors") + count_calls("sensing::battery_check");
         TEST_ASSERT_EQUAL(failure.calls_made, init_calls);
         TEST_ASSERT_EQUAL(1, count_logs("WARNING", (std::string("Error occurred: ") + error_name(error) +
-                                                    ", forcing state to ABORT").c_str()));
+                                                    " in INIT_STARTUP, forcing state to ABORT").c_str()));
     }
 }
 
 // --- ABORT ---
 
 void test_main_abort_retracts_shows_abort_and_lights_the_fault_led() {
-    fake::modules.init_sensors = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.init_sensors = [] { return ErrorCode::ERROR_CAN_INIT_FAILED; };
     run_ticks(5);
 
     TEST_ASSERT_EQUAL(1, count_calls("actuation::abort_compressions"));
@@ -221,8 +217,82 @@ void test_main_abort_retracts_shows_abort_and_lights_the_fault_led() {
     TEST_ASSERT_EQUAL(5, count_calls("actuation::retract_plunger"));
 }
 
+void test_main_abort_shows_the_error_that_caused_it() {
+    for (const ErrorRoute& route : ERROR_STATE_MAP) {
+        setUp();
+        cascade(true, false);  // into COMPRESSION, and stays
+        const ErrorCode error = route.error;
+        fake::modules.check_motor = [error] { return fake::now_ms > 400 ? error : ErrorCode::NORMAL_OPERATION; };
+        run_ticks(30);
+
+        const std::string drawn = std::string("HMI::draw_error_code(") + error_name(error) + ", COMPRESSION)";
+        const bool aborts = route.state == CPRState::ABORT;  // a kneel failure has its own screen, with no code
+        TEST_ASSERT_EQUAL_MESSAGE(aborts ? 1 : 0, count_calls(drawn), error_name(error));
+        if (aborts) {  // over the image, which would erase it
+            TEST_ASSERT_TRUE_MESSAGE(call_index("HMI::set_image_audio(ABORT)") < call_index(drawn), error_name(error));
+        }
+    }
+}
+
+void test_main_abort_shows_the_state_the_error_happened_in() {
+    // The same error from each state that calls something that can fail
+    const struct {
+        std::function<ErrorCode()> fake::MainModules::*step;
+        const char* state;
+    } cases[] = {{&fake::MainModules::init_motor, "INIT_STARTUP"}, {&fake::MainModules::clear_screen, "WAIT"},
+                 {&fake::MainModules::check_hinges, "UNFOLD_CUT_CLOTHES"}, {&fake::MainModules::zeroing, "ZEROING"},
+                 {&fake::MainModules::compressions, "COMPRESSION"}};
+    for (const auto& test_case : cases) {
+        setUp();
+        cascade(true, false);
+        fake::modules.*(test_case.step) = [] { return ErrorCode::ERROR_MOTOR_NO_REPLY; };
+        run_ticks(30);
+        const std::string drawn = std::string("HMI::draw_error_code(ERROR_MOTOR_NO_REPLY, ") + test_case.state + ")";
+        TEST_ASSERT_EQUAL_MESSAGE(1, count_calls(drawn), test_case.state);
+    }
+}
+
+void test_main_abort_shows_an_init_failure_and_an_unrouted_error() {
+    fake::modules.battery_check = [] { return ErrorCode::ERROR_BATTERY_LOW; };
+    run_ticks(5);
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::draw_error_code(ERROR_BATTERY_LOW, INIT_STARTUP)"));
+
+    setUp();
+    cascade(true, false);
+    fake::modules.check_motor = [] {
+        return fake::now_ms > 400 ? ErrorCode::ZEROING_FINISHED : ErrorCode::NORMAL_OPERATION;
+    };
+    run_ticks(30);
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::draw_error_code(ZEROING_FINISHED, COMPRESSION)"));
+}
+
+void test_main_abort_keeps_showing_the_first_error_after_later_ones() {
+    // The abort image fails to queue once, and every retract fails: neither replaces the battery error
+    fake::modules.battery_check = [] { return ErrorCode::ERROR_BATTERY_LOW; };
+    auto images = error_on_call(1, ErrorCode::ERROR_SCREEN_QUEUE_FULL);
+    fake::modules.set_image_audio = [images](HMI::Image, HMI::AudioPrompt) { return images(); };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::ERROR_MOTOR_NO_REPLY, false}; };
+    run_ticks(10);
+    TEST_ASSERT_EQUAL(2, count_calls("HMI::set_image_audio(ABORT)"));  // setup ran again
+    TEST_ASSERT_EQUAL(1, count_calls("HMI::draw_error_code(ERROR_BATTERY_LOW, INIT_STARTUP)"));
+    for (const std::string& call : fake::modules.calls) {
+        const bool drawn = call.rfind("HMI::draw_error_code(", 0) == 0;
+        TEST_ASSERT_TRUE_MESSAGE(!drawn || call == "HMI::draw_error_code(ERROR_BATTERY_LOW, INIT_STARTUP)", call.c_str());
+    }
+}
+
+void test_main_abort_error_code_failure_stays_in_abort_and_tries_again() {
+    fake::modules.battery_check = [] { return ErrorCode::ERROR_BATTERY_LOW; };
+    auto draws = error_on_call(1, ErrorCode::ERROR_SCREEN_QUEUE_FULL);
+    fake::modules.draw_error_code = [draws](ErrorCode, CPRState) { return draws(); };
+    TEST_ASSERT_FALSE(run_ticks(10).has_value());
+    TEST_ASSERT_EQUAL_STRING("ABORT", last_state().c_str());
+    TEST_ASSERT_EQUAL(2, count_calls("HMI::draw_error_code(ERROR_BATTERY_LOW, INIT_STARTUP)"));
+    TEST_ASSERT_TRUE(count_calls("actuation::retract_plunger") > 5);
+}
+
 void test_main_abort_state_is_terminal() {
-    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_CAN_INIT_FAILED; };
     cascade();  // every button pressed, every read
     fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
     fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };  // home
@@ -261,7 +331,7 @@ void test_main_motor_screen_and_pmm_checks_are_skipped_in_init_startup_and_abort
     screen_checks = 0;
     pmm_checks = 0;
     count_checks();
-    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_CAN_INIT_FAILED; };
     run_ticks(20);
     TEST_ASSERT_EQUAL(0, checks);
     TEST_ASSERT_EQUAL(0, screen_checks);
@@ -269,11 +339,11 @@ void test_main_motor_screen_and_pmm_checks_are_skipped_in_init_startup_and_abort
 }
 
 void test_main_abort_keeps_retracting_every_tick_after_retract_failures() {
-    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_CAN_INIT_FAILED; };
     std::vector<uint32_t> retract_ms;
     fake::modules.retract_plunger = [&retract_ms] {
         retract_ms.push_back(fake::now_ms);
-        return Result{ErrorCode::ERROR_MOTOR_FAILURE, false};
+        return Result{ErrorCode::ERROR_MOTOR_NO_REPLY, false};
     };
 
     run_ticks(10);
@@ -286,7 +356,7 @@ void test_main_abort_keeps_retracting_every_tick_after_retract_failures() {
 }
 
 void test_main_abort_setup_fatal_error_exits() {
-    fake::modules.init_motor = [] { return ErrorCode::ERROR_INIT_FAILURE; };
+    fake::modules.init_motor = [] { return ErrorCode::ERROR_CAN_INIT_FAILED; };
     fake::modules.set_image_audio = [](HMI::Image image, HMI::AudioPrompt) {
         return image == HMI::Image::ABORT ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
     };
@@ -334,7 +404,7 @@ void test_setup_reports_a_failed_motor_abort() {
     fake::modules.check_screens = [] {
         return fake::now_ms > 100 ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::NORMAL_OPERATION;
     };
-    fake::modules.abort_compressions = [] { return ErrorCode::ERROR_MOTOR_FAILURE; };
+    fake::modules.abort_compressions = [] { return ErrorCode::ERROR_MOTOR_NO_REPLY; };
     fake::modules.stop_at_ms = 1000;
     try {
         setup();
@@ -351,16 +421,16 @@ void test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state() {
         cascade(true, false);  // into COMPRESSION, and stays
         if (source == 0) {
             fake::modules.check_motor = [] {
-                return fake::now_ms > 400 ? ErrorCode::ERROR_MOTOR_FAILURE : ErrorCode::NORMAL_OPERATION;
+                return fake::now_ms > 400 ? ErrorCode::ERROR_MOTOR_NO_REPLY : ErrorCode::NORMAL_OPERATION;
             };
         } else if (source == 1) {
             fake::modules.check_screens = [] {
-                return fake::now_ms > 400 ? ErrorCode::ERROR_SCREEN_FAILURE : ErrorCode::NORMAL_OPERATION;
+                return fake::now_ms > 400 ? ErrorCode::ERROR_SCREEN_QUEUE_FULL : ErrorCode::NORMAL_OPERATION;
             };
         } else {
             // The PMM stopped answering
             fake::modules.pmm_last_error = [] {
-                return fake::now_ms > 400 ? ErrorCode::ERROR_PMM_FAILURE : ErrorCode::NORMAL_OPERATION;
+                return fake::now_ms > 400 ? ErrorCode::ERROR_PMM_NO_REPLY : ErrorCode::NORMAL_OPERATION;
             };
         }
         TEST_ASSERT_FALSE(run_ticks(30).has_value());
@@ -368,7 +438,7 @@ void test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state() {
         expected.push_back("ABORT");
         assert_states(expected);
     }
-    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Error occurred: ERROR_PMM_FAILURE, forcing state to ABORT"));
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Error occurred: ERROR_PMM_NO_REPLY in COMPRESSION, forcing state to ABORT"));
 }
 
 void test_main_an_error_without_a_route_aborts() {
@@ -416,13 +486,13 @@ void test_main_wait_doesnt_wait_for_audio() {
 }
 
 void test_main_wait_off_wall_error_routes_by_its_error() {
-    fake::modules.off_wall_power = [] { return Result{ErrorCode::ERROR_PMM_FAILURE, true}; };
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::ERROR_PMM_NO_REPLY, true}; };
     run_ticks(5);
     assert_states({"INIT_STARTUP", "WAIT", "ABORT"});
 }
 
 void test_main_wait_clear_screen_failure_routes_to_abort() {
-    fake::modules.clear_screen = [] { return ErrorCode::ERROR_SCREEN_FAILURE; };
+    fake::modules.clear_screen = [] { return ErrorCode::ERROR_SCREEN_QUEUE_FULL; };
     run_ticks(5);
     assert_states({"INIT_STARTUP", "WAIT", "ABORT"});
 }
@@ -462,7 +532,7 @@ void test_main_unfold_checks_the_hinges_on_next() {
 
     setUp();
     cascade(true, false, ErrorCode::NORMAL_OPERATION);
-    fake::modules.check_hinges = [] { return ErrorCode::ERROR_SENSOR_FAILURE; };
+    fake::modules.check_hinges = [] { return ErrorCode::ERROR_IMU_U5_NO_REPLY; };
     run_ticks(6);
     assert_states({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES", "ABORT"});
 }
@@ -545,12 +615,12 @@ void test_main_zeroing_failures_route_by_their_error() {
         ErrorCode error;
         const char* state;
     } failures[] = {
-        {&fake::MainModules::zeroing, ErrorCode::ERROR_ZEROING_FAILURE, "ABORT"},
-        {&fake::MainModules::zeroing, ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
-        {&fake::MainModules::zeroing, ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_ZEROING_TIMEOUT, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_IMU_U5_NO_REPLY, "ABORT"},
+        {&fake::MainModules::zeroing, ErrorCode::ERROR_MOTOR_NO_REPLY, "ABORT"},
         {&fake::MainModules::zeroing, ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
-        {&fake::MainModules::zero_position, ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
-        {&fake::MainModules::init_zeroing, ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+        {&fake::MainModules::zero_position, ErrorCode::ERROR_MOTOR_NO_REPLY, "ABORT"},
+        {&fake::MainModules::init_zeroing, ErrorCode::ERROR_MOTOR_BAD_TARGET, "ABORT"},
     };
     for (const auto& failure : failures) {
         setUp();
@@ -613,8 +683,8 @@ void test_main_compression_failures_route_by_their_error() {
         const char* state;
     } failures[] = {
         {ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
-        {ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
-        {ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+        {ErrorCode::ERROR_IMU_U5_NO_REPLY, "ABORT"},
+        {ErrorCode::ERROR_MOTOR_NO_REPLY, "ABORT"},
     };
     for (const auto& failure : failures) {
         setUp();
@@ -691,7 +761,7 @@ void test_main_pause_laser_toggle_failure_routes_by_its_error() {
         setUp();
         cascade(true, true);  // Pause pressed on every read, so it toggles every PAUSE tick
         fake::modules.next_button_pressed = next_until_compression();
-        fake::modules.*(failure.step) = error_on_call(failure.failing_call, ErrorCode::ERROR_SCREEN_FAILURE);
+        fake::modules.*(failure.step) = error_on_call(failure.failing_call, ErrorCode::ERROR_SCREEN_QUEUE_FULL);
         run_ticks(20);
         std::vector<std::string> expected = TO_COMPRESSION;
         expected.insert(expected.end(), {"PAUSE", "ABORT"});
@@ -731,7 +801,7 @@ void test_main_pause_lasers_off_on_leaving_pause_by_any_route() {
         };
         fake::modules.check_screens = [exit] {
             const bool fail = exit == "error" && count_calls("HMI::enable_lasers") >= 2;
-            return fail ? ErrorCode::ERROR_SCREEN_FAILURE : ErrorCode::NORMAL_OPERATION;
+            return fail ? ErrorCode::ERROR_SCREEN_QUEUE_FULL : ErrorCode::NORMAL_OPERATION;
         };
         run_ticks(14);
 
@@ -813,8 +883,8 @@ void test_main_pause_failures_route_by_their_error() {
         const char* state;
     } failures[] = {
         {ErrorCode::ERROR_IMU_KNEEL_FAILURE, "KNEEL_FAILURE"},
-        {ErrorCode::ERROR_SENSOR_FAILURE, "ABORT"},
-        {ErrorCode::ERROR_MOTOR_FAILURE, "ABORT"},
+        {ErrorCode::ERROR_IMU_U5_NO_REPLY, "ABORT"},
+        {ErrorCode::ERROR_MOTOR_NO_REPLY, "ABORT"},
     };
     for (const auto& failure : failures) {
         setUp();
@@ -882,7 +952,7 @@ void test_main_kneel_failure_stays_without_next_and_has_no_ongoing_monitoring() 
 void test_main_kneel_failure_retract_failure_routes_to_abort() {
     cascade(true, false);
     fake::modules.compressions = error_on_call(1, ErrorCode::ERROR_IMU_KNEEL_FAILURE);
-    fake::modules.retract_plunger = [] { return Result{ErrorCode::ERROR_MOTOR_FAILURE, false}; };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::ERROR_MOTOR_NO_REPLY, false}; };
     run_ticks(12);
     std::vector<std::string> expected = TO_COMPRESSION;
     expected.insert(expected.end(), {"KNEEL_FAILURE", "ABORT"});
@@ -1015,12 +1085,17 @@ void test_main_motor_screens_and_pmm_are_serviced_on_every_pass() {
 
 int main() {
     UNITY_BEGIN();
-    RUN_TEST(test_error_state_map_routes_expected_errors_to_states);
+    RUN_TEST(test_every_error_routes_to_abort_but_the_exceptions);
     RUN_TEST(test_fatal_errors_contains_expected_terminal_codes);
     RUN_TEST(test_main_starts_by_initializing_everything_in_order_then_waits);
     RUN_TEST(test_main_gives_the_pmm_sensings_i2c3_bus);
     RUN_TEST(test_main_routes_each_init_failure_to_abort);
     RUN_TEST(test_main_abort_retracts_shows_abort_and_lights_the_fault_led);
+    RUN_TEST(test_main_abort_shows_the_error_that_caused_it);
+    RUN_TEST(test_main_abort_shows_the_state_the_error_happened_in);
+    RUN_TEST(test_main_abort_shows_an_init_failure_and_an_unrouted_error);
+    RUN_TEST(test_main_abort_keeps_showing_the_first_error_after_later_ones);
+    RUN_TEST(test_main_abort_error_code_failure_stays_in_abort_and_tries_again);
     RUN_TEST(test_main_abort_state_is_terminal);
     RUN_TEST(test_main_motor_screen_and_pmm_checks_are_skipped_in_init_startup_and_abort);
     RUN_TEST(test_main_abort_keeps_retracting_every_tick_after_retract_failures);

@@ -74,7 +74,7 @@ python scripts/screen_test.py COM5                          # type commands, one
 python scripts/screen_test.py COM5 --selftest               # every command, checking each reply
 ```
 
-`--selftest` shows every image, the timer and voltage, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
+`--selftest` shows every image, the timer, voltage and error code, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
 
 ## Seeing what arrives on RS485
 
@@ -114,7 +114,7 @@ I (6100) bus: RX (no line end yet): \x8F\xE3     bytes with no "\n", once a burs
 
 - **Replies.** Every command addressed to this screen gets one reply, once it has finished: after `IMG`, once the image is on the screen. A frame with a bad checksum, for the other address, or that doesn't parse gets none. A command that parses but is wrong (unknown, wrong arguments) gets `ERR,BADCMD`.
 - **Repeated SEQ.** If the same SEQ comes again with the same command, the screen resends its last reply without running the command again. A different command with the same SEQ runs, so an MCU that restarted and counts SEQ from the start again isn't answered with an old reply.
-- **Timer and voltage.** The text is drawn over the image (`TMR`, black, bottom-right) or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove both.
+- **Timer, voltage and error code.** The text is drawn over the image (`TMR`, black, bottom-right; `CODE`, black, the error at half size and its state at a third, centered under `abort.jpg`'s "DEVICE ERROR") or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove them all.
 - **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 186 ms (44.1 kHz) to 341 ms (24 kHz), enough to cover an `IMG`.
 
 ## Not checked on the hardware yet

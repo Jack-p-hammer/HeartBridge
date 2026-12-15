@@ -51,6 +51,8 @@ constexpr bool KNEEL_FAILURE_ENFORCED = true;
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;
 const char* const IMU_NAMES[IMU_COUNT] = {"U5", "U6"};
+constexpr ErrorCode IMU_NO_REPLY_ERRORS[IMU_COUNT] = {ErrorCode::ERROR_IMU_U5_NO_REPLY,
+                                                      ErrorCode::ERROR_IMU_U6_NO_REPLY};
 // BENCH ONLY, see SKIP_IMUS (sensing.h). While false the IMUs aren't started or read: no leveling, and no tilt or shove
 // check, so I2C3 carries only the PMM35's and battery's SMBus traffic
 constexpr bool IMUS_ENABLED = SKIP_IMUS == 0;
@@ -230,7 +232,7 @@ ErrorCode _init_imu(int index) {
     status |= imu.ReadID(&id);
     if (status != LSM6DSV16X_OK || id != IMU_WHO_AM_I) {
         LOG_ERROR("IMU %s not found (WHO_AM_I 0x%02X, expected 0x%02X)", IMU_NAMES[index], id, IMU_WHO_AM_I);
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return IMU_NO_REPLY_ERRORS[index];
     }
 
     status |= imu.Enable_X();
@@ -244,7 +246,7 @@ ErrorCode _init_imu(int index) {
     status |= imu.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE);
     if (status != LSM6DSV16X_OK) {
         LOG_ERROR("IMU %s configuration failed", IMU_NAMES[index]);
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_IMU_SETUP_FAILED;
     }
 
     // The first read doesn't need the frame still
@@ -253,7 +255,7 @@ ErrorCode _init_imu(int index) {
         if (millis() - start_ms > IMU_FIRST_READ_TIMEOUT_MS) {
             LOG_ERROR("IMU %s gave no game rotation vector within %lu ms", IMU_NAMES[index],
                       (unsigned long)IMU_FIRST_READ_TIMEOUT_MS);
-            return ErrorCode::ERROR_INIT_FAILURE;
+            return ErrorCode::ERROR_IMU_SETUP_FAILED;
         }
         delay(5);
     }
@@ -290,7 +292,7 @@ ErrorCode _check_device_axes(const DeviceAxes& axes, const char* name) {
     const bool right_handed = _dot(_cross(device_x, device_y), device_z) >= 1.0f - IMU_MOUNT_TOLERANCE;
     if (!(unit_length && perpendicular && right_handed)) {
         LOG_ERROR("%s aren't unit length, perpendicular, right-handed axes", name);
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::INTERNAL_ERROR;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -356,7 +358,7 @@ std::optional<float> _update_tilt(ImuState& state, const Quaternion& quaternion,
 // can't show a turn about the vertical, so device_x and device_z keep the nominal mount's heading.
 
 // Read both IMUs' accelerometers for LEVELING_SEC, averaging each IMU's reads in its own axes. Returns
-// ERROR_INIT_FAILURE if a read fails, or an IMU moved (any axis of its reads spanning more than LEVELING_STILL_MPS2)
+// the IMU's no-reply error if a read fails, or ERROR_IMU_MOVED if one moved (any axis of its reads spanning more than LEVELING_STILL_MPS2)
 ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     Vec3 low[IMU_COUNT];
     Vec3 high[IMU_COUNT];
@@ -372,7 +374,7 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
         for (int index = 0; index < IMU_COUNT; index++) {
             if (!_read_imu(index)) {
                 LOG_ERROR("IMU %s read failed while leveling", IMU_NAMES[index]);
-                return ErrorCode::ERROR_INIT_FAILURE;
+                return IMU_NO_REPLY_ERRORS[index];
             }
             for (int axis = 0; axis < 3; axis++) {
                 const float reading = _imu_states[index].accel[axis];
@@ -385,7 +387,7 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     }
     if (reads == 0) {  // LEVELING_SEC is positive, so the loop always reads
         LOG_ERROR("No IMU reads while leveling");
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::INTERNAL_ERROR;
     }
 
     for (int index = 0; index < IMU_COUNT; index++) {
@@ -394,7 +396,7 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
             if (!(span <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
                 LOG_ERROR("IMU %s moved while leveling: its axis %d spanned %.2f m/s^2 (limit %g). The device must be "
                           "at rest as it powers up", IMU_NAMES[index], axis, span, LEVELING_STILL_MPS2);
-                return ErrorCode::ERROR_INIT_FAILURE;
+                return ErrorCode::ERROR_IMU_MOVED;
             }
             average[index][axis] /= reads;
         }
@@ -403,9 +405,9 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
 }
 
 
-// Add the averages _measure_gravity() took into one up, in IMU axes (the IMUs share them). Returns ERROR_INIT_FAILURE
+// Add the averages _measure_gravity() took into one up, in IMU axes (the IMUs share them). Returns ERROR_IMU_MOVED
 // if an average is more than LEVELING_STILL_MPS2 off standard gravity (the frame was accelerating, e.g. carried), or
-// the IMUs' ups are more than LEVELING_IMU_AGREEMENT_DEG apart
+// ERROR_IMU_DISAGREE if the IMUs' ups are more than LEVELING_IMU_AGREEMENT_DEG apart
 ErrorCode _combine_gravity(const Vec3 (&average)[IMU_COUNT], Vec3& up) {
     up = {0.0f, 0.0f, 0.0f};
     for (int index = 0; index < IMU_COUNT; index++) {
@@ -413,14 +415,14 @@ ErrorCode _combine_gravity(const Vec3 (&average)[IMU_COUNT], Vec3& up) {
         if (!(fabsf(length - STANDARD_GRAVITY_MPS2) <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
             LOG_ERROR("IMU %s read %.2f m/s^2 while leveling, not gravity's %.2f (limit %g off). The device must be "
                       "at rest as it powers up", IMU_NAMES[index], length, STANDARD_GRAVITY_MPS2, LEVELING_STILL_MPS2);
-            return ErrorCode::ERROR_INIT_FAILURE;
+            return ErrorCode::ERROR_IMU_MOVED;
         }
         // Each compared with the first
         const float apart_deg = _angle_deg(average[0], average[index]);
         if (!(apart_deg <= LEVELING_IMU_AGREEMENT_DEG)) {
             LOG_ERROR("IMUs %s and %s disagree on up by %.1f deg while leveling (limit %g)", IMU_NAMES[0],
                       IMU_NAMES[index], apart_deg, LEVELING_IMU_AGREEMENT_DEG);
-            return ErrorCode::ERROR_INIT_FAILURE;
+            return ErrorCode::ERROR_IMU_DISAGREE;
         }
         for (int axis = 0; axis < 3; axis++) {
             up[axis] += average[index][axis];
@@ -432,7 +434,7 @@ ErrorCode _combine_gravity(const Vec3 (&average)[IMU_COUNT], Vec3& up) {
 
 // The nominal mount turned by the smallest rotation that takes its device_y onto up (IMU axes, any length). Rodrigues'
 // formula: v cos + c x v + c (c . v) / (1 + cos), with c = device_y x unit up and cos = device_y . unit up. Returns
-// ERROR_INIT_FAILURE if up is more than LEVELING_MAX_TILT_DEG off the nominal device_y, which keeps cos well above -1
+// ERROR_IMU_NOT_VERTICAL if up is more than LEVELING_MAX_TILT_DEG off the nominal device_y, which keeps cos well above -1
 ErrorCode _level_device_axes(const Vec3& up, DeviceAxes& axes) {
     const Vec3& nominal_up = IMU_NOMINAL_DEVICE_AXES[1];
     const float length = sqrtf(_dot(up, up));
@@ -440,7 +442,7 @@ ErrorCode _level_device_axes(const Vec3& up, DeviceAxes& axes) {
     if (!(length > 0.0f) || !(tilt_deg <= LEVELING_MAX_TILT_DEG)) {  // written so NaN fails too
         LOG_ERROR("The device was %.1f deg off vertical as it powered up (limit %g). It must stand vertical and at rest "
                   "as it powers up", tilt_deg, LEVELING_MAX_TILT_DEG);
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_IMU_NOT_VERTICAL;
     }
     const Vec3 unit_up = {up[0] / length, up[1] / length, up[2] / length};
     const Vec3 c = _cross(nominal_up, unit_up);
@@ -459,7 +461,7 @@ ErrorCode _level_device_axes(const Vec3& up, DeviceAxes& axes) {
 
 
 // Level the device axes to the up the IMUs measure, see Startup Leveling. Only sets them if every step passes.
-// Returns NORMAL_OPERATION, or ERROR_INIT_FAILURE (the failing step logs why)
+// Returns NORMAL_OPERATION, or the failing step's error
 ErrorCode _level_imus() {
     Vec3 average[IMU_COUNT];
     ErrorCode error = _measure_gravity(average);
@@ -482,7 +484,7 @@ ErrorCode _level_imus() {
 
 
 // Start both IMUs, then level their device axes (for the shove check) to the gravity they measure now. Returns
-// NORMAL_OPERATION, or ERROR_INIT_FAILURE (the failing step logs why)
+// NORMAL_OPERATION, or the failing step's error
 ErrorCode _init_imus() {
     for (int index = 0; index < IMU_COUNT; index++) {
         const ErrorCode error = _init_imu(index);
@@ -765,7 +767,7 @@ ErrorCode init_sensors() {
     // Zero the position sensors
     if (motor::get_state().stale) {
         LOG_ERROR("Rotary encoder absolute zeroing failed: no reply from the moteus");
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
     rotary_zero_position = motor::get_rotary_position();
     rotary_absolute_zero_position = rotary_zero_position;
@@ -793,7 +795,7 @@ ErrorCode read_sensors(ControlMode control_mode) {
             break;
         default:
             LOG_ERROR("Invalid control mode for sensor reading: %s", control_mode_name(control_mode));
-            return ErrorCode::ERROR_SENSOR_FAILURE;
+            return ErrorCode::INTERNAL_ERROR;
     }
 
     // Tilt and shove from each IMU's reading, see Tilt Detection and Shove. With the IMUs off (IMUS_ENABLED) there's
@@ -804,7 +806,7 @@ ErrorCode read_sensors(ControlMode control_mode) {
     for (int index = 0; IMUS_ENABLED && index < IMU_COUNT; index++) {
         if (!_read_imu(index)) {
             LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
-            return ErrorCode::ERROR_SENSOR_FAILURE;
+            return IMU_NO_REPLY_ERRORS[index];
         }
         ImuState& state = _imu_states[index];
         tilt_deg[index] = _update_tilt(state, *state.quaternion, now_ms);
@@ -837,7 +839,7 @@ TwoWire& get_i2c3_bus() {
 ErrorCode zero_position() {
     if (motor::get_state().stale) {
         LOG_ERROR("Failed to set zeroed positions for sensors: no reply from the moteus");
-        return ErrorCode::ERROR_SENSOR_FAILURE;
+        return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
     rotary_zero_position = motor::get_rotary_position();
     LOG_INFO("Zeroed positions set: Rotary %f", rotary_zero_position);
@@ -859,13 +861,12 @@ ErrorCode battery_check() {
     LOG_DEBUG("Checking battery voltage...");
     const std::optional<float> battery_v = pmm::get_status().battery_v;
     if (!battery_v) {
-        // PMM failure: the battery's voltage comes through it, and pmm::init() reads it
         LOG_ERROR("Battery voltage unknown: no recent reading from the battery");
-        return ErrorCode::ERROR_PMM_FAILURE;
+        return ErrorCode::ERROR_BATTERY_NO_REPLY;
     }
     if (*battery_v < BATTERY_THRESHOLD_V) {
         LOG_ERROR("Battery low: %.1f V, threshold %.1f V", *battery_v, BATTERY_THRESHOLD_V);
-        return ErrorCode::ERROR_LOW_BATTERY;
+        return ErrorCode::ERROR_BATTERY_LOW;
     }
     return ErrorCode::NORMAL_OPERATION;
 }

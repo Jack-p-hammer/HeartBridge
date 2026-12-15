@@ -52,6 +52,7 @@ struct MainModules {
     };
     std::function<ErrorCode()> clear_screen = ok;
     std::function<ErrorCode(uint32_t)> draw_timer = [](uint32_t) { return ok(); };
+    std::function<ErrorCode(ErrorCode, CPRState)> draw_error_code = [](ErrorCode, CPRState) { return ok(); };
     std::function<ErrorCode()> enable_lasers = ok;
     std::function<ErrorCode()> disable_lasers = ok;
     std::function<bool()> audio_finished = [] { return true; };
@@ -173,6 +174,10 @@ ErrorCode clear_screen() {
 ErrorCode draw_timer(uint32_t elapsed_sec) {
     fake::record("HMI::draw_timer(" + std::to_string(elapsed_sec) + ")");
     return fake::modules.draw_timer(elapsed_sec);
+}
+ErrorCode draw_error_code(ErrorCode error, CPRState state) {
+    fake::record(std::string("HMI::draw_error_code(") + error_name(error) + ", " + state_name(state) + ")");
+    return fake::modules.draw_error_code(error, state);
 }
 ErrorCode enable_lasers() {
     fake::record("HMI::enable_lasers");

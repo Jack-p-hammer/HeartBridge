@@ -355,8 +355,9 @@ void test_descent() {
     bench::metric("max_tick_work_us", max_work_us, "us");
     bench::metric("trace_samples", _sample_count, "count");
     bench::metric("trace_truncated", _truncated ? 1 : 0, "bit");
-    TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::ERROR_ZEROING_FAILURE, result,
-                              "the descent didn't end at the travel limit or zeroing's timeout (see the log)");
+    TEST_ASSERT_TRUE_MESSAGE(result == ErrorCode::ERROR_ZEROING_NO_CONTACT ||
+                             result == ErrorCode::ERROR_ZEROING_TIMEOUT,
+                             "the descent didn't end at the travel limit or zeroing's timeout (see the log)");
 }
 
 

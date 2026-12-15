@@ -31,6 +31,15 @@ constexpr char IMAGE_FOLDER[] = "/images/";  // on the SD card
 constexpr int TEXT_MARGIN = HEIGHT / 30;  // the timer's inset from the bottom-right corner, as on the Pi
 constexpr uint16_t TIMER_COLOR = 0x0000;  // black, to match the text in the images
 constexpr uint16_t VOLTAGE_COLOR = 0xFFFF;  // white, on the black screen
+constexpr uint16_t ERROR_CODE_COLOR = 0x0000;  // black, as the timer. The error's state too
+// The error code goes centered under abort.jpg's "DEVICE ERROR" (whose middle is right of the screen's, at x = 540) and
+// above its drawing: the blank rows from 96 to 177, the same on both sides' images. The state it happened in goes under
+// it, smaller. A line's top rows are blank (the font's ascent), so the name's line can start above row 96
+constexpr int ERROR_CODE_SHRINK = 2;
+constexpr int ERROR_STATE_SHRINK = 3;
+constexpr int ERROR_CODE_CENTER_X = 540;
+constexpr int ERROR_CODE_TOP = 91;
+constexpr int ERROR_STATE_TOP = 143;  // the row after the name's line
 // The screen is mounted upside down, and the panel ignores the EK79007's scan direction bits (MADCTL's SHLR and UPDN:
 // setting them changed nothing on the screen), so the picture is turned as it goes into the frame buffer
 constexpr bool TURNED_180 = true;
@@ -43,7 +52,7 @@ struct Rect {
 };
 
 // Where a line of text goes on the screen
-enum class Anchor { BOTTOM_RIGHT, CENTER };
+enum class Anchor { BOTTOM_RIGHT, CENTER, ERROR_CODE, ERROR_STATE };
 
 // Text drawn over the background, which the next text in its place erases
 struct TextSlot {
@@ -62,6 +71,8 @@ uint8_t* _jpeg_file = nullptr;  // the .jpg being decoded, JPEG_FILE_MAX_BYTES
 size_t _jpeg_file_capacity = 0;
 TextSlot _timer = {};
 TextSlot _voltage = {};
+TextSlot _error_code = {};
+TextSlot _error_state = {};
 
 
 int _round_up(int value, int multiple) {
@@ -110,6 +121,8 @@ Status _show_background() {
     }
     _timer.shown = false;
     _voltage.shown = false;
+    _error_code.shown = false;
+    _error_state.shown = false;
     return _flush_rows(0, HEIGHT) == ESP_OK ? Status::OK : Status::DRAW;
 }
 
@@ -138,12 +151,13 @@ const FontGlyph& _glyph(char c) {
 }
 
 
-int _text_width(const char* text) {
+// The width of text drawn at 1/shrink of the font's size, rounded up
+int _text_width(const char* text, int shrink = 1) {
     int width = 0;
     for (const char* c = text; *c != '\0'; c++) {
         width += _glyph(*c).advance;
     }
-    return width;
+    return _round_up(width, shrink) / shrink;
 }
 
 
@@ -166,19 +180,37 @@ Rect _union(Rect a, Rect b) {
 }
 
 
-// Draw one glyph with its pen position at (pen_x, top), clipped to the screen
-void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color) {
+// The mean coverage of a glyph's shrink x shrink pixels from (column, row) of its inked box. Outside the box is empty
+uint8_t _mean_coverage(const FontGlyph& glyph, int column, int row, int shrink) {
     const uint8_t* coverage = FONT_BITMAP + glyph.offset;
-    for (int row = 0; row < glyph.height; row++) {
-        const int y = top + glyph.y_offset + row;
+    int sum = 0;
+    for (int y = row; y < row + shrink; y++) {
+        for (int x = column; x < column + shrink; x++) {
+            if (x >= 0 && x < glyph.width && y >= 0 && y < glyph.height) {
+                sum += coverage[y * glyph.width + x];
+            }
+        }
+    }
+    return static_cast<uint8_t>(sum / (shrink * shrink));
+}
+
+
+// Draw one glyph at 1/shrink of its size with its pen position at (pen_x, top), clipped to the screen
+void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color, int shrink) {
+    // Each screen pixel covers shrink x shrink of the glyph's, counted from the pen position. A glyph's box may start
+    // part way into one, so it starts up to shrink - 1 pixels before the box
+    const int lead_x = ((glyph.x_offset % shrink) + shrink) % shrink;  // x_offset may be negative
+    const int lead_y = ((glyph.y_offset % shrink) + shrink) % shrink;
+    for (int row = -lead_y; row < glyph.height; row += shrink) {
+        const int y = top + (glyph.y_offset + row) / shrink;
         if (y < 0 || y >= HEIGHT) {
             continue;
         }
-        for (int column = 0; column < glyph.width; column++) {
-            const int x = pen_x + glyph.x_offset + column;
+        for (int column = -lead_x; column < glyph.width; column += shrink) {
+            const int x = pen_x + (glyph.x_offset + column) / shrink;
             if (x >= 0 && x < WIDTH) {
                 uint16_t& pixel = _frame[_frame_index(x, y)];
-                pixel = _blend(pixel, color, coverage[row * glyph.width + column]);
+                pixel = _blend(pixel, color, _mean_coverage(glyph, column, row, shrink));
             }
         }
     }
@@ -186,18 +218,22 @@ void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color) {
 
 
 // Draw one line of text in a slot, first restoring the background under the slot's last text. text nullptr only
-// erases. Everything changed is flushed to the panel at once, so the old text and the new don't flicker
-Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t color) {
-    if (!_ready) {
+// erases. shrink draws it at 1/shrink of the font's size, at least 1. Everything changed is flushed to the panel at
+// once, so the old text and the new don't flicker
+Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t color, int shrink = 1) {
+    if (!_ready || shrink < 1) {
         return Status::DRAW;
     }
     Rect text_rect = {};
     if (text != nullptr) {
-        text_rect.width = _text_width(text);
-        text_rect.height = FONT_LINE_HEIGHT;
+        text_rect.width = _text_width(text, shrink);
+        text_rect.height = _round_up(FONT_LINE_HEIGHT, shrink) / shrink;
         if (anchor == Anchor::BOTTOM_RIGHT) {
             text_rect.x = WIDTH - TEXT_MARGIN - text_rect.width;
             text_rect.y = HEIGHT - TEXT_MARGIN - text_rect.height;
+        } else if (anchor == Anchor::ERROR_CODE || anchor == Anchor::ERROR_STATE) {
+            text_rect.x = ERROR_CODE_CENTER_X - text_rect.width / 2;
+            text_rect.y = anchor == Anchor::ERROR_CODE ? ERROR_CODE_TOP : ERROR_STATE_TOP;
         } else {
             text_rect.x = (WIDTH - text_rect.width) / 2;
             text_rect.y = (HEIGHT - text_rect.height) / 2;
@@ -222,11 +258,11 @@ Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t colo
         _copy_background(dirty.x, y, dirty.width);
     }
     if (new_shown) {
-        int pen_x = text_rect.x;
+        int advance = 0;  // at the font's size, so shrinking doesn't round each character's
         for (const char* c = text; *c != '\0'; c++) {
             const FontGlyph& glyph = _glyph(*c);
-            _draw_glyph(glyph, pen_x, text_rect.y, color);
-            pen_x += glyph.advance;
+            _draw_glyph(glyph, text_rect.x + advance / shrink, text_rect.y, color, shrink);
+            advance += glyph.advance;
         }
     }
     slot.shown = new_shown;
@@ -431,6 +467,20 @@ Status draw_voltage(const float* volts) {
     char text[32];
     snprintf(text, sizeof(text), "Battery: %.1f V", static_cast<double>(*volts));
     return _draw_text(_voltage, text, Anchor::CENTER, VOLTAGE_COLOR);
+}
+
+
+Status draw_error_code(const char* name, const char* state) {
+    if (name == nullptr || state == nullptr) {
+        return Status::DRAW;
+    }
+    char state_line[ERROR_CODE_CHARS + 4];
+    snprintf(state_line, sizeof(state_line), "in %s", state);
+    const Status status = _draw_text(_error_code, name, Anchor::ERROR_CODE, ERROR_CODE_COLOR, ERROR_CODE_SHRINK);
+    if (status != Status::OK) {
+        return status;
+    }
+    return _draw_text(_error_state, state_line, Anchor::ERROR_STATE, ERROR_CODE_COLOR, ERROR_STATE_SHRINK);
 }
 
 }  // namespace display

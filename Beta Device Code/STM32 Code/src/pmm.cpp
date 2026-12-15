@@ -72,8 +72,8 @@ constexpr uint32_t INIT_READ_RETRY_MS = 200;
 constexpr int WALL_DEBOUNCE_READS = 3;
 constexpr uint32_t WALL_STALE_MS = 2000;   // no ChargerStatus() read this long: its flags are dropped
 constexpr uint32_t VALUE_STALE_MS = 5000;  // a PowerStatus value not read this long is dropped
-// Failed transactions in a row, with the PMM or with the battery (counted apart), that make ERROR_PMM_FAILURE: it has
-// stopped answering. Polling, 5 of every 8 slots are PMM transactions and 3 the battery's, so this is about 2 s of
+// Failed transactions in a row, with the PMM or with the battery (counted apart), that mean it has stopped
+// answering, see get_last_error(). Polling, 5 of every 8 slots are PMM transactions and 3 the battery's, so this is about 2 s of
 // silence from the PMM, 3.3 s from the battery. Far more than the occasional lost arbitration (the PMM and battery are
 // bus masters too)
 constexpr int FAILURE_LIMIT = 10;
@@ -125,7 +125,7 @@ int _setting_index = SETTING_COUNT;
 SettingStep _setting_step = SettingStep::READ;
 int _setting_attempts = 0;
 
-// Failure tracking, for ERROR_PMM_FAILURE: failed transactions in a row, with the PMM and with the battery
+// Failure tracking, for get_last_error(): failed transactions in a row, with the PMM and with the battery
 int _pmm_failures = 0;
 int _battery_failures = 0;
 uint8_t _last_bus_status = 0;  // Wire's code for the last failed transaction
@@ -186,9 +186,9 @@ bool _write_word(uint8_t address, uint8_t command, uint16_t value) {
 
 
 // Count a transaction's outcome in failures, the PMM's or the battery's count (device names it for the prints).
-// FAILURE_LIMIT failures in a row, and every one after, latch ERROR_PMM_FAILURE for get_last_error(). Printed once when
-// they reach it, and once if the device answers again
-void _note_transaction(int& failures, const char* device, bool ok) {
+// FAILURE_LIMIT failures in a row, and every one after, latch error for get_last_error(), unless an earlier one hasn't
+// been read yet. Printed once when they reach it, and once if the device answers again
+void _note_transaction(int& failures, const char* device, ErrorCode error, bool ok) {
     if (ok) {
         if (failures >= FAILURE_LIMIT) {
             LOG_INFO("%s answering again after %d failed transactions", device, failures);
@@ -201,19 +201,19 @@ void _note_transaction(int& failures, const char* device, bool ok) {
         LOG_ERROR("%s not answering: %d failed transactions in a row, last: %s", device, failures,
                   _bus_status_name(_last_bus_status));
     }
-    if (failures >= FAILURE_LIMIT) {
-        _last_error = ErrorCode::ERROR_PMM_FAILURE;
+    if (failures >= FAILURE_LIMIT && _last_error == ErrorCode::NORMAL_OPERATION) {
+        _last_error = error;
     }
 }
 
 
 void _note_pmm_transaction(bool ok) {
-    _note_transaction(_pmm_failures, "PMM35", ok);
+    _note_transaction(_pmm_failures, "PMM35", ErrorCode::ERROR_PMM_NO_REPLY, ok);
 }
 
 
 void _note_battery_transaction(bool ok) {
-    _note_transaction(_battery_failures, "Battery", ok);
+    _note_transaction(_battery_failures, "Battery", ErrorCode::ERROR_BATTERY_NO_REPLY, ok);
 }
 
 
@@ -483,7 +483,7 @@ ErrorCode init(TwoWire& bus) {
                                                          "PMM35 ChargerSpecInfo()");
     if (!spec_info) {
         _bus = nullptr;
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_PMM_NO_REPLY;
     }
     if (*spec_info != CHARGER_SPEC_INFO_PMM35) {
         LOG_WARNING("ChargerSpecInfo() is 0x%04X, a PMM35 reads 0x%04X. Carrying on", *spec_info,
@@ -494,7 +494,7 @@ ErrorCode init(TwoWire& bus) {
     const std::optional<uint16_t> battery_mv = _init_read(BATTERY_ADDRESS, CMD_BATTERY_VOLTAGE, "Battery Voltage()");
     if (!battery_mv) {
         _bus = nullptr;
-        return ErrorCode::ERROR_INIT_FAILURE;
+        return ErrorCode::ERROR_BATTERY_NO_REPLY;
     }
 
     const uint32_t now_ms = millis();

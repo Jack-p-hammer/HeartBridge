@@ -481,6 +481,12 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
             if not line:
                 continue
             fields = line.split(",")
+            # Until this test's own BENCH,READY or BENCH,BOOT, a line is the previous firmware's: the ST-LINK can hand
+            # over the end of its output after reader.clear(), e.g. its BENCH,DONE. Faults still count (a crash before
+            # bench::begin())
+            if not (started or booted) and not line.startswith(("BENCH,READY,", "BENCH,BOOT,", "BENCH,FAULT,",
+                                                                  "BENCH,HAL_ERROR,")):
+                continue
 
             if line.startswith("BENCH,READY,") and len(fields) >= 3:
                 if fields[2] == test.name:  # every boot of a multi-boot test asks again

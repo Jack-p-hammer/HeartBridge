@@ -139,6 +139,13 @@ void test_imu_rates_are_faster_than_the_main_loop_tick_and_the_sflps_one_it_runs
     TEST_ASSERT_TRUE(sflp_rate);
 }
 
+void test_each_imus_no_reply_error_names_it() {
+    TEST_ASSERT_EQUAL_STRING("U5", sensing::IMU_NAMES[0]);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U5_NO_REPLY, sensing::IMU_NO_REPLY_ERRORS[0]);
+    TEST_ASSERT_EQUAL_STRING("U6", sensing::IMU_NAMES[1]);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U6_NO_REPLY, sensing::IMU_NO_REPLY_ERRORS[1]);
+}
+
 void test_init_sensors_fails_when_an_imu_is_missing() {
     for (int index = 0; index < sensing::IMU_COUNT; index++) {
         for (int fault = 0; fault < 2; fault++) {
@@ -149,7 +156,7 @@ void test_init_sensors_fails_when_an_imu_is_missing() {
             } else {
                 fake::imus[index].who_am_i = 0x6B;  // some other chip
             }
-            TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+            TEST_ASSERT_ERROR(sensing::IMU_NO_REPLY_ERRORS[index], sensing::init_sensors());
             char expected[32];
             snprintf(expected, sizeof(expected), "IMU %s not found", sensing::IMU_NAMES[index]);
             TEST_ASSERT_EQUAL(1, count_logs("ERROR", expected));
@@ -162,7 +169,7 @@ void test_init_sensors_fails_when_an_imu_configuration_fails() {
         setUp();
         init_motor_following();
         fake::imus[index].config_status = LSM6DSV16X_ERROR;
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_SETUP_FAILED, sensing::init_sensors());
         TEST_ASSERT_EQUAL(1, count_logs("ERROR", "configuration failed"));
     }
 }
@@ -172,7 +179,7 @@ void test_init_sensors_fails_when_the_first_imu_read_fails() {
     init_motor_following();
     fake::imus[1].rotation_samples_per_read = 0;
     const uint32_t start_ms = fake::now_ms;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_SETUP_FAILED, sensing::init_sensors());
     TEST_ASSERT_TRUE(fake::now_ms - start_ms > sensing::IMU_FIRST_READ_TIMEOUT_MS);
     TEST_ASSERT_TRUE(fake::now_ms - start_ms < 2 * sensing::IMU_FIRST_READ_TIMEOUT_MS);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "IMU U6 gave no game rotation vector"));
@@ -181,13 +188,13 @@ void test_init_sensors_fails_when_the_first_imu_read_fails() {
     setUp();
     init_motor_following();
     fake::imus[0].accel_read_fails = true;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_SETUP_FAILED, sensing::init_sensors());
 }
 
 void test_init_sensors_fails_without_a_motor_reply() {
     fake::moteus.replying = false;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, sensing::init_sensors());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "absolute zeroing failed"));
 }
 
@@ -240,7 +247,7 @@ void test_bad_device_axes_fail_the_check() {
         {{{NAN, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}},    // NaN
     };
     for (const sensing::DeviceAxes& axes : bad_sets) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::_check_device_axes(axes, "Some axes"));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::_check_device_axes(axes, "Some axes"));
     }
     TEST_ASSERT_EQUAL(4, count_logs("ERROR", "Some axes aren't unit length"));
     const sensing::DeviceAxes identity = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}}};
@@ -293,7 +300,7 @@ void test_leveling_fails_past_its_limit_off_vertical_in_every_direction() {
         for (const float tilt_deg : {limit - CHECK_MARGIN_DEG, limit + CHECK_MARGIN_DEG}) {
             setUp();
             const bool within = tilt_deg <= limit;
-            TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE,
+            TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_IMU_NOT_VERTICAL,
                               init_standing(tilt_deg * direction[0], tilt_deg * direction[1]));
             TEST_ASSERT_EQUAL(within ? 0 : 1, count_logs("ERROR", "off vertical as it powered up"));
             if (!within) {
@@ -315,7 +322,7 @@ void test_leveling_fails_lying_flat_or_upside_down() {
                 imu.accel_mg[axis] = static_cast<int32_t>(1000.0f * up[axis]);
             }
         }
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_NOT_VERTICAL, sensing::init_sensors());
         TEST_ASSERT_EQUAL(1, count_logs("ERROR", "off vertical as it powered up"));
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::_check_device_axes(sensing::_device_axes, "x"));
     }
@@ -330,7 +337,7 @@ void test_leveling_needs_the_device_still() {
                 setUp();
                 fake::imus[index].shake_mg[axis] = static_cast<int32_t>(lroundf(span / sensing::MPS2_PER_MG));
                 const bool still = span <= limit;
-                TEST_ASSERT_ERROR(still ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE,
+                TEST_ASSERT_ERROR(still ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_IMU_MOVED,
                                   init_standing(0.0f));
                 char expected[48];
                 snprintf(expected, sizeof(expected), "IMU %s moved while leveling", sensing::IMU_NAMES[index]);
@@ -350,7 +357,7 @@ void test_leveling_needs_gravitys_length() {
             set_imu_accel(index, {0.0f, GRAVITY_MPS2 + off, 0.0f});
         }
         const bool within = fabsf(off) <= limit;
-        TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_ERROR(within ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_IMU_MOVED, sensing::init_sensors());
         TEST_ASSERT_EQUAL(within ? 0 : 1, count_logs("ERROR", "not gravity's"));
     }
 }
@@ -364,7 +371,7 @@ void test_leveling_needs_the_imus_to_agree_and_averages_them() {
         set_tilt(0.0f, 0.0f, 0);
         set_tilt(apart_deg, 0.0f, 1);
         const bool agree = apart_deg <= limit;
-        TEST_ASSERT_ERROR(agree ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_INIT_FAILURE, sensing::init_sensors());
+        TEST_ASSERT_ERROR(agree ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_IMU_DISAGREE, sensing::init_sensors());
         TEST_ASSERT_EQUAL(agree ? 0 : 1, count_logs("ERROR", "IMUs U5 and U6 disagree on up"));
         if (agree) {
             // One up for both, half way between them
@@ -396,7 +403,7 @@ void test_leveling_fails_when_a_read_does_and_keeps_the_axes() {
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_standing(10.0f));
         const sensing::DeviceAxes before = sensing::_device_axes;
         fake::imus[index].fifo_read_fails = true;
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, sensing::_level_imus());
+        TEST_ASSERT_ERROR(sensing::IMU_NO_REPLY_ERRORS[index], sensing::_level_imus());
         char expected[48];
         snprintf(expected, sizeof(expected), "IMU %s read failed while leveling", sensing::IMU_NAMES[index]);
         TEST_ASSERT_EQUAL(1, count_logs("ERROR", expected));
@@ -633,7 +640,7 @@ void test_read_sensors_rejects_an_invalid_control_mode() {
     init_sensing();
     for (const ControlMode mode : {ControlMode::HOLD_POSITION, ControlMode::ABORT_RETRACT,
                                    static_cast<ControlMode>(42)}) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::read_sensors(mode));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::read_sensors(mode));
     }
 }
 
@@ -643,7 +650,7 @@ void test_read_sensors_detects_an_imu_failure_mid_operation() {
         init_sensing();
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, read_tick(ControlMode::COMPRESSIONS));
         fake::imus[index].fifo_read_fails = true;
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, read_tick(ControlMode::COMPRESSIONS));
+        TEST_ASSERT_ERROR(sensing::IMU_NO_REPLY_ERRORS[index], read_tick(ControlMode::COMPRESSIONS));
         char expected[32];
         snprintf(expected, sizeof(expected), "IMU %s read failed", sensing::IMU_NAMES[index]);
         TEST_ASSERT_EQUAL(1, count_logs("ERROR", expected));
@@ -1062,7 +1069,7 @@ void test_zero_position_captures_the_current_position() {
 void test_zero_position_fails_without_a_motor_reply() {
     fake::moteus.replying = false;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, sensing::zero_position());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, sensing::zero_position());
 }
 
 // The PMM up on sensing's I2C3, as main starts it, with the battery reading volts
@@ -1080,8 +1087,8 @@ void test_battery_check_reads_the_batterys_voltage_through_the_pmm() {
         ErrorCode expected;
     } cases[] = {{27.0f, ErrorCode::NORMAL_OPERATION},
                  {threshold, ErrorCode::NORMAL_OPERATION},
-                 {threshold - 0.1f, ErrorCode::ERROR_LOW_BATTERY},
-                 {0.0f, ErrorCode::ERROR_LOW_BATTERY}};
+                 {threshold - 0.1f, ErrorCode::ERROR_BATTERY_LOW},
+                 {0.0f, ErrorCode::ERROR_BATTERY_LOW}};
     for (const auto& c : cases) {
         setUp();
         init_pmm_with_battery_at(c.volts);
@@ -1095,10 +1102,10 @@ void test_battery_check_reads_the_batterys_voltage_through_the_pmm() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::battery_check());
 }
 
-void test_battery_check_without_a_battery_reading_is_a_pmm_failure() {
+void test_battery_check_without_a_battery_reading_is_a_battery_failure() {
     // Before pmm::init()
     set_healthy_pmm();
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_BATTERY_NO_REPLY, sensing::battery_check());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Battery voltage unknown"));
 
     // The battery gone silent long enough for its reading to go stale
@@ -1106,7 +1113,7 @@ void test_battery_check_without_a_battery_reading_is_a_pmm_failure() {
     init_pmm_with_battery_at(27.0f);
     fake::smbus.status[pmm35::BATTERY] = 3;
     run_pmm_ms(pmm::VALUE_STALE_MS + 1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_PMM_FAILURE, sensing::battery_check());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_BATTERY_NO_REPLY, sensing::battery_check());
 }
 
 bool off_wall() {
@@ -1154,6 +1161,7 @@ int main() {
     RUN_TEST(test_wire_blocks_i2c3_inside_the_motor_watchdog_without_cutting_short_a_stretched_call);
     RUN_TEST(test_init_sensors_starts_both_imus_and_captures_absolute_zero);
     RUN_TEST(test_imu_rates_are_faster_than_the_main_loop_tick_and_the_sflps_one_it_runs_at);
+    RUN_TEST(test_each_imus_no_reply_error_names_it);
     RUN_TEST(test_init_sensors_fails_when_an_imu_is_missing);
     RUN_TEST(test_init_sensors_fails_when_an_imu_configuration_fails);
     RUN_TEST(test_init_sensors_fails_when_the_first_imu_read_fails);
@@ -1216,7 +1224,7 @@ int main() {
     RUN_TEST(test_zero_position_captures_the_current_position);
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);
     RUN_TEST(test_battery_check_reads_the_batterys_voltage_through_the_pmm);
-    RUN_TEST(test_battery_check_without_a_battery_reading_is_a_pmm_failure);
+    RUN_TEST(test_battery_check_without_a_battery_reading_is_a_battery_failure);
     RUN_TEST(test_off_wall_power_follows_the_pmms_wall_flag);
     RUN_TEST(test_off_wall_power_on_battery_from_power_up);
     RUN_TEST(test_check_hinges_is_a_placeholder_that_passes);

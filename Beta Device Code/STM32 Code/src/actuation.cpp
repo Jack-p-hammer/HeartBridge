@@ -16,7 +16,10 @@ using motor::ZEROING_DESCENT_VELOCITY_MPS;
 
 constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigned differences, so they work across wrapping
 
-constexpr float COMPRESSION_DEPTH_CM = 5.08f;  // depth of compressions in cm (2 in). AHA adult depth is 2 to 2.4 in
+// Plunger travel of each compression, in cm. More than the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in), to make up
+// for padding and flex taking up some of the travel before the chest moves. How much they take up hasn't been measured.
+// TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
+constexpr float COMPRESSION_DEPTH_CM = 7.5f;
 constexpr float STROKE_SEC = 60.0f / motor::COMPRESSIONS_PER_MIN / 2.0f;  // time for one stroke in one direction, half a compression
 // The moteus is only sent the extreme of the current stroke (bottom, then top), with speed and acceleration capped, so
 // each stroke speeds up, cruises and slows down to stop at the extreme. A third of STROKE_SEC each needs caps of
@@ -84,14 +87,14 @@ float _plunger_travel_m() {
 
 // Keep the plunger descending at constant velocity (ControlMode::ZEROING). read_sensors() in zeroing() looks for chest
 // contact.
-// Returns NORMAL_OPERATION while descending, ERROR_ZEROING_FAILURE at ZEROING_PLUNGER_TRAVEL_LIMIT_M
+// Returns NORMAL_OPERATION while descending, ERROR_ZEROING_NO_CONTACT at ZEROING_PLUNGER_TRAVEL_LIMIT_M
 // (overextension), or motor::set_target()'s error
 ErrorCode _descend_plunger() {
     const float travel_m = _plunger_travel_m();
     if (travel_m >= ZEROING_PLUNGER_TRAVEL_LIMIT_M) {
         LOG_ERROR("Zeroing failed: plunger reached its %.4f m travel limit (%.4f m) without chest contact",
                   ZEROING_PLUNGER_TRAVEL_LIMIT_M, travel_m);
-        return ErrorCode::ERROR_ZEROING_FAILURE;
+        return ErrorCode::ERROR_ZEROING_NO_CONTACT;
     }
 
     const ErrorCode error = motor::set_target(ControlMode::ZEROING,
@@ -152,7 +155,7 @@ ErrorCode zeroing() {
     // Check for timeout, before touching the motor
     if ((millis() - zeroing_start_ms) * SEC_PER_MS > ZEROING_TIMEOUT_SEC) {
         LOG_ERROR("Zeroing failed: timed out after %.1f s", ZEROING_TIMEOUT_SEC);
-        return _end_zeroing(ErrorCode::ERROR_ZEROING_FAILURE);
+        return _end_zeroing(ErrorCode::ERROR_ZEROING_TIMEOUT);
     }
 
     // Check for motor errors

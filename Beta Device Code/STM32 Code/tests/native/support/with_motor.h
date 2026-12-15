@@ -14,8 +14,8 @@ inline void reset_motor() {
     }
     motor::_history_next = 0;
     motor::_history_count = 0;
-    motor::_last_error = ErrorCode::ERROR_INIT_FAILURE;
     motor::_last_following_ms = 0;
+    motor::_longest_gap_ms = 0;
     motor::_initialized = false;
     motor::_command_loop_started = false;
     motor::_last_send_ms = 0;

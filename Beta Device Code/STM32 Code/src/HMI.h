@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 #include "Enums/error_codes.h"
+#include "Enums/states.h"
 
 namespace HMI {
 
@@ -58,46 +59,51 @@ constexpr float DEFAULT_AUDIO_REPEAT_DELAY_SEC = 1.0f;  // for prompts that don'
 
 // Set up the buttons, their LEDs and the lasers (all off), then start the screens (see screens::init(), which waits
 // for both to answer, or for the one screens::use_only() picked). Returns NORMAL_OPERATION if successful,
-// ERROR_INIT_FAILURE if a screen didn't answer
+// ERROR_SCREEN1_NO_REPLY or ERROR_SCREEN2_NO_REPLY if a screen didn't answer
 ErrorCode init_HMI();
 
 // Service the screens' link. Non-blocking: call on every pass of the main loop, including while it waits out a tick
 void update();
 
 // Whether the screens have failed a command since the last call. Call every tick once the HMI is up, so a screen
-// failure aborts from any state. Returns NORMAL_OPERATION, ERROR_UNKNOWN_IMAGE (fatal) or ERROR_SCREEN_FAILURE
+// failure aborts from any state. Returns NORMAL_OPERATION, ERROR_UNKNOWN_IMAGE (fatal) or
+// another of screens::get_last_error()'s errors
 ErrorCode check_screens();
 
-// Show an image fullscreen on both screens, replacing any CPR timer or voltage drawn over the last one. Returns
-// NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if it couldn't be queued
+// Show an image fullscreen on both screens, replacing any text drawn over the last one. Returns
+// NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode set_image(Image image);
 
-// Fill both screens with black, removing the current image and any CPR timer or voltage drawn over it. Returns
-// NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if it couldn't be queued
+// Fill both screens with black, removing the current image and any text drawn over it. Returns
+// NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode clear_screen();
 
 // Draw the battery voltage in the middle of the black screen (clear_screen()), or erase it. Only redraw when the
 // displayed value changes. Use only on the black screen, not over an image.
 //   voltage_v: Battery voltage to show, in volts, or none to erase it
-// Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if it couldn't be queued
+// Returns NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode draw_voltage(std::optional<float> voltage_v);
 
 // Stop the audio prompt that's playing, if any. audio_finished() then reports true. Returns NORMAL_OPERATION, or
-// ERROR_SCREEN_FAILURE if it couldn't be queued
+// ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode stop_audio();
 
 // Draw elapsed CPR time (MM:SS, or H:MM:SS past an hour) in the bottom right corner over the current image. Only
-// redraw when the displayed second changes. Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if it couldn't be queued
+// redraw when the displayed second changes. Returns NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode draw_timer(uint32_t elapsed_sec);
+
+// Draw an error's name without its "ERROR_" (e.g. "MOTOR_NO_REPLY") over the ABORT image, centered under its
+// "DEVICE ERROR", and under that the state it happened in (e.g. "in ZEROING"). Returns NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
+ErrorCode draw_error_code(ErrorCode error, CPRState state);
 
 // Play an audio prompt on loop. Call once on state entry; restarts from the beginning even for the same prompt.
 //   prompt: Audio prompt for the current state
 //   repeat_delay_sec: Silence in seconds between repeats; zero, negative or NaN for none
-// Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if it couldn't be queued
+// Returns NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if it couldn't be queued
 ErrorCode set_audio(AudioPrompt prompt, float repeat_delay_sec);
 
 // Set both image and audio prompt for the current state. Call once on state entry. Audio is skipped if the image
-// fails. Returns NORMAL_OPERATION, or ERROR_SCREEN_FAILURE if either couldn't be queued
+// fails. Returns NORMAL_OPERATION, or ERROR_SCREEN_QUEUE_FULL if either couldn't be queued
 ErrorCode set_image_audio(Image image, AudioPrompt prompt, float repeat_delay_sec = DEFAULT_AUDIO_REPEAT_DELAY_SEC);
 
 // Enable alignment lasers (PWM at LASER_PWM_FREQUENCY_HZ and LASER_PWM_DUTY_PERCENT). Returns NORMAL_OPERATION

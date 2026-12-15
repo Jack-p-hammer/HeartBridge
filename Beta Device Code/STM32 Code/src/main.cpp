@@ -33,14 +33,34 @@ struct ErrorRoute {
     CPRState state;
 };
 constexpr ErrorRoute ERROR_STATE_MAP[] = {
-    {ErrorCode::ERROR_INIT_FAILURE,      CPRState::ABORT},
-    {ErrorCode::ERROR_SENSOR_FAILURE,    CPRState::ABORT},
-    {ErrorCode::ERROR_IMU_KNEEL_FAILURE, CPRState::KNEEL_FAILURE},
-    {ErrorCode::ERROR_ZEROING_FAILURE,   CPRState::ABORT},
-    {ErrorCode::ERROR_LOW_BATTERY,       CPRState::ABORT},
-    {ErrorCode::ERROR_MOTOR_FAILURE,     CPRState::ABORT},
-    {ErrorCode::ERROR_SCREEN_FAILURE,    CPRState::ABORT},
-    {ErrorCode::ERROR_PMM_FAILURE,       CPRState::ABORT},
+    {ErrorCode::INTERNAL_ERROR,            CPRState::ABORT},
+    {ErrorCode::ERROR_CAN_INIT_FAILED,     CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_NO_REPLY,      CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_NOT_ENABLED,   CPRState::ABORT},
+    {ErrorCode::ERROR_LOOP_STALLED,        CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_UNDERVOLTAGE,  CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_OVERVOLTAGE,   CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_OVERTEMP,      CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_FAULT_OTHER,   CPRState::ABORT},
+    {ErrorCode::ERROR_MOTOR_BAD_TARGET,    CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN1_NO_REPLY,    CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN2_NO_REPLY,    CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN_DRAW_FAILED,  CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN_AUDIO_FAILED, CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN_BAD_COMMAND,  CPRState::ABORT},
+    {ErrorCode::ERROR_SCREEN_QUEUE_FULL,   CPRState::ABORT},
+    {ErrorCode::ERROR_PMM_NO_REPLY,        CPRState::ABORT},
+    {ErrorCode::ERROR_BATTERY_NO_REPLY,    CPRState::ABORT},
+    {ErrorCode::ERROR_BATTERY_LOW,         CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_U5_NO_REPLY,     CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_U6_NO_REPLY,     CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_SETUP_FAILED,    CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_MOVED,           CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_NOT_VERTICAL,    CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_DISAGREE,        CPRState::ABORT},
+    {ErrorCode::ERROR_IMU_KNEEL_FAILURE,   CPRState::KNEEL_FAILURE},
+    {ErrorCode::ERROR_ZEROING_NO_CONTACT,  CPRState::ABORT},
+    {ErrorCode::ERROR_ZEROING_TIMEOUT,     CPRState::ABORT},
 };
 
 // Errors that end the main loop and halt
@@ -86,6 +106,8 @@ ErrorCode run_state_machine() {
     CPRState state = CPRState::INIT_STARTUP;
     std::optional<CPRState> prev_state;
     ErrorCode error = ErrorCode::NORMAL_OPERATION;
+    ErrorCode abort_error = ErrorCode::NORMAL_OPERATION;  // what caused ABORT, for its screen
+    CPRState abort_source = state;  // the state it happened in
 
     // Total CPR time: time in COMPRESSION summed over all runs. Pause and kneel failure freeze it, RESET_DEVICE zeroes it
     uint32_t cpr_elapsed_ms = 0;
@@ -110,7 +132,13 @@ ErrorCode run_state_machine() {
                 LOG_ERROR("Error %s has no route in ERROR_STATE_MAP, aborting", error_name(error));
                 routed = CPRState::ABORT;
             }
-            LOG_WARNING("Error occurred: %s, forcing state to %s", error_name(error), state_name(*routed));
+            LOG_WARNING("Error occurred: %s in %s, forcing state to %s", error_name(error), state_name(state),
+                        state_name(*routed));
+            // Only the error that enters ABORT: one during it (e.g. a failed retract) doesn't hide the cause
+            if (*routed == CPRState::ABORT && state != CPRState::ABORT) {
+                abort_error = error;
+                abort_source = state;
+            }
             state = *routed;
             error = ErrorCode::NORMAL_OPERATION;
         }
@@ -485,6 +513,8 @@ ErrorCode run_state_machine() {
                     error = actuation::abort_compressions();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     error = HMI::set_image_audio(HMI::Image::ABORT, HMI::AudioPrompt::ABORT);
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    error = HMI::draw_error_code(abort_error, abort_source);
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     LOG_ERROR("Abort state tripped");
                 }

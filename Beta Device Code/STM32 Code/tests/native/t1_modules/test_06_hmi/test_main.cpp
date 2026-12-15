@@ -98,7 +98,7 @@ void test_init_hmi_sets_up_buttons_leds_and_lasers_then_the_screens() {
 
 void test_init_hmi_fails_when_a_screen_doesnt_answer() {
     fake::smart_screens[0].answering = false;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_hmi());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, init_hmi());
     // The buttons and lasers are set up first all the same, safe
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
 }
@@ -378,6 +378,45 @@ void test_draw_timer_sends_whole_seconds() {
     }
 }
 
+void test_draw_error_code_sends_the_name_without_error_and_the_state() {
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
+                      HMI::draw_error_code(ErrorCode::ERROR_MOTOR_NO_REPLY, CPRState::ZEROING));
+    assert_received({"CODE,MOTOR_NO_REPLY,ZEROING"});
+    // No "ERROR_" in front to leave out
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
+                      HMI::draw_error_code(ErrorCode::INTERNAL_ERROR, CPRState::COMPRESSION));
+    assert_received({"CODE,INTERNAL_ERROR,COMPRESSION"});
+}
+
+void test_every_error_in_every_state_is_sent_whole_in_a_form_the_screens_take() {
+    const ErrorCode errors[] = {
+#define X(name) ErrorCode::name,
+        ERROR_CODE_LIST(X)
+#undef X
+    };
+    const CPRState states[] = {
+#define X(name) CPRState::name,
+        CPR_STATE_LIST(X)
+#undef X
+    };
+    init_both();
+    for (ErrorCode error : errors) {
+        for (CPRState state : states) {
+            std::string name = error_name(error);
+            name = name.rfind("ERROR_", 0) == 0 ? name.substr(6) : name;
+            // SCREEN_PROTOCOL.md's CODE: each 1 to 24 of A-Z, 0-9 and _
+            for (const std::string& field : {name, std::string(state_name(state))}) {
+                TEST_ASSERT_TRUE_MESSAGE(field.size() >= 1 && field.size() <= 24, field.c_str());
+                TEST_ASSERT_TRUE_MESSAGE(field.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") ==
+                                         std::string::npos, field.c_str());
+            }
+            TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::draw_error_code(error, state));
+            assert_received({"CODE," + name + "," + state_name(state)});  // not cut short
+        }
+    }
+}
+
 void test_set_audio_sends_the_prompt_and_its_repeat_delay() {
     init_both();
     const struct {
@@ -428,7 +467,7 @@ void test_set_image_audio_sends_the_image_then_the_audio() {
 void test_set_image_audio_short_circuits_on_image_failure() {
     init_both();
     leave_queue_slots(1);  // no room for the image's two copies
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "\"IMG,paused.jpg\" not sent"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "AUD"));  // not tried
     TEST_ASSERT_TRUE(HMI::audio_finished());  // no prompt set
@@ -437,7 +476,7 @@ void test_set_image_audio_short_circuits_on_image_failure() {
 void test_set_image_audio_propagates_audio_failure_when_image_succeeds() {
     init_both();
     leave_queue_slots(screens::SCREEN_COUNT);  // room for the image only
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "\"AUD,paused.wav,1000\" not sent"));
     TEST_ASSERT_TRUE(HMI::audio_finished());  // the prompt didn't go out
 }
@@ -445,12 +484,13 @@ void test_set_image_audio_propagates_audio_failure_when_image_succeeds() {
 void test_screen_functions_report_a_full_queue() {
     init_both();
     leave_queue_slots(1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image(Image::ABORT));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::clear_screen());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::draw_voltage(24.0f));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::draw_timer(5));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_audio(AudioPrompt::ABORT, 1.0f));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::stop_audio());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image(Image::ABORT));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::clear_screen());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_voltage(24.0f));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_timer(5));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_error_code(ErrorCode::ERROR_MOTOR_NO_REPLY, CPRState::WAIT));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_audio(AudioPrompt::ABORT, 1.0f));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::stop_audio());
 }
 
 // --- check_screens() ---
@@ -470,7 +510,7 @@ void test_check_screens_reports_screen_failures_once() {
     fake::smart_screens[0].answering = false;
     HMI::clear_screen();
     run_hmi_ms(screens::SEND_ATTEMPTS * (screens::REPLY_TIMEOUT_MS + 1) + 10);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::check_screens());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, HMI::check_screens());
 }
 
 // --- audio_finished() ---
@@ -588,6 +628,8 @@ int main() {
     RUN_TEST(test_every_image_and_prompt_is_on_the_screens_sd_card_files);
     RUN_TEST(test_clear_screen_and_voltage_commands);
     RUN_TEST(test_draw_timer_sends_whole_seconds);
+    RUN_TEST(test_draw_error_code_sends_the_name_without_error_and_the_state);
+    RUN_TEST(test_every_error_in_every_state_is_sent_whole_in_a_form_the_screens_take);
     RUN_TEST(test_set_audio_sends_the_prompt_and_its_repeat_delay);
     RUN_TEST(test_set_audio_restarts_even_for_the_same_prompt);
     RUN_TEST(test_stop_audio_stops_prompt_and_reports_finished);

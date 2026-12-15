@@ -8,8 +8,8 @@
 // Like motor.cpp: init() once (blocking, it waits for the PMM to answer), then update() on every pass of the main loop.
 // update() makes at most one SMBus transaction per call (about 1 ms at 50 kHz), at most one every SLOT_MS.
 // The PMM and battery are what keep the device powered, so losing either aborts: init() fails if one doesn't answer,
-// and once one stops answering, get_last_error() reports ERROR_PMM_FAILURE (main checks it every tick). The PMM's own
-// Error() bits only show in get_status(), which sensing::battery_check() reads the battery's voltage from.
+// and once one stops answering, get_last_error() reports ERROR_PMM_NO_REPLY or ERROR_BATTERY_NO_REPLY (main checks it
+// every tick). The PMM's own Error() bits only show in get_status(), which sensing::battery_check() reads the battery's voltage from.
 //
 // The bus: J11's SMBus is wired to the IMUs' I2C3 (pins.h), so the PMM35 and the battery share sensing.cpp's bus
 // with the two IMUs (0x6A, 0x6B; no clash with 0x09, 0x0B, 0x33). main runs init() before the IMUs start, so its wait
@@ -62,15 +62,16 @@ struct PowerStatus {
 // (again to start over). Blocking: first waits until QUIET_AFTER_BOOT_MS after power-up, while the PMM authenticates
 // the battery, then reads the PMM's ChargerSpecInfo() and the battery's Voltage() (for sensing::battery_check()), a few tries
 // each a short way apart (pmm.cpp's INIT_READ_ATTEMPTS).
-// Returns NORMAL_OPERATION once both answer, ERROR_INIT_FAILURE if either doesn't
+// Returns NORMAL_OPERATION once both answer, ERROR_PMM_NO_REPLY or ERROR_BATTERY_NO_REPLY if one doesn't
 ErrorCode init(TwoWire& bus);
 
 // Do the next SMBus transaction if one is due. Non-blocking (one transaction, ~0.5 ms): call on every pass of the main
 // loop. Does nothing before init() has found the PMM
 void update();
 
-// ERROR_PMM_FAILURE if the PMM or the battery has stopped answering (pmm.cpp's FAILURE_LIMIT failed transactions in a
-// row, with either) since the last call, then cleared. Latched until read, so it isn't missed. NORMAL_OPERATION otherwise. Call every tick
+// ERROR_PMM_NO_REPLY if the PMM has stopped answering (pmm.cpp's FAILURE_LIMIT failed transactions in a row), or
+// ERROR_BATTERY_NO_REPLY the battery, since the last call, then cleared. If both have, the first. The PMM's count fills
+// sooner, so a dead bus is ERROR_PMM_NO_REPLY. Latched until read, so it isn't missed. NORMAL_OPERATION otherwise. Call every tick
 ErrorCode get_last_error();
 
 // Whether init() found the PMM and the module is polling it (the settings written if WRITE_CONFIG)

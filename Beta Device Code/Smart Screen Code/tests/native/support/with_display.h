@@ -28,6 +28,8 @@ inline void reset_display() {
     display::_jpeg_file_capacity = 0;
     display::_timer = {};
     display::_voltage = {};
+    display::_error_code = {};
+    display::_error_state = {};
 }
 
 // Where the screen's pixel (x, y), as the user sees it, is in the frame buffer. The screen is mounted upside down, and

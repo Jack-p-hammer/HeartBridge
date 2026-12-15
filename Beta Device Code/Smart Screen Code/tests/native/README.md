@@ -56,14 +56,14 @@ Some notes:
 
 132 tests. Format: `case -> result`. In suite order.
 
-### t0_drivers/test_00_board (19), against Waveshare's board support package (`waveshare/esp32_p4_wifi6_touch_lcd_7b` 3.0.2)
+### t0_drivers/test_00_board (20), against Waveshare's board support package (`waveshare/esp32_p4_wifi6_touch_lcd_7b` 3.0.2)
 - Pins: the backlight, LCD reset, I2C, I2S and amplifier pins, I2C port 1 and `/sdcard` are the BSP's.
 - mount_sd_card(): the card powered from LDO_VO4, then mounted on slot 0 (not the default slot 1) at 40 MHz, 4 bits wide, on slot 0's pins (the BSP's), at `/sdcard`, 64 kB allocation units. Logs the card's name and size. Up to 4 files open, enough for a prompt and an image. A card it can't read -> ESP_FAIL, never formatted. No card -> ESP_ERR_TIMEOUT. Either step failing -> its error, and nothing after it.
 - init_lcd(): the backlight PWM, then the DSI PHY's power, the DSI bus, the command IO, the EK79007 panel, reset, init, in that order. The panel's frame buffer is display.cpp's. Backlight: 5 kHz, 10 bits, GPIO32, inverted, so it's off until set. DSI PHY at 2.5 V from LDO_VO3, the bus 2 lanes at 1 Gbps, 8-bit commands. Panel: 1024x600, RGB565 with 16 bits a pixel to match display.cpp's frame, one frame buffer (the BSP's 3 are for LVGL), RGB order, reset on GPIO33. Its timing is 60 Hz, and the lanes carry it even at 24 bits a pixel. The card and the DSI PHY each get their own LDO. The panel's scan directions stay the driver's default (it ignores them; display.cpp turns the picture). Any step failing -> its error, and nothing after it.
 - set_backlight(): duty 1023 x percent / 100, as the BSP, lights it in proportion. Clamped to 0-100%. Before init_lcd() -> ESP_ERR_INVALID_STATE. Either step failing -> its error, the backlight unchanged.
 - init_i2c(): I2C1, SDA GPIO7, SCL GPIO8, internal pull-ups, a 7-cycle glitch filter. Its error returned.
 
-### t0_drivers/test_01_display (34)
+### t0_drivers/test_01_display (40)
 - Before init(), every command -> DRAW.
 - The screen is mounted upside down: everything is turned 180 degrees into the frame buffer (the image's top-left pixel is its last, the bottom-right timer at its start), and the tests read the screen as the user sees it.
 - init(): starts the LCD and the decoder, shows black, then turns the backlight on. The LCD, its frame buffer, the decoder or any of its three buffers failing -> DRAW. The backlight failing -> carries on. Buffers hold a decoded screen and a 1 MB file.
@@ -71,7 +71,8 @@ Some notes:
 - CLR: black, and removes the text.
 - TMR: `MM:SS`, then `H:MM:SS` past an hour, up to the largest 32-bit number. Black, inset 1/30 of the height from the bottom-right corner. A redraw restores the image under the old text and flushes only its rows. IMG removes it, and the next timer doesn't bring it back.
 - VLT: `Battery: <volts> V` to a tenth, white, centered. `-` erases it, erasing nothing draws nothing. The timer and voltage each keep to their own place.
-- Text: clipped to the screen. Characters outside the font -> `?`. Blending mixes each channel by coverage. The font has every printable ASCII glyph.
+- CODE: the error code's name at half size, centered under "DEVICE ERROR", and under it the state it happened in at a third, both black. Every name with every state the MCU sends stays in the blank area of `abort.jpg`, between "DEVICE ERROR" and the drawing (measured on both sides' images). A redraw restores the image under the old one, and IMG removes it.
+- Text: clipped to the screen. Shrunk text is each block of the full-size glyph's pixels averaged; a shrink under 1 -> DRAW. Characters outside the font -> `?`. Blending mixes each channel by coverage. The font has every printable ASCII glyph.
 - The real images, both sides' (`src/images/` for the screen facing the buttons, `src/images/noButtonSide/` for the other): each is a baseline JPEG under 1 MB that draws. Each is 1024x600, so it draws without scaling.
 
 ### t0_drivers/test_02_audio (26)
@@ -84,7 +85,7 @@ Some notes:
 - Keeping up: refilling within the buffer's time never lets it run dry (24 kHz up to 300 ms between refills, 44.1 kHz up to 150 ms). Slower than the buffer's time (186 ms at 44.1 kHz) -> gaps.
 - The real prompts (`src/audio/`): all nine play and give their length. 24 kHz mono, except `kneelFailure.wav` at 44.1 kHz. `alignment.wav` -> 4440 ms.
 
-### t1_protocol/test_03_bus (45), [SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md)
+### t1_protocol/test_03_bus (47), [SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md)
 - init(): UART1, 115200 8N1, no flow control, a 2048-byte receive buffer, no transmit buffer, TX GPIO27, RX GPIO26, no DE pin. Each UART call failing -> its error, logged. Without the UART -> nothing read or sent.
 - The protocol doc's example frames -> the replies it shows (and this suite's checksums match the doc's). The doc's `OK,6840` is only an example: the real `alignment.wav` -> `OK,4440`.
 - Replies: this screen's address, the SEQ, the status, an uppercase checksum, for every SEQ 0-255.

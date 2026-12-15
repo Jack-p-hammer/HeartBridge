@@ -114,7 +114,7 @@ void test_stall_trips_watchdog_and_recovers() {
     // The main loop held up: no commands
     delay(STALL_MS);
     const ErrorCode stalled_error = motor::get_last_error();
-    bench::metric("stall_reported", stalled_error == ErrorCode::ERROR_MOTOR_FAILURE ? 1 : 0, "bit");
+    bench::metric("stall_reported", stalled_error == ErrorCode::ERROR_LOOP_STALLED ? 1 : 0, "bit");
 
     // Commands again: the moteus replies in position timeout, motor.cpp stops it, and it follows again
     uint32_t last_seen_ms = motor::get_state().timestamp_ms;
@@ -136,7 +136,7 @@ void test_stall_trips_watchdog_and_recovers() {
 
     bench::metric("watchdog_tripped", timeout_seen ? 1 : 0, "bit");
     bench::metric("recovery_ms", recovered_ms ? recovered_ms - resume_ms : RECOVERY_TIMEOUT_MS, "ms");
-    TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::ERROR_MOTOR_FAILURE, stalled_error,
+    TEST_ASSERT_EQUAL_MESSAGE(ErrorCode::ERROR_LOOP_STALLED, stalled_error,
                               "motor::get_last_error() didn't report the stalled command loop");
     TEST_ASSERT_TRUE_MESSAGE(timeout_seen, "the moteus never went into position timeout: is its watchdog "
                                            "(servo.default_timeout_s) off?");

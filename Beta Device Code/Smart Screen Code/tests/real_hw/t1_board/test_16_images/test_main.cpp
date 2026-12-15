@@ -1,8 +1,8 @@
 // test_16_images
 // Every image on the SD card decodes and draws the way the firmware draws it (display::init(), then
 // display::show_image(), through the hardware JPEG decoder), fast enough for the main board, which waits 500 ms for an
-// IMG reply; the operator checks they look right. Then the CPR timer and the battery voltage drawn over them, and a
-// missing image reporting NOFILE. The card's images are this screen's side's (test_11_sd_files checks which).
+// IMG reply; the operator checks they look right. Then the CPR timer, the battery voltage and an error code drawn over
+// them, and a missing image reporting NOFILE. The card's images are this screen's side's (test_11_sd_files checks which).
 //
 // Needs: the screen board with its LCD and its SD card in, its "USB to UART" USB-C to this computer, and someone
 // looking at the screen. No RS485 or speaker
@@ -25,6 +25,9 @@ constexpr char IMAGES[] = "/sdcard/images";
 constexpr char TIMER_IMAGE[] = "StartUp.jpg";
 constexpr uint32_t TIMER_SEC = 3725;  // 1:02:05
 constexpr float BATTERY_V = 24.3f;
+constexpr char ERROR_IMAGE[] = "abort.jpg";
+constexpr char ERROR_CODE[] = "SCREEN_AUDIO_FAILED";  // the longest name and state
+constexpr char ERROR_STATE[] = "UNFOLD_CUT_CLOTHES";
 constexpr uint32_t SHOW_EACH_MS = 1500;
 constexpr uint32_t PROMPT_TIMEOUT_MS = 120000;
 
@@ -109,6 +112,16 @@ void test_voltage_draws_on_black() {
 }
 
 
+void test_error_code_draws_over_the_abort_image() {
+    _need_display();
+    TEST_ASSERT_EQUAL(static_cast<int>(Status::OK), static_cast<int>(display::show_image(ERROR_IMAGE)));
+    TEST_ASSERT_EQUAL(static_cast<int>(Status::OK), static_cast<int>(display::draw_error_code(ERROR_CODE, ERROR_STATE)));
+    _ask("error_code", "Does the DEVICE ERROR image say SCREEN_AUDIO_FAILED, and under it \"in "
+                       "UNFOLD_CUT_CLOTHES\", in black, centered under \"DEVICE ERROR\" and clear of both it and the "
+                       "drawing?");
+}
+
+
 void test_missing_image_is_nofile() {
     _need_display();
     // By name: <dirent.h> brings in <sys/param.h>, whose NOFILE macro hides Status::NOFILE here
@@ -123,6 +136,7 @@ extern "C" void app_main(void) {
     RUN_TEST(test_every_image_draws);
     RUN_TEST(test_timer_draws_over_an_image);
     RUN_TEST(test_voltage_draws_on_black);
+    RUN_TEST(test_error_code_draws_over_the_abort_image);
     RUN_TEST(test_missing_image_is_nofile);
     UNITY_END();
     bench::end();

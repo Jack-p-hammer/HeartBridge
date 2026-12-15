@@ -68,7 +68,7 @@ struct MotorState {
 
 // Start CAN-FD and send the startup stop, which clears any fault or position timeout left from a previous run. Waits
 // for the stop's reply (up to STOP_ATTEMPTS tries), so the battery voltage can be read straight after.
-// Returns ERROR_INIT_FAILURE if CAN-FD didn't start, NORMAL_OPERATION otherwise (a stop that got no reply is printed,
+// Returns ERROR_CAN_INIT_FAILED if CAN-FD didn't start, NORMAL_OPERATION otherwise (a stop that got no reply is printed,
 // and get_last_error() reports it)
 ErrorCode init();
 
@@ -93,8 +93,8 @@ void request_stop_sequence();
 //       (ZEROING_DESCENT_VELOCITY_MPS). Required (positive) for ZEROING
 //   descent_max_force_n: Force cap on the plunger while descending, in newtons (actuation's
 //       ZEROING_DESCENT_MAX_FORCE_N). Required for ZEROING: positive, and at most MAX_PLUNGER_FORCE_N
-// Returns ERROR_MOTOR_FAILURE if the control mode is invalid, a required COMPRESSIONS or ZEROING cap is missing
-// or out of range, or the position target is outside the ball screw travel, NORMAL_OPERATION otherwise
+// Returns INTERNAL_ERROR if the control mode is invalid or a required COMPRESSIONS or ZEROING cap is missing or out of
+// range, ERROR_MOTOR_BAD_TARGET if the position target is outside the ball screw travel, NORMAL_OPERATION otherwise
 ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_zero_position,
                      float compression_setpoint_m = 0.0f,
                      float compression_speed_limit_mps = NAN,
@@ -111,11 +111,14 @@ size_t get_states_since(uint32_t timestamp_ms, MotorState* states, size_t max_st
 MotorState get_state();
 
 // Whether the motor is following commands (replying in position mode). Motor failures:
-// - a fault: reported straight away, and its reason printed
+// - a fault: reported straight away, and its reason printed. ERROR_MOTOR_UNDERVOLTAGE, ERROR_MOTOR_OVERVOLTAGE,
+//   ERROR_MOTOR_OVERTEMP, or ERROR_MOTOR_FAULT_OTHER for the rest
 // - no reply in position mode for MOTOR_RESPONSE_TOLERANCE_MS, for any reason (lost replies, stuck in position
 //   timeout or stopped): reported, and its reason printed. Shorter gaps are tolerated. Counted from update()'s first
-//   command, not from init(), so the blocking inits that run between them don't count
-// Returns NORMAL_OPERATION, ERROR_INIT_FAILURE (no reply yet), or ERROR_MOTOR_FAILURE as above
+//   command, not from init(), so the blocking inits that run between them don't count. ERROR_LOOP_STALLED if update()
+//   wasn't called for over MOTOR_WATCHDOG_MS of it and that's what made it too long, else ERROR_MOTOR_NO_REPLY if there
+//   were no replies at all, ERROR_MOTOR_NOT_ENABLED if there were
+// Returns NORMAL_OPERATION, or the error above. ERROR_MOTOR_NO_REPLY before the first reply
 ErrorCode get_last_error();
 
 float get_battery_voltage();  // The battery voltage, in volts, from the latest reply

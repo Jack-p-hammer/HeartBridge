@@ -10,14 +10,16 @@ Run from `Beta Device Code/STM32 Code/`:
 
 For each test it opens the ST-LINK's virtual COM port, then builds and flashes the test (`pio test --without-testing`).
 When the board prints BENCH,READY it sends the start byte, then reads the board's lines until BENCH,DONE: Unity's
-results, METRIC lines (judged against limits.csv) and PROMPT lines (asked here, answered y or n). See
+results, METRIC lines (judged against limits.csv), PROMPT lines (asked here, answered y or n) and TRACE lines (a
+test's trace, saved to its own CSV). See
 lib/bench/bench.h for the lines. A test can run over several boots (test_04_faults resets the board on purpose): every
 BENCH,READY gets a start byte, and a fault announced with BENCH,EXPECT_FAULT is recorded rather than failed. Two
 METRICs are checked here rather than against limits.csv: flash_crc32 against the firmware that was flashed, and
 test_08_usb_cdc's echo over the board's USB serial port, which this script runs when the board prints BENCH,USB_WAIT.
 
-Everything goes into results/<board uid>_<date>-<time>.csv, and each test's build output and serial log into
-results/logs/. Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
+Everything goes into results/<board uid>_<date>-<time>.csv, a test's TRACE lines into
+results/<board uid>_<date>-<time>_<test>_trace.csv, and each test's build output and serial log into results/logs/.
+Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
 
 From tier 1 on, each test lists what must be plugged in for it, in a "// Needs:" paragraph at the top of its
 test_main.cpp, as do the tier 0 tests that need something extra (test_08_usb_cdc's USB cable). Before each of those
@@ -446,6 +448,7 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
         fault_expected = False      # the board announced it's about to fault on purpose (BENCH,EXPECT_FAULT)
         lastfault_expected = False  # so the next boot's BENCH,LASTFAULT is expected too
         flash_image_bytes = None    # test_03_memory's image size, for its flash CRC check
+        trace_rows = []             # TRACE lines' fields, the first one the header
         deadline = time.monotonic() + timeout_sec
         last_line_at = time.monotonic()
 
@@ -539,6 +542,8 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
                 if answer is not None:
                     port.write(b"y" if answer else b"n")
                 last_line_at = time.monotonic()  # time spent answering isn't the board going quiet
+            elif line.startswith("TRACE,") and len(fields) >= 3 and fields[1] == test.name:
+                trace_rows.append(fields[2:])
             elif line.startswith("INFO,"):
                 print(f"  info: {','.join(fields[2:])}")
             elif line.startswith("BENCH,DONE,"):
@@ -562,6 +567,10 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
             run.rows.append(Row(test.name, "error", "incomplete", result="ERROR", detail="no BENCH,DONE"))
         if unity_summary is None and done:
             run.rows.append(Row(test.name, "error", "unity_summary", result="ERROR", detail="no Unity summary line"))
+
+    if trace_rows:
+        trace_path = write_trace(run, test, trace_rows)
+        print(f"  trace: {len(trace_rows) - 1} rows in results/{trace_path.name}")
 
     test_rows = run.rows[rows_before:]
     passed = bool(test_rows) and all(r.result in ("PASS", "IGNORE", "RECORDED") for r in test_rows)
@@ -624,6 +633,16 @@ def ask_operator(question: str) -> Optional[bool]:
 
 
 # --- The run ---
+
+def write_trace(run: Run, test: Test, rows: list) -> Path:
+    """A test's TRACE lines as a CSV, next to the run's results. Returns its path"""
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    board = run.board_uid or "unknown-board"
+    path = RESULTS_DIR / f"{board}_{run.started:%Y%m%d-%H%M%S}_{test.name}_trace.csv"
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows(rows)
+    return path
+
 
 def write_results(run: Run, commit: str) -> Path:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

@@ -74,6 +74,7 @@ bool is_descent_target() {
 // A chest contact current spike in the motor's reply history, sensing's baseline already taken
 void spike_after_baseline() {
     sensing::_descent_start_ms = fake::now_ms - sec_to_ms(sensing::CONTACT_SETTLE_SEC + sensing::CONTACT_BASELINE_SEC);
+    sensing::_contact_settled_ms = *sensing::_descent_start_ms + sec_to_ms(sensing::CONTACT_SETTLE_SEC);
     sensing::_contact_baseline_a = FREE_RUNNING_A;
     fake::moteus.q_current = PRESSING_A;
     run_motor_ms((sensing::CONTACT_SPIKE_SAMPLES + 1) * COMMAND_PERIOD_MS);

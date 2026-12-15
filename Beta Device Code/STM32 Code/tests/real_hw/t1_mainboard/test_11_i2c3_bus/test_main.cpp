@@ -12,6 +12,10 @@
 // - The bus clock, from I2C3's TIMINGR as sensing::init_i2c3_bus() set it: at most 50 kHz, as platformio.ini's
 //   I2C_TIMING_SM makes it. The formula leaves out the edges, which only slow it, so it's the fastest the bus can run
 // - A scan of every address: the IMUs U5 (0x6B, SA0 high) and U6 (0x6A), and nothing else
+// - A hung bus: SCL held low, as a device hanging the bus would, and a write to U5 timed. Wire must give up after its
+//   timeout (platformio.ini's [i2c3], I2C_TIMEOUT_TICK), and the next call, finding the peripheral still busy, after
+//   about as long again, both inside the moteus's watchdog (motor.h's MOTOR_WATCHDOG_MS). Then Wire is restarted and
+//   U5 must answer again
 //
 // Needs: the main board only, nothing plugged into the main board's ports.
 #include <Arduino.h>
@@ -19,6 +23,7 @@
 #include <unity.h>
 
 #include "bench.h"
+#include "motor.h"
 #include "pins.h"
 #include "sensing.h"
 
@@ -36,6 +41,10 @@ constexpr uint8_t IMU_U6_ADDRESS = 0x6A;
 constexpr uint8_t IMU_U5_ADDRESS = 0x6B;
 constexpr uint8_t FIRST_ADDRESS = 0x08;  // 0x00-0x07 and 0x78-0x7F are reserved
 constexpr uint8_t LAST_ADDRESS = 0x77;
+constexpr uint8_t IMU_WHO_AM_I_REGISTER = 0x0F;
+// A hung call's wait, past I2C_TIMEOUT_TICK: Wire counts in whole HAL ticks (1 ms), and gives up on a still-busy
+// peripheral once a tick past it
+constexpr uint32_t HUNG_CALL_SLACK_MS = 2;
 
 // Drive the line low, let go, and time it back up. Nanoseconds, RISE_TIMEOUT_NS if it never read high
 float _rise_ns(uint32_t pin, uint32_t bit) {
@@ -57,6 +66,17 @@ float _rise_ns(uint32_t pin, uint32_t bit) {
         return RISE_TIMEOUT_NS;
     }
     return bench::cycles_to_us(elapsed) * 1000.0f;
+}
+
+// Write U5's WHO_AM_I register address, as the IMU library starts a read (no stop). Returns Wire's code, and how long
+// the call took in took_ms
+uint8_t _timed_write(TwoWire& bus, uint32_t& took_ms) {
+    const uint32_t start_ms = millis();
+    bus.beginTransmission(IMU_U5_ADDRESS);
+    bus.write(IMU_WHO_AM_I_REGISTER);
+    const uint8_t status = bus.endTransmission(false);
+    took_ms = millis() - start_ms;
+    return status;
 }
 
 // I2C3's clock, as selected in RCC_CCIPR
@@ -141,6 +161,43 @@ void test_bus_scan() {
 }
 
 
+void test_a_hung_bus_blocks_wire_only_for_its_timeout() {
+    TwoWire& bus = sensing::get_i2c3_bus();
+    // SCL held low: the transfer can't finish, as when a device hangs the bus
+    pinMode(IMU_SCL_PIN, OUTPUT_OPEN_DRAIN);
+    digitalWrite(IMU_SCL_PIN, LOW);
+    uint32_t hung_ms = 0;
+    uint32_t busy_ms = 0;
+    const uint8_t hung_status = _timed_write(bus, hung_ms);
+    const uint8_t busy_status = _timed_write(bus, busy_ms);  // the peripheral is still on the hung call
+    pinMode(IMU_SCL_PIN, INPUT);
+    // Restart Wire, as after a real hang
+    bus.end();
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, sensing::init_i2c3_bus());
+
+    bench::metric("hung_call_ms", hung_ms, "ms");
+    bench::metric("hung_busy_call_ms", busy_ms, "ms");
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0, hung_status, "a write went through with SCL held low");
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0, busy_status, "a write went through with SCL held low");
+    TEST_ASSERT_TRUE_MESSAGE(hung_ms >= I2C_TIMEOUT_TICK,
+                             "Wire gave up before its timeout: holding SCL low didn't hang the call");
+    TEST_ASSERT_TRUE_MESSAGE(hung_ms <= I2C_TIMEOUT_TICK + HUNG_CALL_SLACK_MS,
+                             "Wire waited past I2C_TIMEOUT_TICK: is platformio.ini's [i2c3] reaching the core?");
+    TEST_ASSERT_TRUE_MESSAGE(busy_ms <= I2C_TIMEOUT_TICK + HUNG_CALL_SLACK_MS,
+                             "Wire waited past I2C_TIMEOUT_TICK on a still-busy peripheral");
+    TEST_ASSERT_TRUE_MESSAGE(hung_ms + busy_ms + motor::COMMAND_PERIOD_MS < motor::MOTOR_WATCHDOG_MS,
+                             "two hung calls block past the moteus's watchdog");
+
+    // The bus works again
+    uint32_t took_ms = 0;
+    TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, _timed_write(bus, took_ms), "U5 doesn't answer after Wire's restart");
+    bus.requestFrom(IMU_U5_ADDRESS, static_cast<uint8_t>(1));
+    while (bus.available()) {
+        bus.read();
+    }
+}
+
+
 void setup() {
     bench::begin("test_11_i2c3_bus");
     UNITY_BEGIN();
@@ -148,6 +205,7 @@ void setup() {
     RUN_TEST(test_rise_times);
     RUN_TEST(test_bus_clock);
     RUN_TEST(test_bus_scan);
+    RUN_TEST(test_a_hung_bus_blocks_wire_only_for_its_timeout);
     UNITY_END();
     bench::end();
 }

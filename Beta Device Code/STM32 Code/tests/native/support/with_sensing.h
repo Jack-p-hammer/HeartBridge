@@ -26,6 +26,7 @@ inline void reset_sensing() {
     sensing::rotary_zero_position = 0.0f;
     sensing::_descent_start_ms.reset();
     sensing::_contact_baseline_a.reset();
+    sensing::_contact_settled_ms = 0;
     sensing::_imu_wire.begun = false;
     sensing::_imu_wire.clock_hz = 0;
     sensing::_imu_wire.begin_calls = 0;

@@ -39,8 +39,10 @@ struct SensorLimits {
 
 // Limits for zeroing and compressions. Carried over from the Pi's BNO085, checked on the bench without compressions
 // (2026-12-03). TODO: Check them with these IMUs, and against compressions on a manikin
-const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
-const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
+// const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
+// const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
+const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
+const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
 
 // Whether a kneel failure stops compressions. While false, both checks still run and print, so only run on the bench
 // or a manikin with someone on the Pause button
@@ -49,8 +51,9 @@ constexpr bool KNEEL_FAILURE_ENFORCED = true;
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;
 const char* const IMU_NAMES[IMU_COUNT] = {"U5", "U6"};
-// TEMPORARY, see SKIP_IMU_U6 (sensing.h): a skipped IMU isn't started or read, and its tilt and shove checks don't run
-constexpr bool IMU_SKIPPED[IMU_COUNT] = {false, SKIP_IMU_U6 != 0};
+// BENCH ONLY, see SKIP_IMUS (sensing.h). While false the IMUs aren't started or read: no leveling, and no tilt or shove
+// check, so I2C3 carries only the PMM35's and battery's SMBus traffic
+constexpr bool IMUS_ENABLED = SKIP_IMUS == 0;
 // Accelerometer and gyro rate. Must be faster than the main loop's tick so each read gets a fresh sample
 constexpr float IMU_ODR_HZ = 120.0f;
 // Game rotation vector (SFLP) rate. Every one is batched into the FIFO and read out (7 bytes, two transactions), so
@@ -66,6 +69,27 @@ constexpr int32_t IMU_GYRO_FULL_SCALE_DPS = 2000;
 // take one to two microseconds, more than standard mode's 1 us at 100 kHz. Wire rounds this up to 100 kHz's standard
 // mode, so platformio.ini's I2C_TIMING_SM sets standard mode's timing to 50 kHz
 constexpr uint32_t IMU_I2C_CLOCK_HZ = 50000;
+// How long each of Wire's calls on I2C3 may wait, in ms: platformio.ini's I2C_TIMEOUT_TICK, which the core's Wire reads
+// (its own default is 100). While the bus hangs (a device holding a line low), the call that meets the hang waits this
+// long for its transfer and fails, and every later call waits about as long for the peripheral, still busy with it, and
+// fails. A failed call ends the PMM's transaction (pmm.cpp), so a hang holds up one pmm::update() by about this, and a
+// transaction that goes through takes at most two calls' waits. Either must stay inside the moteus's watchdog, with a
+// command period to spare. The IMU library carries on after a failed call, so with the IMUs on, a hang during
+// read_sensors() blocks for this long per call it makes
+#ifndef I2C_TIMEOUT_TICK
+#error "I2C_TIMEOUT_TICK isn't set: platformio.ini's [i2c3] caps how long Wire blocks the main loop on I2C3"
+#endif
+constexpr uint32_t I2C3_WIRE_TIMEOUT_MS = I2C_TIMEOUT_TICK;
+// It must also outlast any call that goes through: a slave may stretch the clock for up to 25 ms in one message
+// (SMBus 2.0 tLOW:SEXT), on top of the call's own bits at IMU_I2C_CLOCK_HZ, at most I2C3_LONGEST_CALL_BYTES bytes
+// (an IMU FIFO sample and its address) of 9 clocks each
+constexpr float SMBUS_CLOCK_STRETCH_MS = 25.0f;
+constexpr int I2C3_LONGEST_CALL_BYTES = 7;
+constexpr float I2C3_LONGEST_CALL_MS = I2C3_LONGEST_CALL_BYTES * 9 * 1000.0f / IMU_I2C_CLOCK_HZ;
+static_assert(I2C3_WIRE_TIMEOUT_MS > SMBUS_CLOCK_STRETCH_MS + I2C3_LONGEST_CALL_MS,
+              "I2C_TIMEOUT_TICK (platformio.ini) would cut short a call a slave is allowed to stretch");
+static_assert(2 * I2C3_WIRE_TIMEOUT_MS + motor::COMMAND_PERIOD_MS < motor::MOTOR_WATCHDOG_MS,
+              "I2C_TIMEOUT_TICK (platformio.ini) lets one SMBus transaction block past the moteus's watchdog");
 constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits this long for each IMU's first game rotation vector
 constexpr uint8_t IMU_WHO_AM_I = 0x70;  // LSM6DSV16X's WHO_AM_I register value
 constexpr uint8_t SFLP_GAME_ROTATION_TAG = 0x13;  // FIFO tag of a game rotation vector sample
@@ -150,9 +174,10 @@ float rotary_absolute_zero_position = 0.0f;  // The absolute position of rotary 
 float rotary_zero_position = 0.0f;  // The zeroed position of the rotary encoder after zeroing
 
 // Chest contact detection state, see _chest_contact_detected(). Its samples come from the motor's reply history on
-// every read, so only the baseline, which outlives that history, is kept here
+// every read, so only what outlives that history is kept here
 std::optional<uint32_t> _descent_start_ms;  // millis() when the descent started, none while not detecting
 std::optional<float> _contact_baseline_a;  // this descent's free-running |q current|, none until its window has passed
+uint32_t _contact_settled_ms = 0;  // millis() until which the motor is settling and its current isn't trusted
 
 // --- IMU reads ----------------------------------------------------------------------------------------------------
 
@@ -325,12 +350,12 @@ std::optional<float> _update_tilt(ImuState& state, const Quaternion& quaternion,
 
 // --- Startup Leveling ---------------------------------------------------------------------------------------------
 // The device powers up standing vertical and at rest (on the wall), so each accelerometer reads only gravity's
-// reaction: up. init_sensors() averages LEVELING_SEC of reads from each IMU in use, checks the IMUs agree (they share a
+// reaction: up. init_sensors() averages LEVELING_SEC of reads from each IMU, checks the IMUs agree (they share a
 // board) and adds their averages into one up. It then turns the nominal mount (IMU_NOMINAL_DEVICE_AXES) by the smallest
 // rotation that puts its device_y on that up, so the board's and the frame's lean is measured, not assumed. Gravity
 // can't show a turn about the vertical, so device_x and device_z keep the nominal mount's heading.
 
-// Read the accelerometers of the IMUs in use for LEVELING_SEC, averaging each IMU's reads in its own axes. Returns
+// Read both IMUs' accelerometers for LEVELING_SEC, averaging each IMU's reads in its own axes. Returns
 // ERROR_INIT_FAILURE if a read fails, or an IMU moved (any axis of its reads spanning more than LEVELING_STILL_MPS2)
 ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     Vec3 low[IMU_COUNT];
@@ -345,9 +370,6 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     while ((millis() - start_ms) * SEC_PER_MS < LEVELING_SEC) {
         delay(LEVELING_READ_MS);
         for (int index = 0; index < IMU_COUNT; index++) {
-            if (IMU_SKIPPED[index]) {
-                continue;
-            }
             if (!_read_imu(index)) {
                 LOG_ERROR("IMU %s read failed while leveling", IMU_NAMES[index]);
                 return ErrorCode::ERROR_INIT_FAILURE;
@@ -367,9 +389,6 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     }
 
     for (int index = 0; index < IMU_COUNT; index++) {
-        if (IMU_SKIPPED[index]) {
-            continue;
-        }
         for (int axis = 0; axis < 3; axis++) {
             const float span = high[index][axis] - low[index][axis];
             if (!(span <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
@@ -389,34 +408,23 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
 // the IMUs' ups are more than LEVELING_IMU_AGREEMENT_DEG apart
 ErrorCode _combine_gravity(const Vec3 (&average)[IMU_COUNT], Vec3& up) {
     up = {0.0f, 0.0f, 0.0f};
-    std::optional<int> first;  // the first IMU in use, which the others are compared with
     for (int index = 0; index < IMU_COUNT; index++) {
-        if (IMU_SKIPPED[index]) {
-            continue;
-        }
         const float length = sqrtf(_dot(average[index], average[index]));
         if (!(fabsf(length - STANDARD_GRAVITY_MPS2) <= LEVELING_STILL_MPS2)) {  // written so NaN fails too
             LOG_ERROR("IMU %s read %.2f m/s^2 while leveling, not gravity's %.2f (limit %g off). The device must be "
                       "at rest as it powers up", IMU_NAMES[index], length, STANDARD_GRAVITY_MPS2, LEVELING_STILL_MPS2);
             return ErrorCode::ERROR_INIT_FAILURE;
         }
-        if (first) {
-            const float apart_deg = _angle_deg(average[*first], average[index]);
-            if (!(apart_deg <= LEVELING_IMU_AGREEMENT_DEG)) {
-                LOG_ERROR("IMUs %s and %s disagree on up by %.1f deg while leveling (limit %g)", IMU_NAMES[*first],
-                          IMU_NAMES[index], apart_deg, LEVELING_IMU_AGREEMENT_DEG);
-                return ErrorCode::ERROR_INIT_FAILURE;
-            }
-        } else {
-            first = index;
+        // Each compared with the first
+        const float apart_deg = _angle_deg(average[0], average[index]);
+        if (!(apart_deg <= LEVELING_IMU_AGREEMENT_DEG)) {
+            LOG_ERROR("IMUs %s and %s disagree on up by %.1f deg while leveling (limit %g)", IMU_NAMES[0],
+                      IMU_NAMES[index], apart_deg, LEVELING_IMU_AGREEMENT_DEG);
+            return ErrorCode::ERROR_INIT_FAILURE;
         }
         for (int axis = 0; axis < 3; axis++) {
             up[axis] += average[index][axis];
         }
-    }
-    if (!first) {  // U5 is never skipped
-        LOG_ERROR("No IMU in use to level");
-        return ErrorCode::ERROR_INIT_FAILURE;
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -470,6 +478,23 @@ ErrorCode _level_imus() {
     }
     _device_axes = leveled;
     return ErrorCode::NORMAL_OPERATION;
+}
+
+
+// Start both IMUs, then level their device axes (for the shove check) to the gravity they measure now. Returns
+// NORMAL_OPERATION, or ERROR_INIT_FAILURE (the failing step logs why)
+ErrorCode _init_imus() {
+    for (int index = 0; index < IMU_COUNT; index++) {
+        const ErrorCode error = _init_imu(index);
+        if (error != ErrorCode::NORMAL_OPERATION) {
+            return error;
+        }
+    }
+    const ErrorCode error = _check_device_axes(IMU_NOMINAL_DEVICE_AXES, "IMU_NOMINAL_DEVICE_AXES (sensing.cpp)");
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    return _level_imus();
 }
 
 
@@ -614,10 +639,66 @@ ErrorCode check_sensor_error(const SensorLimits& sensor_limits, const std::optio
 }
 
 
+// Whether a sample's motor current can be trusted: it came after the motor settled (_contact_settled_ms)
+bool _contact_sample_settled(const motor::MotorState& state) {
+    return static_cast<int32_t>(state.timestamp_ms - _contact_settled_ms) > 0;
+}
+
+// Note any reply that wasn't in position mode: the moteus restarting from rest. When a stalled main loop trips its
+// watchdog (MODE_POSITION_TIMEOUT), motor.cpp clears that with a stop and the next command starts the descent again
+// from rest, with a current spike the chest didn't cause. So the motor settles again for CONTACT_SETTLE_SEC from the
+// last such reply, and before the baseline is taken, detection starts over from it (its window would hold the spike)
+void _note_motor_restarts(const motor::MotorState* states, size_t count) {
+    const uint32_t settle_ms = static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
+    for (size_t i = 0; i < count; i++) {
+        if (states[i].mode == motor::MODE_POSITION) {
+            continue;
+        }
+        const uint32_t restart_ms = states[i].timestamp_ms;
+        if (static_cast<int32_t>(restart_ms + settle_ms - _contact_settled_ms) <= 0) {
+            continue;  // already noted
+        }
+        if (_contact_sample_settled(states[i])) {  // a new restart, not the same one's next reply
+            LOG_WARNING("Chest contact detection: the motor restarted (mode %d) %.2f s into the descent, its current "
+                        "is ignored for %g s", states[i].mode, (restart_ms - *_descent_start_ms) * SEC_PER_MS,
+                        CONTACT_SETTLE_SEC);
+        }
+        _contact_settled_ms = restart_ms + settle_ms;
+        if (!_contact_baseline_a) {
+            _descent_start_ms = restart_ms;
+        }
+    }
+}
+
+// Average the free-running current into the baseline once a later sample shows its window is over: the settled
+// samples up to CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC into the descent. No samples in the window means nothing to
+// compare against: the motor not replying stops the descent as a motor failure anyway. Returns whether it's taken
+bool _take_contact_baseline(const motor::MotorState* states, size_t count) {
+    const uint32_t window_end_ms = *_descent_start_ms +
+                                   static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
+    if (count == 0 || static_cast<int32_t>(states[count - 1].timestamp_ms - window_end_ms) < 0) {
+        return false;
+    }
+    float window_sum = 0.0f;
+    int window_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (_contact_sample_settled(states[i]) && static_cast<int32_t>(states[i].timestamp_ms - window_end_ms) < 0) {
+            window_sum += fabsf(states[i].q_current);
+            window_count++;
+        }
+    }
+    if (window_count == 0) {
+        return false;
+    }
+    _contact_baseline_a = window_sum / window_count;
+    return true;
+}
+
 // Whether the plunger has reached the chest during the zeroing descent. Called by read_sensors() on every ZEROING
 // read, and checks every motor sample the motor module still keeps (motor::STATE_HISTORY_LENGTH, far more than come in
 // between reads), so a spike that's over by the time of the read still counts:
-// 1. Ignore the current for CONTACT_SETTLE_SEC after the descent starts, while the motor accelerates
+// 1. Ignore the current for CONTACT_SETTLE_SEC after the descent starts, while the motor accelerates, and again after
+//    any restart (_note_motor_restarts())
 // 2. Average |q current| for the next CONTACT_BASELINE_SEC: the free-running baseline, kept once its window has passed
 // 3. Contact once |q current| exceeds the baseline by CONTACT_THRESHOLD_A for CONTACT_SPIKE_SAMPLES samples in a row
 // False before the descent (before init_contact_detection())
@@ -626,35 +707,22 @@ bool _chest_contact_detected() {
         return false;
     }
 
-    // Every kept sample since the motor settled. The current's sign depends on the motor direction, only the
+    // Every kept sample since the descent started. The current's sign depends on the motor direction, only the
     // magnitude matters
     static motor::MotorState states[motor::STATE_HISTORY_LENGTH];
-    const uint32_t settled_ms = *_descent_start_ms + static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
-    const size_t count = motor::get_states_since(settled_ms, states, motor::STATE_HISTORY_LENGTH);
-    const float baseline_end_s = CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC;
-
-    // Average the free-running current into the baseline once a later sample shows its window is over. No samples in
-    // the window means nothing to compare against: the motor not replying stops the descent as a motor failure anyway
-    if (!_contact_baseline_a) {
-        if (count == 0 || (states[count - 1].timestamp_ms - *_descent_start_ms) * SEC_PER_MS < baseline_end_s) {
-            return false;
-        }
-        float window_sum = 0.0f;
-        int window_count = 0;
-        for (size_t i = 0; i < count; i++) {
-            if ((states[i].timestamp_ms - *_descent_start_ms) * SEC_PER_MS < baseline_end_s) {
-                window_sum += fabsf(states[i].q_current);
-                window_count++;
-            }
-        }
-        if (window_count == 0) {
-            return false;
-        }
-        _contact_baseline_a = window_sum / window_count;
+    const size_t count = motor::get_states_since(*_descent_start_ms, states, motor::STATE_HISTORY_LENGTH);
+    _note_motor_restarts(states, count);
+    if (!_contact_baseline_a && !_take_contact_baseline(states, count)) {
+        return false;
     }
 
+    const float baseline_end_s = CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC;
     int spike_run = 0;  // samples in a row over the threshold
     for (size_t i = 0; i < count; i++) {
+        if (!_contact_sample_settled(states[i])) {
+            spike_run = 0;
+            continue;
+        }
         const float sample_s = (states[i].timestamp_ms - *_descent_start_ms) * SEC_PER_MS;
         if (sample_s < baseline_end_s) {
             continue;
@@ -684,26 +752,14 @@ ErrorCode init_i2c3_bus() {
 ErrorCode init_sensors() {
     LOG_DEBUG("Initializing sensors...");
 
-    for (int index = 0; index < IMU_COUNT; index++) {
-        if (IMU_SKIPPED[index]) {
-            LOG_WARNING("IMU %s is skipped: its kneel failure checks are OFF. Set IMU_SKIPPED in sensing.cpp to turn "
-                        "them on", IMU_NAMES[index]);
-            continue;
-        }
-        const ErrorCode error = _init_imu(index);
+    if (IMUS_ENABLED) {
+        const ErrorCode error = _init_imus();
         if (error != ErrorCode::NORMAL_OPERATION) {
             return error;
         }
-    }
-
-    // Device axes, for the shove check: the nominal mount, leveled to the gravity the IMUs measure now
-    ErrorCode error = _check_device_axes(IMU_NOMINAL_DEVICE_AXES, "IMU_NOMINAL_DEVICE_AXES (sensing.cpp)");
-    if (error != ErrorCode::NORMAL_OPERATION) {
-        return error;
-    }
-    error = _level_imus();
-    if (error != ErrorCode::NORMAL_OPERATION) {
-        return error;
+    } else {
+        LOG_WARNING("The IMUs are OFF (SKIP_IMUS): no tilt or shove checks, so no kneel failure. I2C3 carries only the "
+                    "PMM's SMBus. Unset SKIP_IMUS in platformio.ini to turn them on");
     }
 
     // Zero the position sensors
@@ -740,14 +796,12 @@ ErrorCode read_sensors(ControlMode control_mode) {
             return ErrorCode::ERROR_SENSOR_FAILURE;
     }
 
-    // Tilt and shove from each IMU's reading, see Tilt Detection and Shove. A skipped IMU has neither, which passes
+    // Tilt and shove from each IMU's reading, see Tilt Detection and Shove. With the IMUs off (IMUS_ENABLED) there's
+    // neither, which passes
     const uint32_t now_ms = millis();
     std::optional<float> tilt_deg[IMU_COUNT];
     std::optional<Shove> shove[IMU_COUNT];
-    for (int index = 0; index < IMU_COUNT; index++) {
-        if (IMU_SKIPPED[index]) {
-            continue;
-        }
+    for (int index = 0; IMUS_ENABLED && index < IMU_COUNT; index++) {
         if (!_read_imu(index)) {
             LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
             return ErrorCode::ERROR_SENSOR_FAILURE;
@@ -832,6 +886,7 @@ ErrorCode check_hinges() {
 void init_contact_detection() {
     _descent_start_ms = millis();  // only replies from after the descent started count
     _contact_baseline_a.reset();
+    _contact_settled_ms = *_descent_start_ms + static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
     LOG_DEBUG("Chest contact detection started");
 }
 

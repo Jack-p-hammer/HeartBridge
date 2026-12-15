@@ -75,6 +75,8 @@ test_11_i2c3_bus,bus_idle_high,1,1,bit,
 test_11_i2c3_bus,devices_found,2,2,count,only the IMUs with the PMM port empty
 test_11_i2c3_bus,imu_u5_found,1,1,bit,0x6B
 test_11_i2c3_bus,imu_u6_found,1,1,bit,0x6A
+test_11_i2c3_bus,hung_call_ms,,44,ms,"platformio.ini's I2C_TIMEOUT_TICK (30), checked on the board to within 2 ms. At most 44: an SMBus transaction is two calls, and two plus a 10 ms command period must stay inside the moteus's 100 ms watchdog"
+test_11_i2c3_bus,hung_busy_call_ms,,44,ms,the next call: the peripheral still busy with the hung one
 test_12_imus,u5_who_am_i,0x70,0x70,hex,LSM6DSV16X
 test_12_imus,u6_who_am_i,0x70,0x70,hex,LSM6DSV16X
 test_12_imus,u5_first_rotation_ms,,200,ms,sensing.cpp's IMU_FIRST_READ_TIMEOUT_MS
@@ -205,3 +207,22 @@ test_26_i2c3_soak,unpolled_stuck_events,,,count,"not judged: see freed_by_waitin
 test_26_i2c3_soak,unpolled_freed_by_waiting,,,count,waiting out the SMBus 35 ms timeout freed it
 test_26_i2c3_soak,unpolled_freed_by_restart,,,count,restarting Wire freed it
 test_26_i2c3_soak,unpolled_not_freed,0,0,count,neither freed it: the phase ended there
+test_27_air_descent,false_contacts,0,0,count,"chest contact found in air: sensing.cpp's CONTACT_* tripped with nothing under the plunger"
+test_27_air_descent,descent_s,,,s,"recorded: about 9 s from the top to the travel limit at 2 cm/s, longer with false contacts"
+test_27_air_descent,travel_reached_m,0.1778,0.19,m,"actuation.cpp's ZEROING_PLUNGER_TRAVEL_LIMIT_M (9 in less 2 in), plus a tick's descent and the stop. Less: zeroing timed out first"
+test_27_air_descent,max_tick_work_us,,50000,us,main.cpp's LOOP_TICK_MS
+test_27_air_descent,trace_samples,,,count,"recorded: a reply every 10 ms"
+test_27_air_descent,trace_truncated,0,0,bit,
+test_27_air_descent,baseline_a,,,A,"recorded: mean |q current| over the first descent's window (0.5 to 1.0 s in), as sensing.cpp takes it"
+test_27_air_descent,q_abs_mean_a,,,A,"recorded: past the baseline window, down the whole travel. Well above baseline_a means the current climbs on the way down"
+test_27_air_descent,q_abs_max_a,,,A,recorded
+test_27_air_descent,max_held_excess_a,,,A,"recorded: the largest rise above baseline_a held for CONTACT_SPIKE_SAMPLES replies. CONTACT_THRESHOLD_A has to be above it, with margin"
+test_27_air_descent,threshold_margin_a,,,A,"recorded: CONTACT_THRESHOLD_A less max_held_excess_a. Negative: the free-running current alone would trip the detection"
+test_27_air_descent,push_baseline_a,,,A,"recorded: as baseline_a, signed in the push-down direction"
+test_27_air_descent,q_push_mean_a,,,A,"recorded: the current pushing down, signed. Negative: the plunger's weight drives the descent and the motor brakes it"
+test_27_air_descent,max_held_push_excess_a,,,A,"recorded: as max_held_excess_a, signed in the push-down direction, for a detection that only counts pushing"
+test_27_air_descent,velocity_mean_mps,0.018,0.022,m/s,"motor.h's ZEROING_DESCENT_VELOCITY_MPS (0.02), from the moteus's own speed: its velocity loop, not the lead (see moved_as_expected)"
+test_27_air_descent,velocity_min_mps,,,m/s,"recorded: a dip shows the screw binding somewhere down the travel"
+test_27_air_descent,not_position_replies,0,0,count,"the moteus restarting mid-descent (its watchdog tripping on a stalled loop). sensing.cpp ignores the current for CONTACT_SETTLE_SEC after each"
+test_27_air_descent,max_reply_gap_ms,,30,ms,"3 command periods, as test_22_moteus"
+test_27_air_descent,return_s,,5,s,"back to the top at RETRACT_VELOCITY_MPS (8 cm/s): about 2.2 s"

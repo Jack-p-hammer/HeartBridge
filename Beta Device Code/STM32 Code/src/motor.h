@@ -13,7 +13,11 @@
 namespace motor {
 
 constexpr int CONTROLLER_ID = 1;  // The ID of the moteus-x1 controller on the CAN bus
-constexpr uint32_t COMMAND_PERIOD_MS = 10;  // 100 Hz, well under the moteus's ~0.1 s watchdog timeout
+constexpr uint32_t COMMAND_PERIOD_MS = 10;  // 100 Hz, well under MOTOR_WATCHDOG_MS
+// The moteus's watchdog: with no command for this long it latches MODE_POSITION_TIMEOUT and stops, and the next command
+// after the stop starts the motion again from rest. Its servo.default_timeout_s, assumed left at the moteus's 0.1 s
+// default. TODO: check against the moteus's config. Nothing in the main loop may block for this long
+constexpr uint32_t MOTOR_WATCHDOG_MS = 100;
 // Replies kept for get_states_since(), so a caller polling slower than COMMAND_PERIOD_MS (the main loop) still sees every
 // sample. 64 replies is 0.64 s at 100 Hz
 constexpr size_t STATE_HISTORY_LENGTH = 64;
@@ -45,9 +49,14 @@ constexpr float TORQUE_LIMIT_NM = MAX_PLUNGER_FORCE_N * MOTOR_TORQUE_NM_PER_N;
 // shove's averaging)
 constexpr float COMPRESSIONS_PER_MIN = 110.0f;
 
+// moteus modes, as reported in each reply
+constexpr int MODE_FAULT = 1;  // the moteus has faulted (MotorState::fault says why) and stopped driving the motor
+constexpr int MODE_POSITION = 10;  // following position commands: the only mode the motor counts as responding in
+constexpr int MODE_POSITION_TIMEOUT = 11;  // latched when its watchdog sees no command for ~0.1 s, ignores commands until a stop
+
 // Values from one moteus reply
 struct MotorState {
-    int mode = 0;               // moteus mode, see MODE_* in motor.cpp
+    int mode = 0;               // moteus mode, see MODE_* above
     int fault = 0;              // moteus fault code, meaningful in fault mode
     float position = 0.0f;      // rotations
     float velocity = 0.0f;      // rotations per second

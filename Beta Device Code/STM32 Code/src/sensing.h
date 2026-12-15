@@ -22,10 +22,11 @@
 #include "Enums/error_codes.h"
 #include "Enums/control_modes.h"
 
-// TEMPORARY: 1 leaves IMU U6 out (sensing.cpp's IMU_SKIPPED), set in platformio.ini while U6 doesn't answer on the
-// bench. Unset, both IMUs are used
-#ifndef SKIP_IMU_U6
-#define SKIP_IMU_U6 0
+// BENCH ONLY: 1 turns the IMUs off (sensing.cpp's IMUS_ENABLED), set in platformio.ini. They're never started or read,
+// so there's no startup leveling and no tilt or shove check (no kneel failure), and I2C3 carries only the PMM35's and
+// battery's SMBus traffic. Unset, both IMUs are used
+#ifndef SKIP_IMUS
+#define SKIP_IMUS 0
 #endif
 
 namespace sensing {
@@ -38,7 +39,7 @@ ErrorCode init_i2c3_bus();
 // Start both IMUs, level their device axes to gravity (sensing.cpp's Startup Leveling: the device must stand vertical
 // and at rest, about half a second), and take the rotary encoder's startup (absolute zero) position. Call after
 // motor::init(), init_i2c3_bus() and pmm::init(). Returns NORMAL_OPERATION if every sensor came up and the device was
-// vertical and still, ERROR_INIT_FAILURE otherwise
+// vertical and still, ERROR_INIT_FAILURE otherwise. With SKIP_IMUS, only the rotary encoder: the IMUs aren't touched
 ErrorCode init_sensors();
 
 // Read and validate sensor readings for control mode-appropriate limits. Returns NORMAL_OPERATION if readings are

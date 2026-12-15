@@ -81,6 +81,23 @@ void test_init_i2c3_bus_starts_it_within_the_pmms_clock() {
     }
 }
 
+void test_wire_blocks_i2c3_inside_the_motor_watchdog_without_cutting_short_a_stretched_call() {
+    // From the hardware, not sensing.cpp: the core's Wire waits 100 ms a call by default; an SMBus slave may stretch
+    // the clock 25 ms in one message (SMBus 2.0 tLOW:SEXT); the longest call is 7 bytes of 9 clocks at 50 kHz; the
+    // moteus's watchdog defaults to 0.1 s (servo.default_timeout_s); a transaction that goes through is two calls
+    constexpr uint32_t WIRE_DEFAULT_TIMEOUT_MS = 100;
+    constexpr float SMBUS_STRETCH_MS = 25.0f;
+    constexpr float LONGEST_CALL_MS = 7 * 9 * 1000.0f / 50000.0f;
+    constexpr uint32_t MOTEUS_DEFAULT_WATCHDOG_MS = 100;
+    const uint32_t timeout_ms = sensing::I2C3_WIRE_TIMEOUT_MS;
+    TEST_ASSERT_EQUAL_UINT32(I2C_TIMEOUT_TICK, timeout_ms);  // the macro the core's Wire reads
+    TEST_ASSERT_LESS_THAN_UINT32(WIRE_DEFAULT_TIMEOUT_MS, timeout_ms);
+    TEST_ASSERT_TRUE(timeout_ms > SMBUS_STRETCH_MS + LONGEST_CALL_MS);
+    TEST_ASSERT_EQUAL_UINT32(MOTEUS_DEFAULT_WATCHDOG_MS, motor::MOTOR_WATCHDOG_MS);
+    TEST_ASSERT_LESS_THAN_UINT32(MOTEUS_DEFAULT_WATCHDOG_MS, 2 * timeout_ms + motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_EQUAL_UINT32(50000, sensing::IMU_I2C_CLOCK_HZ);  // LONGEST_CALL_MS's clock
+}
+
 void test_init_sensors_starts_both_imus_and_captures_absolute_zero() {
     fake::moteus.position = 4.25f;
     init_motor_following();
@@ -968,6 +985,54 @@ void test_chest_contact_stays_reported_until_detection_restarts() {
     TEST_ASSERT_FALSE(sensing::_contact_baseline_a.has_value());
 }
 
+void test_chest_contact_ignores_a_motor_restart_after_the_baseline() {
+    // A stalled main loop trips the moteus's watchdog: it replies in position timeout until motor.cpp's stop, and the
+    // next command starts the descent again from rest, with a current spike
+    start_descent_with_baseline(1.0f);
+    run_current(1.0f, 200);
+    fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
+    const uint32_t restart_ms = fake::now_ms;
+    run_current(3.0f, 150);
+    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "the motor restarted"));
+    // Still ignored once the restart's replies have left the motor's history, while the spike's are still in it
+    const uint32_t history_ms = motor::STATE_HISTORY_LENGTH * motor::COMMAND_PERIOD_MS;
+    run_current(1.0f, restart_ms + history_ms + 60 - fake::now_ms);
+    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    // The baseline is kept, and a spike after the settling counts
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, *sensing::_contact_baseline_a);
+    run_current(3.0f, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "the motor restarted"));
+}
+
+void test_chest_contact_starts_over_after_a_motor_restart_before_the_baseline() {
+    start_descent(20.0f);
+    run_current(1.0f, 200);  // into the baseline window
+    fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
+    run_current(5.0f, 100);  // the restart's spike
+    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    // The settling and the baseline window again, from the restart: neither the 1 A before it nor the spike counts
+    run_current(2.0f, uint32_t((sensing::CONTACT_SETTLE_SEC + sensing::CONTACT_BASELINE_SEC) * 1000.0f));
+    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.0f, *sensing::_contact_baseline_a);
+    run_current(2.0f + sensing::CONTACT_THRESHOLD_A + 0.1f, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+}
+
+void test_chest_contact_spike_run_restarts_after_a_motor_restart() {
+    // Samples over the threshold on either side of the restart's settling don't add up to a run
+    start_descent_with_baseline(1.0f);
+    const float over = 1.0f + sensing::CONTACT_THRESHOLD_A + 0.1f;
+    run_current(over, (sensing::CONTACT_SPIKE_SAMPLES - 1) * motor::COMMAND_PERIOD_MS);
+    fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
+    run_current(over, uint32_t(sensing::CONTACT_SETTLE_SEC * 1000.0f) + 3 * motor::COMMAND_PERIOD_MS);
+    // Just after the settling: still short of a run
+    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    run_current(over, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+}
+
 void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure() {
     start_descent_with_baseline(1.0f);
     run_current(3.0f, 100);
@@ -1086,6 +1151,7 @@ void test_check_hinges_is_a_placeholder_that_passes() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_init_i2c3_bus_starts_it_within_the_pmms_clock);
+    RUN_TEST(test_wire_blocks_i2c3_inside_the_motor_watchdog_without_cutting_short_a_stretched_call);
     RUN_TEST(test_init_sensors_starts_both_imus_and_captures_absolute_zero);
     RUN_TEST(test_imu_rates_are_faster_than_the_main_loop_tick_and_the_sflps_one_it_runs_at);
     RUN_TEST(test_init_sensors_fails_when_an_imu_is_missing);
@@ -1143,6 +1209,9 @@ int main() {
     RUN_TEST(test_chest_contact_only_counts_samples_after_detection_starts);
     RUN_TEST(test_chest_contact_never_detected_without_a_baseline);
     RUN_TEST(test_chest_contact_stays_reported_until_detection_restarts);
+    RUN_TEST(test_chest_contact_ignores_a_motor_restart_after_the_baseline);
+    RUN_TEST(test_chest_contact_starts_over_after_a_motor_restart_before_the_baseline);
+    RUN_TEST(test_chest_contact_spike_run_restarts_after_a_motor_restart);
     RUN_TEST(test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure);
     RUN_TEST(test_zero_position_captures_the_current_position);
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);

@@ -7,7 +7,7 @@
 // - failed transactions: Wire reports them. Each is sorted by the I2C peripheral's error bits (from Wire's HAL
 //   handle): lost arbitration (another master won the bus: the PMM35 and the battery are bus masters too, pmm.h), a
 //   bus error (a START or STOP where none belongs: a glitch on SCL or SDA), a NACK, or a timeout (Wire waited its
-//   100 ms). Each one printed also gives the BUSY flag and the two lines' levels just after it
+//   I2C_TIMEOUT_TICK). Each one printed also gives the BUSY flag and the two lines' levels just after it
 // - bad data: the transaction succeeded but what came back can't be real. A game rotation vector whose half floats
 //   are NaN or infinite, or longer than a unit quaternion's (i, j, k); a FIFO tag other than the game rotation vector,
 //   the only thing batched; an accelerometer reading far from 1 g with the board still
@@ -19,7 +19,8 @@
 //   if SDA is held low). Which step worked is counted. If neither does, the phase ends there
 // Set-up first checks that each IMU answers its WHO_AM_I: the library's set-up calls report OK whatever Wire returns,
 // so a silent IMU would otherwise only show as a NACK on every tick. An IMU marked skipped in _imus is left out of
-// everything (TEMPORARY: U6 while platformio.ini sets SKIP_IMU_U6).
+// everything: both while platformio.ini sets SKIP_IMUS (sensing.h), as the firmware leaves them out. Then the polled
+// phase soaks the PMM's SMBus alone (its errors still fail it), and the unpolled phase, with nothing to read, is ignored.
 // Twice, PHASE_MS each: with pmm::update() polling the PMM as the main loop does, then without it (the PMM35 and the
 // battery still talk to each other). Each failure's time and kind is printed, up to MAX_PRINTS_PER_KIND of each kind
 // (so a flood of one kind can't hide the others), with the time since this side's last PMM transaction while polling.
@@ -76,7 +77,8 @@ constexpr uint8_t CMD_CHARGER_SPEC_INFO = 0x11;
 constexpr uint16_t CHARGER_SPEC_INFO_PMM35 = 0x0003;
 
 // A stuck bus, see the top
-constexpr uint32_t STUCK_FAILURE_MS = 50;      // a failure this slow waited out Wire's 100 ms timeout
+// A failure this slow waited out Wire's timeout (platformio.ini's [i2c3], I2C_TIMEOUT_TICK). Others take about 1 ms
+constexpr uint32_t STUCK_FAILURE_MS = I2C_TIMEOUT_TICK / 2;
 constexpr int STUCK_FAILURES_IN_A_ROW = 3;
 constexpr uint32_t SMBUS_RELEASE_MS = 40;      // SMBus devices must let go within 35 ms (PMM35 Spec 3.5, ttimeout)
 constexpr uint32_t SNAPSHOT_MS = 20;           // two clocks' worth at the PMM's slowest 10 kHz, and then some
@@ -125,9 +127,10 @@ struct Counts {
 
 LSM6DSV16XSensor _u5(&sensing::get_i2c3_bus(), LSM6DSV16X_I2C_ADD_H);
 LSM6DSV16XSensor _u6(&sensing::get_i2c3_bus(), LSM6DSV16X_I2C_ADD_L);
-// U6 is skipped as the firmware skips it: TEMPORARY, while platformio.ini sets SKIP_IMU_U6 (sensing.h)
-Imu _imus[] = {{"U5", 0x6B, &_u5, false}, {"U6", 0x6A, &_u6, SKIP_IMU_U6 != 0}};
+// Both skipped as the firmware skips them, while platformio.ini sets SKIP_IMUS (sensing.h)
+Imu _imus[] = {{"U5", 0x6B, &_u5, SKIP_IMUS != 0}, {"U6", 0x6A, &_u6, SKIP_IMUS != 0}};
 constexpr int IMU_COUNT = sizeof(_imus) / sizeof(_imus[0]);
+constexpr bool IMUS_READ = SKIP_IMUS == 0;  // whether the phases read the IMUs
 bool _set_up = false;
 uint32_t _phase_start_ms = 0;
 uint32_t _last_pmm_transaction_ms = 0;
@@ -502,7 +505,7 @@ void _judge(const Counts& counts) {
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, counts.not_freed,
                                   "I2C3 stuck, and neither waiting nor restarting Wire freed it (see the INFO lines)");
     TEST_ASSERT_TRUE_MESSAGE(counts.ticks >= MIN_TICKS, "too few ticks: the reads took longer than a tick");
-    TEST_ASSERT_TRUE_MESSAGE(counts.rotation_vectors > 0, "no good game rotation vector");
+    TEST_ASSERT_TRUE_MESSAGE(!IMUS_READ || counts.rotation_vectors > 0, "no good game rotation vector");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, counts.bad_vectors + counts.bad_tags + counts.bad_accel,
                                   "bad data from transactions Wire reported as fine (see the INFO lines)");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, counts.fifo_overruns, "an IMU's FIFO overran: the reads fell behind");
@@ -520,12 +523,14 @@ void test_set_up() {
     int skipped = 0;
     for (int index = 0; index < IMU_COUNT; index++) {
         if (_imus[index].skipped) {
-            bench::info("IMU %s skipped (TEMPORARY, see _imus)", _imus[index].name);
+            bench::info("IMU %s skipped (SKIP_IMUS, see _imus)", _imus[index].name);
             skipped++;
         }
     }
     bench::metric("imus_skipped", skipped, "count");
-    TEST_ASSERT_TRUE_MESSAGE(skipped < IMU_COUNT, "every IMU is skipped: nothing to soak");
+    if (!IMUS_READ) {
+        bench::info("The IMUs are off (SKIP_IMUS): soaking the PMM's SMBus alone");
+    }
     // Read directly: the library's calls below report OK whatever Wire returns
     for (int index = 0; index < IMU_COUNT; index++) {
         if (_imus[index].skipped) {
@@ -574,6 +579,9 @@ void test_soak_pmm_polled() {
 void test_soak_pmm_unpolled() {
     if (!_set_up) {
         TEST_IGNORE_MESSAGE("not set up, see test_set_up");
+    }
+    if (!IMUS_READ) {
+        TEST_IGNORE_MESSAGE("the IMUs are off (SKIP_IMUS): nothing on the bus to read without the PMM polled");
     }
     Counts counts;
     _run_phase("unpolled", counts, false);

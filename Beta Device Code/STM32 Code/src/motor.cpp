@@ -13,10 +13,6 @@ constexpr uint16_t STARTUP_REPLY_TIMEOUT_US = 5000;  // init()'s wait for each s
 // get_last_error() reports a motor failure once there's been no reply in MODE_POSITION for this long. Covers the normal
 // gaps: an occasional lost frame costs a cycle or two, and a stop takes a cycle or two to get back to position mode
 constexpr uint32_t MOTOR_RESPONSE_TOLERANCE_MS = 200;
-// moteus modes, as reported in each reply
-constexpr int MODE_FAULT = 1;  // the moteus has faulted (MotorState::fault says why) and stopped driving the motor
-constexpr int MODE_POSITION = 10;  // following position commands: the only mode the motor counts as responding in
-constexpr int MODE_POSITION_TIMEOUT = 11;  // latched when its watchdog sees no command for ~0.1 s, ignores commands until a stop
 
 // CAN-FD bit timing, from the 170 MHz FDCAN clock (system_clock.cpp). Both phases are 17 time quanta per bit:
 // 1 sync + 12 + 4, sampling at 76%. The data phase rate only matters for frames with bit rate switching (BRS): the

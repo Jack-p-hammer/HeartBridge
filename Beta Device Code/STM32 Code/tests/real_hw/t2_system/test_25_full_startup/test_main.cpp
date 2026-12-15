@@ -9,7 +9,9 @@
 // - RUN_MS of main.cpp's loop in WAIT: every pass services the motor, the screens and the PMM (main.cpp's _service());
 //   every LOOP_TICK_MS tick runs main's per-tick checks (actuation::check_motor(), HMI::check_screens(),
 //   pmm::get_last_error()) and WAIT's sensing::off_wall_power(). Each tick also reads the IMUs as compressions do
-//   (sensing::read_sensors()), so the IMUs and the PMM's polling share I2C3 the way they do during CPR
+//   (sensing::read_sensors()), so the IMUs and the PMM's polling share I2C3 the way they do during CPR. While
+//   platformio.ini sets SKIP_IMUS (sensing.h), the firmware never touches the IMUs and I2C3 carries only the PMM's
+//   traffic, apart from the SCL timing's one read of U5 above
 // - no errors from any of them, still on the wall, and every tick's work done within its tick
 // Nothing moves: the moteus holds still, as in WAIT.
 // With run_bench.py --screen 1 or 2 (which builds with -D BENCH_SCREEN=<n>, see screens::use_only()), the firmware
@@ -19,7 +21,8 @@
 // Needs: everything, as assembled: the moteus on the CAN-FD port, both screens on the RS485 ports (powered from their
 // USB-C power ports), the PMM35 on the PMM port with its battery and its wall supply plugged in, the buttons on their
 // ports, the lasers on the Laser port. The main board standing vertical and still, its KiCad -Y edge up (as mounted in
-// the device), within 20 degrees: init_sensors() levels the IMUs to gravity and fails otherwise. With --screen, still
+// the device), within 20 degrees: init_sensors() levels the IMUs to gravity and fails otherwise (any pose while
+// SKIP_IMUS is set). With --screen, still
 // both screens plugged in.
 #include <Arduino.h>
 #include <unity.h>

@@ -6,6 +6,7 @@
 #include <math.h>
 #include <array>
 #include <optional>
+#include <tuple>
 #include "debug_print.h"
 #include "motor.h"
 #include "pins.h"
@@ -22,13 +23,8 @@ using DeviceAxes = std::array<Vec3, 3>;  // (device_x, device_y, device_z), unit
 // Low battery threshold, against the battery's Voltage() from the PMM. TODO: Calibrate against actual battery performance
 constexpr float BATTERY_THRESHOLD_V = 25.2f;  // the RRC3570's 7S at 3.6 V per cell (full is 29.4 V)
 
-// Chest contact detection by motor current during the zeroing descent, see _chest_contact_detected(). TODO: Tune
-constexpr float CONTACT_SETTLE_SEC = 0.5f;  // seconds after the descent starts before the current is trusted (acceleration transient)
-constexpr float CONTACT_BASELINE_SEC = 0.5f;  // seconds of free-running current averaged into the baseline, after CONTACT_SETTLE_SEC
-// Amps above the baseline |q current| that counts as contact. Must stay below the current that
-// actuation's ZEROING_DESCENT_MAX_FORCE_N allows, since the current saturates there
-constexpr float CONTACT_THRESHOLD_A = 0.5f;
-constexpr int CONTACT_SPIKE_SAMPLES = 3;  // samples in a row above the threshold before it counts, rejects single-sample noise
+// Chest contact detection by motor current during the zeroing descent: its constants are in sensing.h (Chest Contact
+// Detection), see _chest_contact_detected()
 
 // Sensor limits, see check_sensor_error(). Both directions alike, since the frame works either way round
 struct SensorLimits {
@@ -176,9 +172,12 @@ float rotary_absolute_zero_position = 0.0f;  // The absolute position of rotary 
 float rotary_zero_position = 0.0f;  // The zeroed position of the rotary encoder after zeroing
 
 // Chest contact detection state, see _chest_contact_detected(). Its samples come from the motor's reply history on
-// every read, so only what outlives that history is kept here
+// every read, so only what outlives that history is kept here: the baseline, and its sum while its window is open
 std::optional<uint32_t> _descent_start_ms;  // millis() when the descent started, none while not detecting
-std::optional<float> _contact_baseline_a;  // this descent's free-running |q current|, none until its window has passed
+std::optional<float> _contact_baseline_a;  // this descent's free-running push current, none until its window has passed
+float _baseline_sum_a = 0.0f;  // push current of the baseline window's settled replies so far, summed
+int _baseline_count = 0;  // replies in _baseline_sum_a
+std::optional<uint32_t> _baseline_last_ms;  // timestamp of the newest reply _take_contact_baseline() has looked at
 uint32_t _contact_settled_ms = 0;  // millis() until which the motor is settling and its current isn't trusted
 
 // --- IMU reads ----------------------------------------------------------------------------------------------------
@@ -646,6 +645,14 @@ bool _contact_sample_settled(const motor::MotorState& state) {
     return static_cast<int32_t>(state.timestamp_ms - _contact_settled_ms) > 0;
 }
 
+// Forget the baseline and everything summed into it, for a new descent or a restart before the baseline is taken
+void _reset_contact_baseline() {
+    _contact_baseline_a.reset();
+    _baseline_sum_a = 0.0f;
+    _baseline_count = 0;
+    _baseline_last_ms.reset();
+}
+
 // Note any reply that wasn't in position mode: the moteus restarting from rest. When a stalled main loop trips its
 // watchdog (MODE_POSITION_TIMEOUT), motor.cpp clears that with a stop and the next command starts the descent again
 // from rest, with a current spike the chest didn't cause. So the motor settles again for CONTACT_SETTLE_SEC from the
@@ -668,79 +675,150 @@ void _note_motor_restarts(const motor::MotorState* states, size_t count) {
         _contact_settled_ms = restart_ms + settle_ms;
         if (!_contact_baseline_a) {
             _descent_start_ms = restart_ms;
+            _reset_contact_baseline();
         }
     }
 }
 
-// Average the free-running current into the baseline once a later sample shows its window is over: the settled
-// samples up to CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC into the descent. No samples in the window means nothing to
-// compare against: the motor not replying stops the descent as a motor failure anyway. Returns whether it's taken
+// millis() when the baseline window ends: CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC into the descent, which started at
+// descent_start_ms
+uint32_t _baseline_window_end_ms(uint32_t descent_start_ms) {
+    return descent_start_ms + static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
+}
+
+// Sum the replies not looked at yet that are settled and inside the baseline window, as push current. The sum outlives
+// the motor's reply history, which only just covers the window (one motor revolution) between two reads. Once a later
+// reply shows the window is over, takes the baseline: the sum's average. No settled reply in the window means nothing
+// to compare against: the motor not replying stops the descent as a motor failure anyway. Returns whether it's taken
 bool _take_contact_baseline(const motor::MotorState* states, size_t count) {
-    const uint32_t window_end_ms = *_descent_start_ms +
-                                   static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
-    if (count == 0 || static_cast<int32_t>(states[count - 1].timestamp_ms - window_end_ms) < 0) {
+    if (states == nullptr || !_descent_start_ms) {
         return false;
     }
-    float window_sum = 0.0f;
-    int window_count = 0;
+    const uint32_t window_end_ms = _baseline_window_end_ms(*_descent_start_ms);
+    bool window_over = false;
     for (size_t i = 0; i < count; i++) {
-        if (_contact_sample_settled(states[i]) && static_cast<int32_t>(states[i].timestamp_ms - window_end_ms) < 0) {
-            window_sum += fabsf(states[i].q_current);
-            window_count++;
+        const uint32_t timestamp_ms = states[i].timestamp_ms;
+        if (_baseline_last_ms && static_cast<int32_t>(timestamp_ms - *_baseline_last_ms) <= 0) {
+            continue;  // summed (or passed over) on an earlier read
+        }
+        _baseline_last_ms = timestamp_ms;
+        if (static_cast<int32_t>(timestamp_ms - window_end_ms) >= 0) {
+            window_over = true;
+            continue;
+        }
+        const float push_a = push_current_a(states[i].q_current, motor::BLDC_ROTATIONS_PER_M);
+        if (_contact_sample_settled(states[i]) && isfinite(push_a)) {
+            _baseline_sum_a += push_a;
+            _baseline_count++;
         }
     }
-    if (window_count == 0) {
+    if (!window_over || _baseline_count <= 0) {
         return false;
     }
-    _contact_baseline_a = window_sum / window_count;
+    _contact_baseline_a = _baseline_sum_a / static_cast<float>(_baseline_count);
+    LOG_DEBUG("Contact detection baseline: %.2f A pushing, from %d replies", *_contact_baseline_a, _baseline_count);
     return true;
 }
 
 // Whether the plunger has reached the chest during the zeroing descent. Called by read_sensors() on every ZEROING
-// read, and checks every motor sample the motor module still keeps (motor::STATE_HISTORY_LENGTH, far more than come in
-// between reads), so a spike that's over by the time of the read still counts:
+// read, and looks at every motor reply the motor module still keeps (motor::STATE_HISTORY_LENGTH, far more than come
+// in between reads), so a rise that's over by the time of the read still counts:
 // 1. Ignore the current for CONTACT_SETTLE_SEC after the descent starts, while the motor accelerates, and again after
 //    any restart (_note_motor_restarts())
-// 2. Average |q current| for the next CONTACT_BASELINE_SEC: the free-running baseline, kept once its window has passed
-// 3. Contact once |q current| exceeds the baseline by CONTACT_THRESHOLD_A for CONTACT_SPIKE_SAMPLES samples in a row
-// False before the descent (before init_contact_detection())
-bool _chest_contact_detected() {
+// 2. Average the push current over the next CONTACT_BASELINE_SEC, one motor revolution: the free-running baseline,
+//    kept once its window has passed (_take_contact_baseline())
+// 3. Contact once the push current, averaged over CONTACT_AVERAGE_REPLIES replies, is more than CONTACT_THRESHOLD_A
+//    above the baseline for CONTACT_SPIKE_SAMPLES averages in a row (find_contact())
+// Returns NORMAL_OPERATION and whether there's contact (false before init_contact_detection()), or find_contact()'s
+// INTERNAL_ERROR
+std::pair<ErrorCode, bool> _chest_contact_detected() {
     if (!_descent_start_ms) {
-        return false;
+        return {ErrorCode::NORMAL_OPERATION, false};
     }
-
-    // Every kept sample since the descent started. The current's sign depends on the motor direction, only the
-    // magnitude matters
     static motor::MotorState states[motor::STATE_HISTORY_LENGTH];
     const size_t count = motor::get_states_since(*_descent_start_ms, states, motor::STATE_HISTORY_LENGTH);
     _note_motor_restarts(states, count);
     if (!_contact_baseline_a && !_take_contact_baseline(states, count)) {
-        return false;
+        return {ErrorCode::NORMAL_OPERATION, false};
     }
 
-    const float baseline_end_s = CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC;
-    int spike_run = 0;  // samples in a row over the threshold
+    // Only settled replies past the baseline window are compared. The rest are NaN, which starts the averaging over
+    const uint32_t window_end_ms = _baseline_window_end_ms(*_descent_start_ms);
+    float push_a[motor::STATE_HISTORY_LENGTH];
     for (size_t i = 0; i < count; i++) {
-        if (!_contact_sample_settled(states[i])) {
-            spike_run = 0;
-            continue;
-        }
-        const float sample_s = (states[i].timestamp_ms - *_descent_start_ms) * SEC_PER_MS;
-        if (sample_s < baseline_end_s) {
-            continue;
-        }
-        const float current_a = fabsf(states[i].q_current);
-        spike_run = current_a - *_contact_baseline_a > CONTACT_THRESHOLD_A ? spike_run + 1 : 0;
-        if (spike_run >= CONTACT_SPIKE_SAMPLES) {
-            LOG_INFO("Chest contact: %.2f A vs baseline %.2f A, %.2f s into the descent", current_a,
-                     *_contact_baseline_a, sample_s);
-            return true;
-        }
+        const bool compared = _contact_sample_settled(states[i]) &&
+                              static_cast<int32_t>(states[i].timestamp_ms - window_end_ms) >= 0;
+        push_a[i] = compared ? push_current_a(states[i].q_current, motor::BLDC_ROTATIONS_PER_M) : NAN;
     }
-    return false;
+    ErrorCode error = ErrorCode::NORMAL_OPERATION;
+    std::optional<ContactFound> found;
+    std::tie(error, found) = find_contact(push_a, count, *_contact_baseline_a, CONTACT_SETTINGS);
+    if (error != ErrorCode::NORMAL_OPERATION || !found) {
+        return {error, false};
+    }
+    if (found->index >= count) {
+        return {ErrorCode::INTERNAL_ERROR, false};  // find_contact() points past what it was given
+    }
+    const uint32_t found_ms = states[found->index].timestamp_ms - *_descent_start_ms;
+    LOG_INFO("Chest contact: %.2f A pushing (averaged) vs baseline %.2f A, %.2f s into the descent", found->average_a,
+             *_contact_baseline_a, static_cast<float>(found_ms) * SEC_PER_MS);
+    return {ErrorCode::NORMAL_OPERATION, true};
 }
 
 }  // namespace
+
+
+float push_current_a(float q_current_a, float rotations_per_m) {
+    if (!isfinite(q_current_a) || !isfinite(rotations_per_m) || rotations_per_m == 0.0f) {
+        return NAN;
+    }
+    return rotations_per_m < 0.0f ? -q_current_a : q_current_a;
+}
+
+
+std::pair<ErrorCode, std::optional<ContactFound>> find_contact(const float* push_a, size_t count, float baseline_a,
+                                                               const ContactSettings& settings) {
+    const bool valid = push_a != nullptr && isfinite(baseline_a) && isfinite(settings.threshold_a) &&
+                       settings.threshold_a > 0.0f && settings.average_replies >= 1 &&
+                       settings.average_replies <= CONTACT_AVERAGE_MAX_REPLIES && settings.spike_samples >= 1;
+    if (!valid) {
+        LOG_ERROR("find_contact(): invalid arguments (baseline %f A, threshold %f A, %d replies, %d in a row)",
+                  baseline_a, settings.threshold_a, settings.average_replies, settings.spike_samples);
+        return {ErrorCode::INTERNAL_ERROR, std::nullopt};
+    }
+    float window[CONTACT_AVERAGE_MAX_REPLIES] = {};
+    int next = 0;    // where the next value goes in window
+    int filled = 0;  // values in window since the averaging last started over, up to settings.average_replies
+    int run = 0;     // averages in a row over the threshold
+    for (size_t i = 0; i < count; i++) {
+        if (!isfinite(push_a[i])) {
+            filled = 0;
+            run = 0;
+            continue;
+        }
+        window[next] = push_a[i];
+        next = (next + 1) % settings.average_replies;
+        filled = filled < settings.average_replies ? filled + 1 : filled;
+        if (filled < settings.average_replies) {
+            continue;
+        }
+        float sum_a = 0.0f;
+        for (int k = 0; k < settings.average_replies; k++) {
+            sum_a += window[k];
+        }
+        const float average_a = sum_a / static_cast<float>(settings.average_replies);
+        if (!isfinite(average_a)) {  // finite values too big to add up: not a current the moteus can report
+            filled = 0;
+            run = 0;
+            continue;
+        }
+        run = average_a - baseline_a > settings.threshold_a ? run + 1 : 0;
+        if (run >= settings.spike_samples) {
+            return {ErrorCode::NORMAL_OPERATION, ContactFound{i, average_a}};
+        }
+    }
+    return {ErrorCode::NORMAL_OPERATION, std::nullopt};
+}
 
 
 ErrorCode init_i2c3_bus() {
@@ -822,9 +900,17 @@ ErrorCode read_sensors(ControlMode control_mode) {
     }
 
     // Zeroing case: chest contact finishes zeroing
-    if (control_mode == ControlMode::ZEROING && _chest_contact_detected()) {
-        LOG_INFO("Zeroing complete: chest contact detected");
-        return ErrorCode::ZEROING_FINISHED;
+    if (control_mode == ControlMode::ZEROING) {
+        bool contact = false;
+        ErrorCode contact_error = ErrorCode::NORMAL_OPERATION;
+        std::tie(contact_error, contact) = _chest_contact_detected();
+        if (contact_error != ErrorCode::NORMAL_OPERATION) {
+            return contact_error;
+        }
+        if (contact) {
+            LOG_INFO("Zeroing complete: chest contact detected");
+            return ErrorCode::ZEROING_FINISHED;
+        }
     }
 
     return ErrorCode::NORMAL_OPERATION;
@@ -886,7 +972,7 @@ ErrorCode check_hinges() {
 
 void init_contact_detection() {
     _descent_start_ms = millis();  // only replies from after the descent started count
-    _contact_baseline_a.reset();
+    _reset_contact_baseline();
     _contact_settled_ms = *_descent_start_ms + static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
     LOG_DEBUG("Chest contact detection started");
 }

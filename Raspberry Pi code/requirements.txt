@@ -5,3 +5,4 @@ moteus
 adafruit-blinka
 adafruit-circuitpython-vl53l0x
 adafruit-circuitpython-bno08x
+matplotlib>=3.7

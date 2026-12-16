@@ -533,15 +533,17 @@ void test_main_wait_redraws_the_voltage_only_when_the_shown_tenth_changes() {
     TEST_ASSERT_TRUE(voltage_draws() == expected);
 }
 
-void test_main_wait_next_waits_for_audio() {
-    // The last prompt (e.g. PAUSE's, before a reset) never finishes: Next stays off and the voltage hidden
+void test_main_wait_next_doesnt_wait_for_audio() {
+    // WAIT has no prompt of its own: Next works from its first tick, even while the last prompt (e.g. PAUSE's, before
+    // a reset) never finishes
     fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     fake::modules.audio_finished = [] { return false; };
-    cascade();
-    run_ticks(20);
+    fake::modules.next_button_pressed = pressed_on_read(1);
+    run_ticks(3);
     assert_states({"INIT_STARTUP", "WAIT"});
-    TEST_ASSERT_FALSE(entered("HMI::enable_next_button"));
-    TEST_ASSERT_TRUE(voltage_draws().empty());
+    TEST_ASSERT_TRUE(call_index("HMI::clear_screen") < call_index("HMI::enable_next_button"));
+    const std::vector<std::string> expected = {"27.0"};
+    TEST_ASSERT_TRUE(voltage_draws() == expected);
 }
 
 void test_main_wait_leaves_on_coming_off_the_wall_before_reading_next() {
@@ -1248,7 +1250,7 @@ int main() {
     RUN_TEST(test_main_wait_stays_while_on_the_wall_whatever_the_buttons_do);
     RUN_TEST(test_main_wait_next_toggles_the_battery_voltage);
     RUN_TEST(test_main_wait_redraws_the_voltage_only_when_the_shown_tenth_changes);
-    RUN_TEST(test_main_wait_next_waits_for_audio);
+    RUN_TEST(test_main_wait_next_doesnt_wait_for_audio);
     RUN_TEST(test_main_wait_leaves_on_coming_off_the_wall_before_reading_next);
     RUN_TEST(test_main_wait_entry_hides_the_voltage);
     RUN_TEST(test_main_wait_voltage_failures_route_to_abort);

@@ -17,7 +17,7 @@
 // - every reply printed as a TRACE line, which run_bench.py saves as its own CSV next to the results
 // - the operator confirms the plunger went down as far as the firmware thinks, and came back up: the motor direction
 //   (motor.h's BLDC_GEAR_RATIO sign) and the ball screw lead (BALL_SCREW_LEAD_M, a placeholder)
-// The plunger MOVES, about 15 cm down at the zeroing speed and back at 4x that.
+// The plunger MOVES, about 18 cm down at the zeroing speed and back at 4x that.
 //
 // Needs: the moteus on the CAN-FD port, powered, driving the ball screw, with the plunger at the top of its travel and
 // nothing under it. The main board standing vertical and still, its KiCad -Y edge up (as mounted in the device), within
@@ -50,10 +50,10 @@ constexpr float TRAVEL_LIMIT_M = actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M;
 constexpr uint32_t MOTOR_SETTLE_MS = 200;        // after set-up, for the moteus to go from stopped to position mode
 constexpr uint32_t DESCENT_DEADLINE_MS = 30000;  // zeroing's own timeout is 13 s; this only bounds the false contacts
 constexpr int MAX_FALSE_CONTACTS = 10;           // past this the detection trips all the time: stop, the trace says why
-constexpr uint32_t RETRACT_DEADLINE_MS = 15000;  // 15 cm at 8 cm/s takes about 1.9 s
+constexpr uint32_t RETRACT_DEADLINE_MS = 15000;  // 18 cm at 8 cm/s takes about 2.3 s
 constexpr uint32_t STOP_MS = 100;                // for request_stop_sequence()'s stop to go out and be answered
 constexpr uint32_t PROMPT_TIMEOUT_MS = 120000;
-// Every reply of the descent: 100 a second, so 1100 is 11 s, against the 7.7 s from the top to the travel limit. 8
+// Every reply of the descent: 100 a second, so 1100 is 11 s, against the 8.9 s from the top to the travel limit. 8
 // bytes each: with the firmware, that leaves about 4 KB of the G431's 32 KB of RAM for the stack
 constexpr size_t MAX_SAMPLES = 1100;
 constexpr int MAX_DESCENTS = MAX_FALSE_CONTACTS + 1;

@@ -363,9 +363,8 @@ void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
 // --- Compression waveform ---
 
 void test_compression_travel_and_aha_rate() {
-    // Plunger travel, not chest depth: over the AHA's 6 cm, to make up for padding and flex. Only a manikin can check
-    // the chest's depth
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 7.5f, actuation::COMPRESSION_DEPTH_CM);
+    // Plunger travel, not chest depth: 2 in, the AHA's adult minimum. Only a manikin can check the chest's depth
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 5.08f, actuation::COMPRESSION_DEPTH_CM);
     TEST_ASSERT_TRUE(motor::COMPRESSIONS_PER_MIN >= 100.0f && motor::COMPRESSIONS_PER_MIN <= 120.0f);
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 60.0f / motor::COMPRESSIONS_PER_MIN, 2.0f * actuation::STROKE_SEC);
 }

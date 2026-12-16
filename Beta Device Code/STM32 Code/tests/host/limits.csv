@@ -209,8 +209,8 @@ test_26_i2c3_soak,unpolled_freed_by_waiting,,,count,waiting out the SMBus 35 ms 
 test_26_i2c3_soak,unpolled_freed_by_restart,,,count,restarting Wire freed it
 test_26_i2c3_soak,unpolled_not_freed,0,0,count,neither freed it: the phase ended there
 test_27_air_descent,false_contacts,0,0,count,"chest contact found in air: sensing.cpp's detection (CONTACT_*, sensing.h) tripped with nothing under the plunger"
-test_27_air_descent,descent_s,,,s,"recorded: about 7.7 s from the top to the travel limit at 2 cm/s, longer with false contacts"
-test_27_air_descent,travel_reached_m,0.1536,0.165,m,"actuation.h's ZEROING_PLUNGER_TRAVEL_LIMIT_M (9 in less the 7.5 cm compression), plus a tick's descent and the stop. Less: zeroing timed out first"
+test_27_air_descent,descent_s,,,s,"recorded: about 8.9 s from the top to the travel limit at 2 cm/s, longer with false contacts"
+test_27_air_descent,travel_reached_m,0.1778,0.19,m,"actuation.h's ZEROING_PLUNGER_TRAVEL_LIMIT_M (9 in less the 2 in compression), plus a tick's descent and the stop. Less: zeroing timed out first"
 test_27_air_descent,max_tick_work_us,,50000,us,main.cpp's LOOP_TICK_MS
 test_27_air_descent,trace_samples,,,count,"recorded: a reply every 10 ms"
 test_27_air_descent,trace_truncated,0,0,bit,
@@ -223,12 +223,12 @@ test_27_air_descent,velocity_mean_mps,0.018,0.022,m/s,"motor.h's ZEROING_DESCENT
 test_27_air_descent,velocity_min_mps,,,m/s,"recorded: a dip shows the screw binding somewhere down the travel"
 test_27_air_descent,not_position_replies,0,0,count,"the moteus restarting mid-descent (its watchdog tripping on a stalled loop). sensing.cpp ignores the current for CONTACT_SETTLE_SEC after each"
 test_27_air_descent,max_reply_gap_ms,,30,ms,"3 command periods, as test_22_moteus"
-test_27_air_descent,return_s,,5,s,"back to the top at RETRACT_VELOCITY_MPS (8 cm/s): about 1.9 s"
+test_27_air_descent,return_s,,5,s,"back to the top at RETRACT_VELOCITY_MPS (8 cm/s): about 2.3 s"
 test_28_zeroing_contact,contact_found,1,1,bit,"zeroing() reported chest contact (ZEROING_FINISHED). 0: it ended at the travel limit, its timeout, an error, or the test stopped it (stalled_without_contact)"
 test_28_zeroing_contact,stalled_without_contact,0,0,bit,"the plunger pressed on the object for STALL_MS (0.5 s) without contact: the push current at the 50 N zeroing cap doesn't get CONTACT_THRESHOLD_A above baseline_a"
 test_28_zeroing_contact,contact_in_air,0,0,bit,"contact found before the plunger touched anything (never slowed under half the zeroing speed)"
 test_28_zeroing_contact,descent_s,,,s,"recorded: from the top to contact, at 2 cm/s"
-test_28_zeroing_contact,contact_travel_m,,0.1536,m,"recorded: where the descent stopped, below the top. Up to actuation.h's ZEROING_PLUNGER_TRAVEL_LIMIT_M"
+test_28_zeroing_contact,contact_travel_m,,0.1778,m,"recorded: where the descent stopped, below the top. Up to actuation.h's ZEROING_PLUNGER_TRAVEL_LIMIT_M"
 test_28_zeroing_contact,touch_travel_m,,,m,"recorded: where the plunger first slowed under half the zeroing speed for 5 replies: the object's top"
 test_28_zeroing_contact,past_touch_mm,,5,mm,"how far the plunger went on after touching before contact was found. A soft object (foam, a manikin) gives more"
 test_28_zeroing_contact,pressed_s,,0.5,s,"from the touch to contact found. The detection needs about 0.17 s once the current rises"

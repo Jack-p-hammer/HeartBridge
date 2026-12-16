@@ -16,10 +16,10 @@
 
 namespace actuation {
 
-// Plunger travel of each compression, in cm. More than the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in), to make up
-// for padding and flex taking up some of the travel before the chest moves. How much they take up hasn't been measured.
-// TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
-constexpr float COMPRESSION_DEPTH_CM = 7.5f;
+// Plunger travel of each compression, in cm: 2 in, the bottom of the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in).
+// Padding and flex take up some of the travel before the chest moves, so the chest moves less than this. How much less
+// hasn't been measured. TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
+constexpr float COMPRESSION_DEPTH_CM = 5.08f;
 
 // Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
 // it. Reaching it without contact fails the descent (overextension). Here so the tests use the firmware's own limit

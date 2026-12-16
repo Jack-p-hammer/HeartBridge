@@ -43,6 +43,7 @@ The code and hardware in this repo are for a CPR device. All code follows these 
 6. **Check return values and parameters.** Every caller checks the return value of each non-void function it calls, and every function checks that each parameter from its caller is valid. This is currently done through `ErrorCode` (`error_codes.h` in C++).
 7. **Restrict pointers.** Use no more than one level of dereference. Don't hide pointer dereferences in macros or typedefs. Function pointers aren't allowed.
 8. **Compile with all warnings on.** From the first day of development, compile all code with every compiler warning enabled at the most pedantic setting available. All code must compile without warnings.
+9. All loops must have a fixed upper-bound. It must be trivially possible for a checking tool to prove statically that a preset upper-bound on the number of iterations of a loop cannot be exceeded. If the loop-bound cannot be proven statically, the rule is considered violated. The only exception is the loop wrapping the main state machine.
 
 ## Code structure
 

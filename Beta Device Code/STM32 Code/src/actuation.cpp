@@ -10,16 +10,12 @@
 namespace actuation {
 namespace {
 
-using motor::BALL_SCREW_TRAVEL_M;
 using motor::BLDC_ROTATIONS_PER_M;
 using motor::ZEROING_DESCENT_VELOCITY_MPS;
 
 constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigned differences, so they work across wrapping
 
-// Plunger travel of each compression, in cm. More than the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in), to make up
-// for padding and flex taking up some of the travel before the chest moves. How much they take up hasn't been measured.
-// TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
-constexpr float COMPRESSION_DEPTH_CM = 7.5f;
+// COMPRESSION_DEPTH_CM: see actuation.h
 constexpr float STROKE_SEC = 60.0f / motor::COMPRESSIONS_PER_MIN / 2.0f;  // time for one stroke in one direction, half a compression
 // The moteus is only sent the extreme of the current stroke (bottom, then top), with speed and acceleration capped, so
 // each stroke speeds up, cruises and slows down to stop at the extreme. A third of STROKE_SEC each needs caps of
@@ -28,19 +24,15 @@ constexpr float COMPRESSION_SPEED_MPS = 1.5f * (COMPRESSION_DEPTH_CM / 100.0f) /
 constexpr float COMPRESSION_ACCEL_MPS2 = 4.5f * (COMPRESSION_DEPTH_CM / 100.0f) / (STROKE_SEC * STROKE_SEC);  // acceleration cap, meters per second squared
 
 // --- Zeroing (see zeroing()) ---
-// The plunger starts at the top of the ball screw and descends until sensing sees the motor current spike on chest
+// The plunger starts at the top of the ball screw and descends until sensing sees the motor current rise on chest
 // contact, at motor::ZEROING_DESCENT_VELOCITY_MPS
 // Force cap while descending, well under motor::MAX_PLUNGER_FORCE_N since only contact is looked for. The q current
-// saturates at the torque this allows, so sensing's CONTACT_THRESHOLD_A must stay below that current. TODO: Tune
+// saturates at the torque this allows, so sensing's baseline plus CONTACT_THRESHOLD_A must stay below that current.
+// TODO: Tune
 constexpr float ZEROING_DESCENT_MAX_FORCE_N = 50.0f;  // newtons
-// Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
-// it. Reaching it without contact fails the descent (overextension)
-constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
+// ZEROING_PLUNGER_TRAVEL_LIMIT_M (the deepest the chest may be found): see actuation.h
 // 1.5x the time for the longest descent, from the top to ZEROING_PLUNGER_TRAVEL_LIMIT_M, for the accel ramp
 constexpr float ZEROING_TIMEOUT_SEC = 1.5f * ZEROING_PLUNGER_TRAVEL_LIMIT_M / ZEROING_DESCENT_VELOCITY_MPS;
-
-static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
-              "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
 
 // Meters from the top of the ball screw that retract_plunger() counts as home
 constexpr float PLUNGER_HOME_TOLERANCE_M = 0.002f;  // TODO: Tune

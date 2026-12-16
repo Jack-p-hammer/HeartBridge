@@ -77,7 +77,7 @@ void spike_after_baseline() {
     sensing::_contact_settled_ms = *sensing::_descent_start_ms + sec_to_ms(sensing::CONTACT_SETTLE_SEC);
     sensing::_contact_baseline_a = FREE_RUNNING_A;
     fake::moteus.q_current = PRESSING_A;
-    run_motor_ms((sensing::CONTACT_SPIKE_SAMPLES + 1) * COMMAND_PERIOD_MS);
+    run_motor_ms((sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES + 1) * COMMAND_PERIOD_MS);
 }
 
 // Compressions set up: zeroed with the plunger zero_travel_m down the ball screw
@@ -261,11 +261,31 @@ void test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end() {
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, stopped_m + DEPTH_M, plunger_travel_m(motor::_target.position));
 }
 
+void test_zeroing_finds_the_chest_through_the_measured_ripple_end_to_end() {
+    // As above, with the free-running current rippling as test_27_air_descent measured it in air (and 20% more): no
+    // false contact on the way down, and the chest found within the averaging's extra millimeter
+    for (const float ripple_a : {0.7f, 0.84f}) {
+        setUp();
+        const float chest_m = 0.10f;
+        init_rig();
+        ErrorCode result = ErrorCode::NORMAL_OPERATION;
+        uint32_t ticks = 0;
+        for (; ticks < 1000 && result == ErrorCode::NORMAL_OPERATION; ticks++) {
+            run_plant_ms(TICK_MS, chest_m, ripple_a);
+            result = actuation::zeroing();
+        }
+        TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, result);
+        const float stopped_m = plunger_travel_m(motor::get_rotary_position());
+        TEST_ASSERT_TRUE(stopped_m >= chest_m);
+        TEST_ASSERT_TRUE(stopped_m <= chest_m + 0.003f);
+    }
+}
+
 void test_zeroing_restart_clears_earlier_contact() {
     init_rig();
     plunger_at(0.03f);
     spike_after_baseline();
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    TEST_ASSERT_TRUE(sensing::_chest_contact_detected().second);
 
     actuation::init_zeroing();
     fake::moteus.q_current = PRESSING_A;  // still high, but inside the new descent's settling time
@@ -343,9 +363,8 @@ void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
 // --- Compression waveform ---
 
 void test_compression_travel_and_aha_rate() {
-    // Plunger travel, not chest depth: over the AHA's 6 cm, to make up for padding and flex. Only a manikin can check
-    // the chest's depth
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 7.5f, actuation::COMPRESSION_DEPTH_CM);
+    // Plunger travel, not chest depth: 2 in, the AHA's adult minimum. Only a manikin can check the chest's depth
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 5.08f, actuation::COMPRESSION_DEPTH_CM);
     TEST_ASSERT_TRUE(motor::COMPRESSIONS_PER_MIN >= 100.0f && motor::COMPRESSIONS_PER_MIN <= 120.0f);
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 60.0f / motor::COMPRESSIONS_PER_MIN, 2.0f * actuation::STROKE_SEC);
 }
@@ -637,6 +656,7 @@ int main() {
     RUN_TEST(test_zeroing_limits_come_from_ball_screw_and_compression_constants);
     RUN_TEST(test_zeroing_finishes_and_holds_plunger_on_chest_contact);
     RUN_TEST(test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end);
+    RUN_TEST(test_zeroing_finds_the_chest_through_the_measured_ripple_end_to_end);
     RUN_TEST(test_zeroing_restart_clears_earlier_contact);
     RUN_TEST(test_zeroing_times_out_and_holds);
     RUN_TEST(test_zeroing_motor_error_stops_and_is_a_motor_failure);

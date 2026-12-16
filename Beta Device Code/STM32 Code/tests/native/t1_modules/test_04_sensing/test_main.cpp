@@ -1140,10 +1140,12 @@ void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_f
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::read_sensors(ControlMode::COMPRESSIONS));
     TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, sensing::read_sensors(ControlMode::ZEROING));
 
-    // Tipped past the limit too: the kneel failure wins, so contact on the same read can't hide it
+    // Tipped past the limit too: an enforced kneel failure wins, so contact on the same read can't hide it. While the
+    // checks only print, the contact goes through
     take_tilt_baseline(ControlMode::COMPRESSIONS);
     set_tilt(sensing::zeroing_limits.tilt_deg + 5.0f);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_KNEEL_FAILURE, sensing::read_sensors(ControlMode::ZEROING));
+    TEST_ASSERT_ERROR(sensing::KNEEL_FAILURE_ENFORCED ? KNEEL : ErrorCode::ZEROING_FINISHED,
+                      sensing::read_sensors(ControlMode::ZEROING));
     TEST_ASSERT_TRUE(sensing::_imu_states[0].tilt_check_failing);
 }
 

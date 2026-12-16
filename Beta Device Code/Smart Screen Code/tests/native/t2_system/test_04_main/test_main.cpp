@@ -158,8 +158,8 @@ void test_without_rs485_it_says_so_and_still_runs_the_audio() {
 
 void test_a_session_like_the_mcus_never_lets_the_prompt_run_dry_while_images_draw() {
     // The real files, as the MCU commands them in a CPR session: a prompt on loop, a new image every 300 ms (faster
-    // than the MCU changes them), the timer each second. Each IMG takes IMG_MS in which the audio plays on. Both the
-    // 24 kHz prompts' 341 ms buffer and kneelFailure.wav's 186 ms (44.1 kHz) must outlast it
+    // than the MCU changes them), the timer each second. Each IMG takes IMG_MS in which the audio plays on. The 22.05 kHz
+    // prompts' 371 ms buffer must outlast it
     const char* const images[] = {"compressions.jpg", "paused.jpg", "abort.jpg", "StartUp.jpg"};
     for (const char* prompt : {"compressions.wav", "kneelFailure.wav"}) {
         setUp();

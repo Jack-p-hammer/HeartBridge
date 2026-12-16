@@ -1116,6 +1116,41 @@ void test_battery_check_without_a_battery_reading_is_a_battery_failure() {
     TEST_ASSERT_ERROR(ErrorCode::ERROR_BATTERY_NO_REPLY, sensing::battery_check());
 }
 
+void test_get_battery_voltage_follows_the_batterys_reading_through_the_pmm() {
+    // Not the moteus's voltage
+    fake::moteus.voltage = 10.0f;
+    init_motor_following();
+    init_pmm_with_battery_at(27.0f);
+    std::pair<ErrorCode, float> result = sensing::get_battery_voltage();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 27.0f, result.second);
+
+    // A new reading, once the PMM polls it (well inside VALUE_STALE_MS)
+    fake::smbus.words[pmm35::BATTERY][pmm35::BATTERY_VOLTAGE] = 26480;
+    run_pmm_ms(pmm::VALUE_STALE_MS / 2);
+    result = sensing::get_battery_voltage();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 26.48f, result.second);
+}
+
+void test_get_battery_voltage_without_a_battery_reading_is_a_battery_failure() {
+    // Before pmm::init()
+    set_healthy_pmm();
+    std::pair<ErrorCode, float> result = sensing::get_battery_voltage();
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_BATTERY_NO_REPLY, result.first);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, result.second);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Battery voltage unknown"));
+
+    // The battery gone silent long enough for its reading to go stale
+    setUp();
+    init_pmm_with_battery_at(27.0f);
+    fake::smbus.status[pmm35::BATTERY] = 3;
+    run_pmm_ms(pmm::VALUE_STALE_MS + 1);
+    result = sensing::get_battery_voltage();
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_BATTERY_NO_REPLY, result.first);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, result.second);
+}
+
 bool off_wall() {
     const std::pair<ErrorCode, bool> result = sensing::off_wall_power();
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
@@ -1225,6 +1260,8 @@ int main() {
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);
     RUN_TEST(test_battery_check_reads_the_batterys_voltage_through_the_pmm);
     RUN_TEST(test_battery_check_without_a_battery_reading_is_a_battery_failure);
+    RUN_TEST(test_get_battery_voltage_follows_the_batterys_reading_through_the_pmm);
+    RUN_TEST(test_get_battery_voltage_without_a_battery_reading_is_a_battery_failure);
     RUN_TEST(test_off_wall_power_follows_the_pmms_wall_flag);
     RUN_TEST(test_off_wall_power_on_battery_from_power_up);
     RUN_TEST(test_check_hinges_is_a_placeholder_that_passes);

@@ -6,6 +6,7 @@
 #include <math.h>
 #include <array>
 #include <optional>
+#include <tuple>
 #include "debug_print.h"
 #include "motor.h"
 #include "pins.h"
@@ -857,15 +858,26 @@ float get_rotary_absolute_zero_position() {
 }
 
 
-ErrorCode battery_check() {
-    LOG_DEBUG("Checking battery voltage...");
+std::pair<ErrorCode, float> get_battery_voltage() {
     const std::optional<float> battery_v = pmm::get_status().battery_v;
     if (!battery_v) {
         LOG_ERROR("Battery voltage unknown: no recent reading from the battery");
-        return ErrorCode::ERROR_BATTERY_NO_REPLY;
+        return {ErrorCode::ERROR_BATTERY_NO_REPLY, 0.0f};
     }
-    if (*battery_v < BATTERY_THRESHOLD_V) {
-        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", *battery_v, BATTERY_THRESHOLD_V);
+    return {ErrorCode::NORMAL_OPERATION, *battery_v};
+}
+
+
+ErrorCode battery_check() {
+    LOG_DEBUG("Checking battery voltage...");
+    ErrorCode error = ErrorCode::NORMAL_OPERATION;
+    float battery_v = 0.0f;
+    std::tie(error, battery_v) = get_battery_voltage();
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    if (battery_v < BATTERY_THRESHOLD_V) {
+        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", battery_v, BATTERY_THRESHOLD_V);
         return ErrorCode::ERROR_BATTERY_LOW;
     }
     return ErrorCode::NORMAL_OPERATION;

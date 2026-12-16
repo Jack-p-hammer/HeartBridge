@@ -5,7 +5,12 @@
 // Drawing the timer and voltage moved onto the screens, so here it's the command each sends
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include "with_hmi.h"
 
 using HMI::AudioPrompt;
@@ -30,6 +35,50 @@ std::vector<std::string> received() {
     fake::smart_screens[0].received.clear();
     fake::smart_screens[1].received.clear();
     return bodies;
+}
+
+// A prompt's trailing silence on the screens' SD card files, in whole ms: the frames after its last sample louder than
+// -50 dBFS, as HMI.cpp's AUDIO_TRAILING_SILENCE_MS was measured. Fails the test unless it's a 16-bit PCM .wav
+uint32_t trailing_silence_ms(const char* file) {
+    const std::filesystem::path path = std::filesystem::path("..") / "Smart Screen Code" / "src" / "audio" / file;
+    std::ifstream stream(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    TEST_ASSERT_TRUE_MESSAGE(bytes.size() > 12 && memcmp(bytes.data(), "RIFF", 4) == 0 &&
+                                 memcmp(bytes.data() + 8, "WAVE", 4) == 0, file);
+    const auto le16 = [&bytes](size_t at) { return static_cast<uint32_t>(bytes[at] | (bytes[at + 1] << 8)); };
+    const auto le32 = [&](size_t at) { return le16(at) | (le16(at + 2) << 16); };
+    uint32_t rate = 0;
+    uint32_t channels = 0;
+    size_t data = 0;
+    size_t data_bytes = 0;
+    for (size_t at = 12; at + 8 <= bytes.size(); at += 8 + le32(at + 4) + (le32(at + 4) & 1)) {
+        if (memcmp(&bytes[at], "fmt ", 4) == 0) {
+            TEST_ASSERT_EQUAL_MESSAGE(1, le16(at + 8), file);    // PCM
+            TEST_ASSERT_EQUAL_MESSAGE(16, le16(at + 22), file);  // bits
+            channels = le16(at + 10);
+            rate = le32(at + 12);
+        } else if (memcmp(&bytes[at], "data", 4) == 0) {
+            data = at + 8;
+            data_bytes = std::min<size_t>(le32(at + 4), bytes.size() - data);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(rate > 0 && channels > 0 && data > 0, file);
+    const double loud = 32768.0 * std::pow(10.0, -50.0 / 20.0);
+    const size_t frames = data_bytes / (2 * channels);
+    size_t silent = 0;  // frames at the end with every channel at or under -50 dBFS
+    bool quiet = true;
+    while (quiet && silent < frames) {
+        const size_t frame = data + (frames - 1 - silent) * 2 * channels;
+        for (uint32_t channel = 0; channel < channels; channel++) {
+            const int16_t sample = static_cast<int16_t>(le16(frame + 2 * channel));
+            quiet = quiet && std::abs(static_cast<int>(sample)) <= loud;
+        }
+        if (quiet) {
+            silent++;
+        }
+    }
+    return static_cast<uint32_t>(silent * 1000 / rate);
 }
 
 void assert_received(const std::vector<std::string>& expected) {
@@ -602,8 +651,20 @@ void test_a_new_prompt_is_not_finished_until_its_own_replies() {
 }
 
 void test_audio_trailing_silence_is_under_every_waited_on_prompt() {
-    // The shortest waited-on prompt's trailing silence (unfoldExpose.wav, 0.846 s) is the most it can be
-    TEST_ASSERT_TRUE(HMI::AUDIO_TRAILING_SILENCE_MS <= 846);
+    // Measured from the prompts main.cpp waits on with audio_finished() (STARTUP, UNFOLD_CUT_CLOTHES, ALIGNMENT,
+    // KNEELING, PAUSE, KNEEL_FAILURE). No more than any one's trailing silence, so none is reported finished early,
+    // and within 10 ms of the shortest's, so it's re-measured when the files change
+    const AudioPrompt waited_on[] = {AudioPrompt::STARTUP, AudioPrompt::UNFOLD,   AudioPrompt::ALIGNMENT,
+                                     AudioPrompt::KNEELING, AudioPrompt::PAUSE, AudioPrompt::KNEEL_FAILURE};
+    uint32_t shortest_ms = UINT32_MAX;
+    for (const AudioPrompt prompt : waited_on) {
+        const char* file = HMI::AUDIO_PROMPT_FILES[static_cast<int>(prompt)];
+        const uint32_t silence_ms = trailing_silence_ms(file);
+        TEST_ASSERT_TRUE_MESSAGE(HMI::AUDIO_TRAILING_SILENCE_MS <= silence_ms, file);
+        shortest_ms = std::min(shortest_ms, silence_ms);
+    }
+    TEST_ASSERT_EQUAL_UINT32(100, shortest_ms);  // kneelFailure.wav, as HMI.cpp's comment says
+    TEST_ASSERT_TRUE(shortest_ms - HMI::AUDIO_TRAILING_SILENCE_MS < 10);
 }
 
 int main() {

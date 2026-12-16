@@ -2,6 +2,7 @@
 // The CPR machine's state machine, the port of the Pi's main.py. Runs from setup() and never returns: Arduino's loop()
 // is unused.
 #include <Arduino.h>
+#include <math.h>
 #include <optional>
 #include <tuple>
 
@@ -120,6 +121,10 @@ ErrorCode run_state_machine() {
 
     bool pause_lasers_on = false;  // Whether Pause has toggled the lasers on in PAUSE, reset on entering PAUSE
 
+    // Battery voltage drawn in WAIT, in tenths of a volt as drawn, none while hidden. Next toggles it, entering WAIT
+    // hides it
+    std::optional<long> shown_decivolts;
+
     while (!_is_fatal(error)) {
         const uint32_t loop_start_ms = millis();
         _service();
@@ -201,20 +206,60 @@ ErrorCode run_state_machine() {
 
             case CPRState::WAIT: {
                 // The device hangs on the wall supply, like a fire extinguisher, with the PMM keeping the battery
-                // topped up. Device moves from wait as soon as a disconnect from the wall is detected
+                // topped up. Device moves from wait as soon as a disconnect from the wall is detected. Until then,
+                // Next shows or hides the battery voltage on the black screen
                 if (state != prev_state) {
                     error = HMI::clear_screen();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    shown_decivolts.reset();  // the clear erased it
                     LOG_DEBUG("Waiting to be taken off the wall supply");
+                    LOG_DEBUG("Press Next to show or hide the battery voltage");
                 }
 
-                // Loop. Doesn't wait for audio: STARTUP's prompt cuts off whatever was still playing
+                // Loop. Leaving doesn't wait for audio: STARTUP's prompt cuts off whatever was still playing
                 bool off_wall = false;
                 std::tie(error, off_wall) = sensing::off_wall_power();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
                 if (off_wall) {
                     LOG_INFO("Off the wall supply, starting");
                     state = CPRState::STARTUP;
+                    break;
+                }
+
+                // Next is only enabled once the last audio prompt has played through once (none after power-up)
+                if (!HMI::audio_finished()) {
+                    break;
+                }
+                error = HMI::enable_next_button();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+                bool next_pressed = false;
+                std::tie(error, next_pressed) = HMI::next_button_pressed();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+
+                // Next while the voltage shows erases it
+                if (next_pressed && shown_decivolts) {
+                    error = HMI::draw_voltage(std::nullopt);
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    shown_decivolts.reset();
+                    LOG_INFO("Battery voltage hidden");
+                    break;
+                }
+
+                // Next while it's hidden draws it. While it shows, it's redrawn only when the shown tenth changes
+                if (next_pressed || shown_decivolts) {
+                    float battery_v = 0.0f;
+                    std::tie(error, battery_v) = sensing::get_battery_voltage();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    const long decivolts = lroundf(battery_v * 10.0f);
+                    if (shown_decivolts != decivolts) {  // also true when there's none
+                        // Drawn from the rounded value, so the screens show the tenth compared here
+                        error = HMI::draw_voltage(static_cast<float>(decivolts) / 10.0f);
+                        if (error != ErrorCode::NORMAL_OPERATION) continue;
+                        shown_decivolts = decivolts;
+                    }
+                    if (next_pressed) {
+                        LOG_INFO("Battery voltage shown: %.1f V", battery_v);
+                    }
                 }
                 break;
             }

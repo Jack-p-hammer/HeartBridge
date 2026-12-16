@@ -4,7 +4,7 @@
 // is tested without the real modules. Each fake records its call in fake::modules.calls and returns what its
 // std::function in fake::modules says; a test sets those to steer the machine. reset_main_fakes() puts back the defaults:
 // everything succeeds, audio is always finished, no button is pressed, the device is off the wall supply (so WAIT
-// starts straight away), zeroing never finishes and the plunger never gets home.
+// starts straight away), the battery reads 27.0 V, zeroing never finishes and the plunger never gets home.
 //
 // The fake motor::update() is the clock: main.cpp calls it on every pass of its loop (_service()), and each call moves
 // the fake clock on 1 ms, so a 50 ms tick is 50 passes. Once the clock reaches fake::modules.stop_at_ms it throws
@@ -52,6 +52,7 @@ struct MainModules {
     };
     std::function<ErrorCode()> clear_screen = ok;
     std::function<ErrorCode(uint32_t)> draw_timer = [](uint32_t) { return ok(); };
+    std::function<ErrorCode(std::optional<float>)> draw_voltage = [](std::optional<float>) { return ok(); };
     std::function<ErrorCode(ErrorCode, CPRState)> draw_error_code = [](ErrorCode, CPRState) { return ok(); };
     std::function<ErrorCode()> enable_lasers = ok;
     std::function<ErrorCode()> disable_lasers = ok;
@@ -70,6 +71,9 @@ struct MainModules {
     std::function<ErrorCode()> check_hinges = ok;
     std::function<ErrorCode()> zero_position = ok;
     std::function<Result()> off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    std::function<std::pair<ErrorCode, float>()> get_battery_voltage = [] {
+        return std::make_pair(ErrorCode::NORMAL_OPERATION, 27.0f);
+    };
     // pmm
     std::function<ErrorCode()> init_pmm = ok;
     std::function<ErrorCode()> pmm_last_error = ok;
@@ -175,6 +179,14 @@ ErrorCode draw_timer(uint32_t elapsed_sec) {
     fake::record("HMI::draw_timer(" + std::to_string(elapsed_sec) + ")");
     return fake::modules.draw_timer(elapsed_sec);
 }
+ErrorCode draw_voltage(std::optional<float> voltage_v) {
+    char shown[16] = "-";
+    if (voltage_v) {
+        snprintf(shown, sizeof(shown), "%.1f", *voltage_v);
+    }
+    fake::record(std::string("HMI::draw_voltage(") + shown + ")");
+    return fake::modules.draw_voltage(voltage_v);
+}
 ErrorCode draw_error_code(ErrorCode error, CPRState state) {
     fake::record(std::string("HMI::draw_error_code(") + error_name(error) + ", " + state_name(state) + ")");
     return fake::modules.draw_error_code(error, state);
@@ -240,6 +252,9 @@ ErrorCode zero_position() {
 }
 std::pair<ErrorCode, bool> off_wall_power() {
     return fake::modules.off_wall_power();
+}
+std::pair<ErrorCode, float> get_battery_voltage() {
+    return fake::modules.get_battery_voltage();
 }
 TwoWire& get_i2c3_bus() {
     static TwoWire bus(IMU_SDA_PIN, IMU_SCL_PIN);

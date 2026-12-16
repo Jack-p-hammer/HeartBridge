@@ -68,13 +68,13 @@ void test_before_init_play_is_audio_and_the_rest_do_nothing() {
     TEST_ASSERT_EQUAL(0, fake::sd.open_files);
 }
 
-void test_init_sets_up_i2s_for_the_codec_with_a_341_ms_buffer() {
+void test_init_sets_up_i2s_for_the_codec_with_a_371_ms_buffer() {
     init_audio();
     TEST_ASSERT_EQUAL(I2S_ROLE_MASTER, fake::i2s.chan.role);
     TEST_ASSERT_EQUAL(8, fake::i2s.chan.dma_desc_num);
     TEST_ASSERT_EQUAL(1023, fake::i2s.chan.dma_frame_num);
     TEST_ASSERT_TRUE(fake::i2s.chan.auto_clear);  // silence, not old samples, if the loop ever falls behind
-    TEST_ASSERT_EQUAL(24000, fake::i2s.std.clk_cfg.sample_rate_hz);
+    TEST_ASSERT_EQUAL(22050, fake::i2s.std.clk_cfg.sample_rate_hz);
     TEST_ASSERT_EQUAL(I2S_DATA_BIT_WIDTH_16BIT, fake::i2s.std.slot_cfg.data_bit_width);
     TEST_ASSERT_EQUAL(I2S_SLOT_MODE_MONO, fake::i2s.std.slot_cfg.slot_mode);
     TEST_ASSERT_TRUE(fake::i2s.std.slot_cfg.philips);
@@ -86,8 +86,8 @@ void test_init_sets_up_i2s_for_the_codec_with_a_341_ms_buffer() {
     TEST_ASSERT_EQUAL(GPIO_NUM_NC, fake::i2s.std.gpio_cfg.din);
     TEST_ASSERT_EQUAL(0, fake::i2s.std.gpio_cfg.invert_flags.mclk_inv | fake::i2s.std.gpio_cfg.invert_flags.bclk_inv |
                              fake::i2s.std.gpio_cfg.invert_flags.ws_inv);
-    // 8 x 1023 mono frames at 24 kHz: 341 ms, what audio.cpp's comment says update() has to refill within
-    TEST_ASSERT_EQUAL(341, fake::i2s_capacity() / 2 * 1000 / 24000);
+    // 8 x 1023 mono frames at 22.05 kHz: 371 ms, what audio.cpp's comment says update() has to refill within
+    TEST_ASSERT_EQUAL(371, fake::i2s_capacity() / 2 * 1000 / 22050);
 }
 
 void test_init_starts_i2s_running_with_a_full_buffer_of_silence() {
@@ -113,7 +113,7 @@ void test_init_sets_up_the_es8311_and_its_amplifier_at_full_volume() {
     TEST_ASSERT_EQUAL_FLOAT(5.0f, fake::codec.cfg.hw_gain.pa_voltage);
     TEST_ASSERT_EQUAL_FLOAT(3.3f, fake::codec.cfg.hw_gain.codec_dac_voltage);
     TEST_ASSERT_EQUAL(1, fake::codec.formats.size());
-    TEST_ASSERT_EQUAL(24000, fake::codec.formats[0].sample_rate);
+    TEST_ASSERT_EQUAL(22050, fake::codec.formats[0].sample_rate);
     TEST_ASSERT_EQUAL(16, fake::codec.formats[0].bits_per_sample);
     TEST_ASSERT_EQUAL(1, fake::codec.formats[0].channel);
     TEST_ASSERT_TRUE(fake::codec.enabled);
@@ -332,6 +332,17 @@ void test_a_data_size_past_the_files_end_or_a_part_frame_plays_only_whole_frames
     TEST_ASSERT_TRUE(starts_with(played_from(odd_start), repeated(wav_samples(odd), 2)));
 }
 
+void test_chunks_after_the_samples_arent_played() {
+    // Audacity writes LIST and id3 chunks after the samples (the prompts have them): a play is the samples alone
+    init_audio();
+    Wav wav;
+    wav.tags_after_data = true;
+    TEST_ASSERT_EQUAL(100, length_of(wav));
+    const size_t start = play(wav, 0);
+    run_audio_ms(250);
+    TEST_ASSERT_TRUE(starts_with(played_from(start), repeated(wav_samples(wav), 2)));
+}
+
 void test_wav_files_the_codec_cant_play_are_audio_and_leave_silence() {
     const struct {
         const char* what;
@@ -399,16 +410,16 @@ void test_a_rate_the_codec_or_i2s_refuses_is_audio_and_is_set_again_next_time() 
     TEST_ASSERT_STATUS(Status::OK, audio::play("prompt.wav", 0, &length_ms));
     TEST_ASSERT_EQUAL(16000, fake::codec.formats.back().sample_rate);
 
-    // Back at 24 kHz, but the I2S clock won't change
+    // Back at the prompts' 22.05 kHz, but the I2S clock won't change
     fake::i2s.reconfig_clock_error = ESP_ERR_INVALID_ARG;
     Wav prompt;
-    prompt.rate = 24000;
+    prompt.rate = 22050;
     sd_write_wav("other.wav", prompt);
     TEST_ASSERT_STATUS(Status::AUDIO, audio::play("other.wav", 0, &length_ms));
     TEST_ASSERT_EQUAL(0, fake::sd.open_files);
     fake::i2s.reconfig_clock_error = ESP_OK;
     TEST_ASSERT_STATUS(Status::OK, audio::play("other.wav", 0, &length_ms));
-    TEST_ASSERT_EQUAL(24000, fake::i2s.std.clk_cfg.sample_rate_hz);
+    TEST_ASSERT_EQUAL(22050, fake::i2s.std.clk_cfg.sample_rate_hz);
 }
 
 void test_i2s_not_starting_is_audio() {
@@ -489,7 +500,7 @@ void test_refilling_within_the_buffers_time_never_lets_it_run_dry() {
     const struct {
         uint32_t rate;
         double update_ms;
-    } cases[] = {{24000, 1}, {24000, 300}, {44100, 1}, {44100, 150}};
+    } cases[] = {{22050, 1}, {22050, 330}, {44100, 1}, {44100, 150}};
     for (const auto& c : cases) {
         setUp();
         init_audio();
@@ -525,24 +536,24 @@ void test_every_prompt_on_the_sd_card_plays_and_gives_its_length() {
         uint32_t length_ms = 0;
         TEST_ASSERT_STATUS(Status::OK, audio::play(name.c_str(), 1000, &length_ms));
         TEST_ASSERT_TRUE_MESSAGE(length_ms > 300, name.c_str());
-        // As the README says: 24 kHz mono, but kneelFailure.wav at 44.1 kHz
-        TEST_ASSERT_EQUAL_MESSAGE(name == "kneelFailure.wav" ? 44100 : 24000, audio::_sample_rate, name.c_str());
+        // As the README says: 22.05 kHz mono
+        TEST_ASSERT_EQUAL_MESSAGE(22050, audio::_sample_rate, name.c_str());
         TEST_ASSERT_EQUAL_MESSAGE(1, audio::_channels, name.c_str());
         run_audio_ms(50);
         prompts++;
     }
     TEST_ASSERT_EQUAL(9, prompts);  // the nine the MCU plays
-    // alignment.wav is 106560 frames at 24 kHz (Python's wave module agrees). SCREEN_PROTOCOL.md's example reply,
-    // OK,6840, is only an example
+    // alignment.wav is 84812 frames at 22.05 kHz (Python's wave module agrees), 3846.4 ms. SCREEN_PROTOCOL.md's example
+    // reply, OK,6840, is only an example
     uint32_t length_ms = 0;
     TEST_ASSERT_STATUS(Status::OK, audio::play("alignment.wav", 1000, &length_ms));
-    TEST_ASSERT_EQUAL(4440, length_ms);
+    TEST_ASSERT_EQUAL(3846, length_ms);
 }
 
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_before_init_play_is_audio_and_the_rest_do_nothing);
-    RUN_TEST(test_init_sets_up_i2s_for_the_codec_with_a_341_ms_buffer);
+    RUN_TEST(test_init_sets_up_i2s_for_the_codec_with_a_371_ms_buffer);
     RUN_TEST(test_init_starts_i2s_running_with_a_full_buffer_of_silence);
     RUN_TEST(test_init_sets_up_the_es8311_and_its_amplifier_at_full_volume);
     RUN_TEST(test_any_part_failing_to_start_is_audio_and_every_prompt_then_fails);
@@ -556,6 +567,7 @@ int main() {
     RUN_TEST(test_a_missing_prompt_is_nofile_and_leaves_silence);
     RUN_TEST(test_wav_files_in_every_form_the_prompts_can_take_play);
     RUN_TEST(test_a_data_size_past_the_files_end_or_a_part_frame_plays_only_whole_frames_there);
+    RUN_TEST(test_chunks_after_the_samples_arent_played);
     RUN_TEST(test_wav_files_the_codec_cant_play_are_audio_and_leave_silence);
     RUN_TEST(test_files_that_arent_wav_are_audio);
     RUN_TEST(test_a_rate_the_codec_or_i2s_refuses_is_audio_and_is_set_again_next_time);

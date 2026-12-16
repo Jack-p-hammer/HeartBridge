@@ -150,6 +150,7 @@ struct Wav {
     uint16_t format = 1;          // 1 PCM, 0xFFFE extensible, 3 float
     uint32_t fmt_size = 16;       // 18 and 40 have extra fields after the 16 read
     bool list_chunk = false;      // an odd-sized LIST chunk (with its pad byte) before fmt, to skip
+    bool tags_after_data = false;  // LIST and id3 chunks after the samples, as Audacity writes them
     bool data_before_fmt = false;
     bool no_data = false;
     int64_t data_size = -1;       // the data chunk's size field, if not the samples' size
@@ -208,6 +209,14 @@ inline std::vector<uint8_t> wav_bytes(const Wav& wav) {
     } else {
         body.insert(body.end(), fmt.begin(), fmt.end());
         body.insert(body.end(), data.begin(), data.end());
+    }
+    if (wav.tags_after_data) {
+        put_tag(body, "LIST");
+        put_le32(body, 12);
+        body.insert(body.end(), {'I', 'N', 'F', 'O', 'I', 'N', 'A', 'M', 0, 0, 0, 0});
+        put_tag(body, "id3 ");
+        put_le32(body, 10);
+        body.insert(body.end(), {'I', 'D', '3', 4, 0, 0, 0, 0, 0, 0});
     }
     std::vector<uint8_t> bytes;
     put_tag(bytes, "RIFF");

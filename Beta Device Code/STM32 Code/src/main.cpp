@@ -113,7 +113,10 @@ ErrorCode run_state_machine() {
     // Total CPR time: time in COMPRESSION summed over all runs. Pause and kneel failure freeze it, RESET_DEVICE zeroes it
     uint32_t cpr_elapsed_ms = 0;
     std::optional<uint32_t> compression_start_ms;  // millis() at the start of the current run, none while not compressing
-    std::optional<uint32_t> shown_sec;  // Whole seconds drawn on the timer, none to force a redraw
+    // Whether the timer is drawn since entering COMPRESSION (false forces a redraw), and the whole seconds drawn on it.
+    // Not a std::optional, like voltage_shown below
+    bool timer_shown = false;
+    uint32_t shown_sec = 0;
 
     // Unfold animation position, reset on entering UNFOLD_CUT_CLOTHES
     size_t frame_idx = 0;
@@ -392,7 +395,7 @@ ErrorCode run_state_machine() {
                     std::tie(error, start_ms) = actuation::init_compressions();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
                     compression_start_ms = start_ms;
-                    shown_sec.reset();
+                    timer_shown = false;
                 }
 
                 // Loop
@@ -407,9 +410,10 @@ ErrorCode run_state_machine() {
                 // Redraw only when the displayed second changes
                 const uint32_t run_ms = millis() - *compression_start_ms;
                 const uint32_t total_sec = (cpr_elapsed_ms + run_ms) / 1000;
-                if (shown_sec != total_sec) {  // also true when there's none
+                if (!timer_shown || shown_sec != total_sec) {
                     error = HMI::draw_timer(total_sec);
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    timer_shown = true;
                     shown_sec = total_sec;
                 }
 

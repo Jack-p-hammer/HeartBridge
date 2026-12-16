@@ -40,7 +40,7 @@ audio/startup.wav, abort.wav, ...
 The two screens show different images under the same names, because the device faces two ways: the buttons face one user and not the other. The card for the screen facing the buttons gets `src/images/*.jpg`; the other screen's card gets `src/images/noButtonSide/*.jpg`, copied into its `images/` folder. Both get the same `src/audio/`. The MCU names each file (`STM32 Code/src/HMI.h`), so names must match exactly. The real-hardware test `test_11_sd_files` checks a card against these folders and says which side it's for.
 
 - **Images:** baseline (not progressive) JPEG, 1024x600. Other sizes are scaled to the screen, more slowly. Files up to 1 MB.
-- **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 24 kHz mono, except `kneelFailure.wav` (44.1 kHz).
+- **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 22.05 kHz mono. The ES8311 driver only clocks the standard rates (8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48 kHz): any other -> `AUDIO`.
 
 The card is mounted once at startup. Without one, every `IMG` fails with `ERR,NOFILE`, which the MCU treats as fatal.
 
@@ -115,7 +115,7 @@ I (6100) bus: RX (no line end yet): \x8F\xE3     bytes with no "\n", once a burs
 - **Replies.** Every command addressed to this screen gets one reply, once it has finished: after `IMG`, once the image is on the screen. A frame with a bad checksum, for the other address, or that doesn't parse gets none. A command that parses but is wrong (unknown, wrong arguments) gets `ERR,BADCMD`.
 - **Repeated SEQ.** If the same SEQ comes again with the same command, the screen resends its last reply without running the command again. A different command with the same SEQ runs, so an MCU that restarted and counts SEQ from the start again isn't answered with an old reply.
 - **Timer, voltage and error code.** The text is drawn over the image (`TMR`, black, bottom-right; `CODE`, black, the error at half size and its state at a third, centered under `abort.jpg`'s "DEVICE ERROR") or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove them all.
-- **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 186 ms (44.1 kHz) to 341 ms (24 kHz), enough to cover an `IMG`.
+- **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 371 ms of the 22.05 kHz prompts (186 ms at 44.1 kHz), enough to cover an `IMG`.
 
 ## Not checked on the hardware yet
 

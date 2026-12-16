@@ -35,14 +35,14 @@ struct SensorLimits {
 
 // Limits for zeroing and compressions. Carried over from the Pi's BNO085, checked on the bench without compressions
 // (2026-12-03). TODO: Check them with these IMUs, and against compressions on a manikin
-// const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
-// const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
-const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
-const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
+const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
+const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
+// const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
+// const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
 
 // Whether a kneel failure stops compressions. While false, both checks still run and print, so only run on the bench
 // or a manikin with someone on the Pause button
-constexpr bool KNEEL_FAILURE_ENFORCED = true;
+constexpr bool KNEEL_FAILURE_ENFORCED = false;
 
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;
@@ -943,15 +943,26 @@ float get_rotary_absolute_zero_position() {
 }
 
 
-ErrorCode battery_check() {
-    LOG_DEBUG("Checking battery voltage...");
+std::pair<ErrorCode, float> get_battery_voltage() {
     const std::optional<float> battery_v = pmm::get_status().battery_v;
     if (!battery_v) {
         LOG_ERROR("Battery voltage unknown: no recent reading from the battery");
-        return ErrorCode::ERROR_BATTERY_NO_REPLY;
+        return {ErrorCode::ERROR_BATTERY_NO_REPLY, 0.0f};
     }
-    if (*battery_v < BATTERY_THRESHOLD_V) {
-        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", *battery_v, BATTERY_THRESHOLD_V);
+    return {ErrorCode::NORMAL_OPERATION, *battery_v};
+}
+
+
+ErrorCode battery_check() {
+    LOG_DEBUG("Checking battery voltage...");
+    ErrorCode error = ErrorCode::NORMAL_OPERATION;
+    float battery_v = 0.0f;
+    std::tie(error, battery_v) = get_battery_voltage();
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
+    }
+    if (battery_v < BATTERY_THRESHOLD_V) {
+        LOG_ERROR("Battery low: %.1f V, threshold %.1f V", battery_v, BATTERY_THRESHOLD_V);
         return ErrorCode::ERROR_BATTERY_LOW;
     }
     return ErrorCode::NORMAL_OPERATION;

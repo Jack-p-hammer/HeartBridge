@@ -20,14 +20,14 @@ const char* const TAG = "audio";
 constexpr char AUDIO_FOLDER[] = "/audio/";  // on the SD card
 // Speaker volume, in dB from full scale. The Pi played the prompts at full volume
 constexpr float VOLUME_DB = 0.0f;
-// I2S DMA buffer: 8 x 1023 frames, 341 ms of the 24 kHz prompts (186 ms at 44.1 kHz). update() must top it up within
+// I2S DMA buffer: 8 x 1023 frames, 371 ms of the 22.05 kHz prompts (186 ms at 44.1 kHz). update() must top it up within
 // that, so it covers the longest command (an IMG, tens of ms). 1023 frames is the most a descriptor holds in stereo
 constexpr uint32_t DMA_DESCRIPTORS = 8;
 constexpr uint32_t DMA_FRAMES = 1023;
 constexpr size_t CHUNK_BYTES = 4096;  // read from the file at a time. A multiple of every frame size (2 or 4 bytes)
 constexpr uint32_t MIN_SAMPLE_RATE = 8000;
 constexpr uint32_t MAX_SAMPLE_RATE = 48000;
-constexpr uint32_t START_SAMPLE_RATE = 24000;  // what the I2S clock starts at, the prompts' rate
+constexpr uint32_t START_SAMPLE_RATE = 22050;  // what the I2S clock starts at, the prompts' rate
 constexpr uint16_t WAV_FORMAT_PCM = 1;
 constexpr uint16_t WAV_FORMAT_EXTENSIBLE = 0xFFFE;
 

@@ -2,6 +2,7 @@
 // The CPR machine's state machine, the port of the Pi's main.py. Runs from setup() and never returns: Arduino's loop()
 // is unused.
 #include <Arduino.h>
+#include <math.h>
 #include <optional>
 #include <tuple>
 
@@ -120,6 +121,11 @@ ErrorCode run_state_machine() {
 
     bool pause_lasers_on = false;  // Whether Pause has toggled the lasers on in PAUSE, reset on entering PAUSE
 
+    // Whether the battery voltage shows in WAIT, and the value drawn, in tenths of a volt. Next toggles it, entering
+    // WAIT hides it. Not a std::optional: GCC 12 warns (-Wmaybe-uninitialized) on comparing one here
+    bool voltage_shown = false;
+    long shown_decivolts = 0;
+
     while (!_is_fatal(error)) {
         const uint32_t loop_start_ms = millis();
         _service();
@@ -160,7 +166,8 @@ ErrorCode run_state_machine() {
         const CPRState current_state = state;
 
         // Every state change turns off both buttons. Each state turns its own back on (and reads them) only once its
-        // audio prompt has played through once, except Pause in COMPRESSION, which is on from the start.
+        // audio prompt has played through once, except Pause in COMPRESSION and Next in WAIT (which has no prompt),
+        // which are on from the start.
         // Skipped in INIT_STARTUP, before the buttons' GPIO is initialized. Leaving PAUSE by any route, errors
         // included, also turns off the lasers its Pause button may have turned on
         if (current_state != prev_state) {
@@ -201,20 +208,58 @@ ErrorCode run_state_machine() {
 
             case CPRState::WAIT: {
                 // The device hangs on the wall supply, like a fire extinguisher, with the PMM keeping the battery
-                // topped up. Device moves from wait as soon as a disconnect from the wall is detected
+                // topped up. Device moves from wait as soon as a disconnect from the wall is detected. Until then,
+                // Next shows or hides the battery voltage on the black screen
                 if (state != prev_state) {
                     error = HMI::clear_screen();
                     if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    voltage_shown = false;  // the clear erased it
                     LOG_DEBUG("Waiting to be taken off the wall supply");
+                    LOG_DEBUG("Press Next to show or hide the battery voltage");
                 }
 
-                // Loop. Doesn't wait for audio: STARTUP's prompt cuts off whatever was still playing
+                // Loop. WAIT has no audio prompt of its own, so neither leaving nor Next waits for audio. STARTUP's
+                // prompt cuts off whatever was still playing
                 bool off_wall = false;
                 std::tie(error, off_wall) = sensing::off_wall_power();
                 if (error != ErrorCode::NORMAL_OPERATION) continue;
                 if (off_wall) {
                     LOG_INFO("Off the wall supply, starting");
                     state = CPRState::STARTUP;
+                    break;
+                }
+
+                error = HMI::enable_next_button();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+                bool next_pressed = false;
+                std::tie(error, next_pressed) = HMI::next_button_pressed();
+                if (error != ErrorCode::NORMAL_OPERATION) continue;
+
+                // Next while the voltage shows erases it
+                if (next_pressed && voltage_shown) {
+                    error = HMI::draw_voltage(std::nullopt);
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    voltage_shown = false;
+                    LOG_INFO("Battery voltage hidden");
+                    break;
+                }
+
+                // Next while it's hidden draws it. While it shows, it's redrawn only when the shown tenth changes
+                if (next_pressed || voltage_shown) {
+                    float battery_v = 0.0f;
+                    std::tie(error, battery_v) = sensing::get_battery_voltage();
+                    if (error != ErrorCode::NORMAL_OPERATION) continue;
+                    const long decivolts = lroundf(battery_v * 10.0f);
+                    if (!voltage_shown || shown_decivolts != decivolts) {
+                        // Drawn from the rounded value, so the screens show the tenth compared here
+                        error = HMI::draw_voltage(static_cast<float>(decivolts) / 10.0f);
+                        if (error != ErrorCode::NORMAL_OPERATION) continue;
+                        voltage_shown = true;
+                        shown_decivolts = decivolts;
+                    }
+                    if (next_pressed) {
+                        LOG_INFO("Battery voltage shown: %.1f V", battery_v);
+                    }
                 }
                 break;
             }

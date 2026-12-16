@@ -114,8 +114,8 @@ void test_the_protocol_docs_example_frames_get_the_replies_it_shows() {
     TEST_ASSERT_EQUAL(1, fake::jpeg.decodes);
     TEST_ASSERT_EQUAL_STRING("", send(">2,8,IMG,alignment.jpg*49\n").c_str());  // the other screen's
     TEST_ASSERT_EQUAL(1, fake::jpeg.decodes);
-    // The doc's 6840 is only an example: the real alignment.wav plays for 4440 ms
-    TEST_ASSERT_EQUAL_STRING(reply(9, "OK,4440").c_str(), send(">1,9,AUD,alignment.wav,1000*68\n").c_str());
+    // The doc's 6840 is only an example: the real alignment.wav plays for 3846 ms
+    TEST_ASSERT_EQUAL_STRING(reply(9, "OK,3846").c_str(), send(">1,9,AUD,alignment.wav,1000*68\n").c_str());
     TEST_ASSERT_TRUE(audio::_playing);
 }
 

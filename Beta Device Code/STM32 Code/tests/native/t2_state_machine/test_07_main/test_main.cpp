@@ -468,14 +468,155 @@ void test_main_wait_clears_screen_and_waits_on_the_wall_supply() {
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Off the wall supply, starting"));
 }
 
-void test_main_wait_stays_while_on_the_wall_and_ignores_the_buttons() {
+void test_main_wait_stays_while_on_the_wall_whatever_the_buttons_do() {
     fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
     cascade();  // every button pressed, every read
     fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
     run_ticks(100);
     assert_states({"INIT_STARTUP", "WAIT"});
-    TEST_ASSERT_FALSE(entered("HMI::enable_next_button"));
+    // Only Next does anything here (the battery voltage)
+    TEST_ASSERT_TRUE(entered("HMI::enable_next_button"));
     TEST_ASSERT_FALSE(entered("HMI::enable_pause_button"));
+}
+
+// The draw_voltage() calls, as drawn ("27.0", or "-" to erase)
+std::vector<std::string> voltage_draws(int from = 0) {
+    std::vector<std::string> draws;
+    const std::string prefix = "HMI::draw_voltage(";
+    for (size_t i = from; i < fake::modules.calls.size(); i++) {
+        const std::string& call = fake::modules.calls[i];
+        if (call.rfind(prefix, 0) == 0) {
+            draws.push_back(call.substr(prefix.size(), call.size() - prefix.size() - 1));
+        }
+    }
+    return draws;
+}
+
+void test_main_wait_next_toggles_the_battery_voltage() {
+    // On the wall throughout. Next pressed on its 3rd, 6th and 10th reads (one a tick)
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    auto reads = std::make_shared<int>(0);
+    fake::modules.next_button_pressed = [reads] {
+        ++*reads;
+        return Result{ErrorCode::NORMAL_OPERATION, *reads == 3 || *reads == 6 || *reads == 10};
+    };
+    auto battery_reads = std::make_shared<int>(0);
+    fake::modules.get_battery_voltage = [battery_reads] {
+        ++*battery_reads;
+        return std::make_pair(ErrorCode::NORMAL_OPERATION, 27.04f);
+    };
+    run_ticks(12);
+
+    assert_states({"INIT_STARTUP", "WAIT"});
+    const std::vector<std::string> expected = {"27.0", "-", "27.0"};
+    TEST_ASSERT_TRUE(voltage_draws() == expected);
+    // Drawn on the black screen, never under it
+    TEST_ASSERT_TRUE(call_index("HMI::clear_screen") < call_index("HMI::draw_voltage(27.0)"));
+    // The battery is only read while it shows (or is about to): reads 3 to 5, then from read 10
+    TEST_ASSERT_EQUAL(3 + 2, *battery_reads);
+    TEST_ASSERT_EQUAL(2, count_logs("INFO", "Battery voltage shown: 27.0 V"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Battery voltage hidden"));
+}
+
+void test_main_wait_redraws_the_voltage_only_when_the_shown_tenth_changes() {
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    fake::modules.next_button_pressed = pressed_on_read(1);
+    const float readings[] = {27.01f, 27.04f, 27.06f, 27.08f, 27.12f, 26.94f, 26.91f};
+    auto battery_reads = std::make_shared<size_t>(0);
+    fake::modules.get_battery_voltage = [battery_reads, readings] {
+        const size_t i = std::min(*battery_reads, sizeof(readings) / sizeof(readings[0]) - 1);
+        ++*battery_reads;
+        return std::make_pair(ErrorCode::NORMAL_OPERATION, readings[i]);
+    };
+    run_ticks(12);
+    const std::vector<std::string> expected = {"27.0", "27.1", "26.9"};
+    TEST_ASSERT_TRUE(voltage_draws() == expected);
+}
+
+void test_main_wait_next_doesnt_wait_for_audio() {
+    // WAIT has no prompt of its own: Next works from its first tick, even while the last prompt (e.g. PAUSE's, before
+    // a reset) never finishes
+    fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+    fake::modules.audio_finished = [] { return false; };
+    fake::modules.next_button_pressed = pressed_on_read(1);
+    run_ticks(3);
+    assert_states({"INIT_STARTUP", "WAIT"});
+    TEST_ASSERT_TRUE(call_index("HMI::clear_screen") < call_index("HMI::enable_next_button"));
+    const std::vector<std::string> expected = {"27.0"};
+    TEST_ASSERT_TRUE(voltage_draws() == expected);
+}
+
+void test_main_wait_leaves_on_coming_off_the_wall_before_reading_next() {
+    // Off the wall and Next pressed on the same tick: straight to STARTUP, nothing drawn
+    cascade();
+    run_ticks(3);
+    assert_states_start({"INIT_STARTUP", "WAIT", "STARTUP"});
+    TEST_ASSERT_TRUE(voltage_draws().empty());
+}
+
+void test_main_wait_entry_hides_the_voltage() {
+    // WAIT 1 (on the wall until the voltage shows), through to PAUSE, dual press, RESET_DEVICE, then WAIT 2 (on the
+    // wall). WAIT 2's clear erased WAIT 1's voltage, so its first Next shows it again rather than erasing it
+    fake::modules.off_wall_power = [] {
+        return Result{ErrorCode::NORMAL_OPERATION,
+                      count_calls("HMI::clear_screen") == 1 && count_calls("HMI::draw_voltage(27.0)") == 1};
+    };
+    cascade();  // Next pressed every read
+    fake::modules.both_buttons_pressed = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };
+    fake::modules.retract_plunger = [] { return Result{ErrorCode::NORMAL_OPERATION, true}; };  // home
+    run_ticks(30);
+
+    assert_states_start({"INIT_STARTUP", "WAIT", "STARTUP", "UNFOLD_CUT_CLOTHES", "ALIGNMENT", "KNEELING",
+                         "ZEROING", "COMPRESSION", "PAUSE", "RESET_DEVICE", "WAIT"});
+    TEST_ASSERT_EQUAL_STRING("WAIT", last_state().c_str());
+    const int second_clear = call_index("HMI::clear_screen", call_index("HMI::clear_screen") + 1);
+    TEST_ASSERT_TRUE(second_clear >= 0);
+    const std::vector<std::string> draws = voltage_draws(second_clear);
+    TEST_ASSERT_TRUE(draws.size() >= 2);
+    TEST_ASSERT_EQUAL_STRING("27.0", draws[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("-", draws[1].c_str());
+}
+
+void test_main_wait_voltage_failures_route_to_abort() {
+    const struct {
+        const char* name;
+        std::function<void()> fail;
+        ErrorCode error;
+    } failures[] = {
+        {"battery read",
+         [] {
+             fake::modules.get_battery_voltage = [] {
+                 return std::make_pair(ErrorCode::ERROR_BATTERY_NO_REPLY, 0.0f);
+             };
+         },
+         ErrorCode::ERROR_BATTERY_NO_REPLY},
+        {"draw",
+         [] {
+             fake::modules.draw_voltage = [](std::optional<float> v) {
+                 return v ? ErrorCode::ERROR_SCREEN_QUEUE_FULL : ErrorCode::NORMAL_OPERATION;
+             };
+         },
+         ErrorCode::ERROR_SCREEN_QUEUE_FULL},
+        {"erase",
+         [] {
+             fake::modules.draw_voltage = [](std::optional<float> v) {
+                 return v ? ErrorCode::NORMAL_OPERATION : ErrorCode::ERROR_SCREEN_QUEUE_FULL;
+             };
+         },
+         ErrorCode::ERROR_SCREEN_QUEUE_FULL},
+        {"enable Next", [] { fake::modules.enable_next_button = [] { return ErrorCode::ERROR_SCREEN_QUEUE_FULL; }; },
+         ErrorCode::ERROR_SCREEN_QUEUE_FULL},
+    };
+    for (const auto& failure : failures) {
+        setUp();
+        fake::modules.off_wall_power = [] { return Result{ErrorCode::NORMAL_OPERATION, false}; };
+        cascade();  // Next pressed every read: shows, then erases
+        failure.fail();
+        run_ticks(10);
+        assert_states({"INIT_STARTUP", "WAIT", "ABORT"});
+        const std::string drawn = std::string("HMI::draw_error_code(") + error_name(failure.error) + ", WAIT)";
+        TEST_ASSERT_EQUAL_MESSAGE(1, count_calls(drawn), failure.name);
+    }
 }
 
 void test_main_wait_doesnt_wait_for_audio() {
@@ -1106,7 +1247,13 @@ int main() {
     RUN_TEST(test_main_motor_screen_or_pmm_failure_routes_to_abort_from_any_state);
     RUN_TEST(test_main_an_error_without_a_route_aborts);
     RUN_TEST(test_main_wait_clears_screen_and_waits_on_the_wall_supply);
-    RUN_TEST(test_main_wait_stays_while_on_the_wall_and_ignores_the_buttons);
+    RUN_TEST(test_main_wait_stays_while_on_the_wall_whatever_the_buttons_do);
+    RUN_TEST(test_main_wait_next_toggles_the_battery_voltage);
+    RUN_TEST(test_main_wait_redraws_the_voltage_only_when_the_shown_tenth_changes);
+    RUN_TEST(test_main_wait_next_doesnt_wait_for_audio);
+    RUN_TEST(test_main_wait_leaves_on_coming_off_the_wall_before_reading_next);
+    RUN_TEST(test_main_wait_entry_hides_the_voltage);
+    RUN_TEST(test_main_wait_voltage_failures_route_to_abort);
     RUN_TEST(test_main_wait_doesnt_wait_for_audio);
     RUN_TEST(test_main_wait_off_wall_error_routes_by_its_error);
     RUN_TEST(test_main_wait_clear_screen_failure_routes_to_abort);

@@ -113,7 +113,7 @@ ErrorCode enable_lasers();
 ErrorCode disable_lasers();
 
 // Whether the current prompt's speech has played once on every screen in use, ignoring its file's trailing silence
-// (AUDIO_TRAILING_SILENCE_SEC). Only reports elapsed time; playback keeps looping. False until the screens reply to the
+// (AUDIO_TRAILING_SILENCE_MS). Only reports elapsed time; playback keeps looping. False until the screens reply to the
 // prompt's command. True if no audio is playing (none set or stopped)
 bool audio_finished();
 

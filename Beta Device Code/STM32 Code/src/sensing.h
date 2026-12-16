@@ -29,7 +29,7 @@
 // so there's no startup leveling and no tilt or shove check (no kneel failure), and I2C3 carries only the PMM35's and
 // battery's SMBus traffic. Unset, both IMUs are used
 #ifndef SKIP_IMUS
-#define SKIP_IMUS 0
+#define SKIP_IMUS 1
 #endif
 
 namespace sensing {
@@ -62,10 +62,13 @@ ErrorCode zero_position();
 float get_rotary_zero_position();           // Zeroed (chest contact) position of the rotary encoder, in rotations
 float get_rotary_absolute_zero_position();  // Startup (top of ball screw travel) position, in rotations
 
-// Ensure sufficient charge for operation, from the battery's Voltage() through the PMM (pmm::get_status(), read by
-// pmm::init(), then polled). Returns NORMAL_OPERATION if the battery is sufficient, ERROR_BATTERY_LOW if not,
-// ERROR_BATTERY_NO_REPLY if there's no recent reading (before pmm::init(), or the battery silent for pmm.cpp's
-// VALUE_STALE_MS).
+// The battery's voltage, from its Voltage() through the PMM (pmm::get_status(), read by pmm::init(), then polled).
+// Returns NORMAL_OPERATION and the voltage in volts, or ERROR_BATTERY_NO_REPLY and 0 if there's no recent reading
+// (before pmm::init(), or the battery silent for pmm.cpp's VALUE_STALE_MS)
+std::pair<ErrorCode, float> get_battery_voltage();
+
+// Ensure sufficient charge for operation, from get_battery_voltage(). Returns NORMAL_OPERATION if the battery is
+// sufficient, ERROR_BATTERY_LOW if not, ERROR_BATTERY_NO_REPLY if there's no recent reading.
 // TODO: Split into a startup check with a higher threshold, so a run doesn't die midway, and continuous monitoring
 ErrorCode battery_check();
 

@@ -19,10 +19,9 @@ constexpr uint32_t LASER_TIMER_CHANNEL = 1;
 constexpr uint32_t BUTTON_LOCKOUT_MS = 1000;
 
 // The prompt .wav files end in silence, so audio_finished() reports a prompt finished this long before its file ends.
-// Measured below -50 dBFS (2026-11-18): 0.85 to 0.89 s for most prompts, so this is the shortest waited-on one
-// (unfoldExpose.wav, 0.846 s) rounded down. Exceptions: kneelFailure.wav has only 0.32 s (not waited on, so it'd be
-// reported ~0.53 s early). Re-measure if the audio files change
-constexpr uint32_t AUDIO_TRAILING_SILENCE_MS = 840;
+// Measured below -50 dBFS (2026-12-16): 0.10 to 0.26 s. This is the shortest waited-on one (kneelFailure.wav, 0.100 s)
+// rounded down, so the others are reported up to 0.16 s late. test_06_hmi re-measures the files
+constexpr uint32_t AUDIO_TRAILING_SILENCE_MS = 100;
 
 const char* const IMAGE_FILES[] = {
 #define X(name, file) file,

@@ -75,19 +75,19 @@ Some notes:
 - Text: clipped to the screen. Shrunk text is each block of the full-size glyph's pixels averaged; a shrink under 1 -> DRAW. Characters outside the font -> `?`. Blending mixes each channel by coverage. The font has every printable ASCII glyph.
 - The real images, both sides' (`src/images/` for the screen facing the buttons, `src/images/noButtonSide/` for the other): each is a baseline JPEG under 1 MB that draws. Each is 1024x600, so it draws without scaling.
 
-### t0_drivers/test_02_audio (26)
+### t0_drivers/test_02_audio (27)
 - Before init(), play -> AUDIO, the rest do nothing.
-- init(): I2S at 24 kHz mono with an 8 x 1023 frame DMA buffer (341 ms), `auto_clear`, the board's pins. Starts running on a buffer of silence. The ES8311 and its amplifier at full volume. Any part failing -> AUDIO, and every prompt then fails.
+- init(): I2S at 22.05 kHz mono with an 8 x 1023 frame DMA buffer (371 ms), `auto_clear`, the board's pins. Starts running on a buffer of silence. The ES8311 and its amplifier at full volume. Any part failing -> AUDIO, and every prompt then fails.
 - AUD: opens `audio/FILE`, gives one play's length in ms. Starts at once, loops with its silence between plays. Repeat 0 -> back to back. A long silence (up to 10 minutes) counted in samples. Stereo and other rates set I2S and the codec only when they change. A new prompt cuts in at once with none of the last left. The same prompt again starts over. Missing -> NOFILE, silence.
-- .wav forms: every form the prompts can take plays (extensible format, longer fmt chunks, a LIST chunk). A data size past the file's end or a part frame -> only whole frames there. What the codec can't play -> AUDIO, silence. Not a .wav -> AUDIO.
+- .wav forms: every form the prompts can take plays (extensible format, longer fmt chunks, a LIST chunk). LIST and id3 chunks after the samples, as Audacity writes them, aren't played. A data size past the file's end or a part frame -> only whole frames there. What the codec can't play -> AUDIO, silence. Not a .wav -> AUDIO.
 - Failures: a rate refused -> AUDIO, set again next time. I2S not starting -> AUDIO. A read failing while starting -> AUDIO, silence. A read failing while playing -> stopped for silence.
 - AUDSTOP: silence at once, none of the prompt left in the buffer, the file closed. Nothing playing -> nothing.
-- Keeping up: refilling within the buffer's time never lets it run dry (24 kHz up to 300 ms between refills, 44.1 kHz up to 150 ms). Slower than the buffer's time (186 ms at 44.1 kHz) -> gaps.
-- The real prompts (`src/audio/`): all nine play and give their length. 24 kHz mono, except `kneelFailure.wav` at 44.1 kHz. `alignment.wav` -> 4440 ms.
+- Keeping up: refilling within the buffer's time never lets it run dry (22.05 kHz up to 330 ms between refills, 44.1 kHz up to 150 ms). Slower than the buffer's time (186 ms at 44.1 kHz) -> gaps.
+- The real prompts (`src/audio/`): all nine play and give their length. 22.05 kHz mono. `alignment.wav` -> 3846 ms.
 
 ### t1_protocol/test_03_bus (47), [SCREEN_PROTOCOL.md](../../../SCREEN_PROTOCOL.md)
 - init(): UART1, 115200 8N1, no flow control, a 2048-byte receive buffer, no transmit buffer, TX GPIO27, RX GPIO26, no DE pin. Each UART call failing -> its error, logged. Without the UART -> nothing read or sent.
-- The protocol doc's example frames -> the replies it shows (and this suite's checksums match the doc's). The doc's `OK,6840` is only an example: the real `alignment.wav` -> `OK,4440`.
+- The protocol doc's example frames -> the replies it shows (and this suite's checksums match the doc's). The doc's `OK,6840` is only an example: the real `alignment.wav` -> `OK,3846`.
 - Replies: this screen's address, the SEQ, the status, an uppercase checksum, for every SEQ 0-255.
 - PING -> OK. IMG -> OK once drawn, NOFILE, DRAW, no SD card -> NOFILE. CLR -> OK, black.
 - TMR: whole seconds up to 4294967295, leading zeros allowed. Too big, signed, spaces, decimals, hex, empty -> BADCMD.
@@ -104,5 +104,5 @@ Some notes:
 - Startup: mounts the card, starts the display (the LCD, then the backlight once the screen is black), audio (the codec's I2C) and bus in order, then "Ready", with no errors.
 - Each pass reads the bus, tops up the audio and waits one tick. Pings waiting from boot are answered on the first pass.
 - Any part failing leaves the rest answering: no SD card -> IMG and AUD NOFILE. No DSI bus -> IMG DRAW. No I2C to the codec -> AUD AUDIO. No RS485 -> logged, the loop and audio still run.
-- A session like the MCU's with the real files: a prompt on loop, a new image every 300 ms taking 100 ms each, the timer each second, within the card's 4 open files. Every reply OK, and the prompt never runs dry, at 24 kHz and at 44.1 kHz.
+- A session like the MCU's with the real files: a prompt on loop, a new image every 300 ms taking 100 ms each, the timer each second, within the card's 4 open files. Every reply OK, and the 22.05 kHz prompts never run dry.
 - Every image and prompt the MCU's firmware names (`STM32 Code/src/`) is on the card, spelled exactly the same, and works when commanded.

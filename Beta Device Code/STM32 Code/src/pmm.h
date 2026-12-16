@@ -30,13 +30,14 @@
 
 namespace pmm {
 
-// --- Settings kept in the PMM's flash (Spec 5.1, 5.2). Off until the wall supply is chosen ---
+// --- Settings kept in the PMM's flash (Spec 5.1, 5.2) ---
 // When true, init() is followed by reading each setting back and writing it only if it differs, so reboots don't
 // wear the flash
-constexpr bool WRITE_CONFIG = false;
+constexpr bool WRITE_CONFIG = true;
 // Input current limit, mA: the most the PMM draws from the wall supply. It slows charging to stay under it, but it
 // can't limit the device's own draw. 3205 to 20000 in 240 mA steps, factory default 8000 (Spec 5.1).
-// PLACEHOLDER: RRC's PS100 (100 W) supply, per RRC's distributor
+// For the 24 V 10 A wall supply (the top of the PMM35's 19 to 24 V input): 120 W, half its rating, kept low to slow
+// charging
 constexpr uint16_t INPUT_CURRENT_LIMIT_MA = 5000;
 // Charging current cap, mA, below what the battery asks for. 0 turns the cap off, otherwise 612 to 6000 in 48 mA steps
 // (Spec 5.2). PLACEHOLDER: 3 A, per RRC's distributor for the PS100

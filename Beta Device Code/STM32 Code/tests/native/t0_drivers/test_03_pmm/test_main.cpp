@@ -1,7 +1,8 @@
 // test_03_pmm
 // Tier 0 (the module on the fake hardware): pmm.cpp, the RRC PMM35 power management module and its battery over SMBus,
-// on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is off
-// (a constexpr), so the flash settings are checked by putting the module in its CONFIGURE phase directly.
+// on the fake SMBus. New with the beta device (the Pi had no PMM), so there's no Pi test to port. WRITE_CONFIG is on
+// (a constexpr), so init() is followed by the flash settings check. The settings tests start that check over with
+// start_configure(), to look at its transactions on their own.
 //
 // The fake bus is the hardware as it is: the PMM port wired to the IMUs' I2C3 on the main board, a PMM35 that
 // reads its factory defaults and full ChargerStatus() word (with_pmm.h's pmm35), and only the codes the STM32 core's
@@ -74,7 +75,7 @@ size_t count_writes(uint32_t pin, int level) {
     return count;
 }
 
-// The flash settings from the first, as WRITE_CONFIG would start them after the probe
+// The flash settings check from the first setting, as init() starts it, with the bus log cleared
 void start_configure() {
     pmm::_setting_index = 0;
     pmm::_setting_step = pmm::SettingStep::READ;
@@ -136,7 +137,7 @@ void test_init_uses_i2c3_as_it_is_and_leaves_reset_alone() {
     TEST_ASSERT_EQUAL(0, count_writes(PMM_RST_PIN, LOW));
     // I2C3's pins are the bus's own: nothing bit-banged on them
     TEST_ASSERT_TRUE(fake::pin_writes.empty());
-    TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::ready());  // not until the flash settings are checked (WRITE_CONFIG)
 }
 
 void test_the_pmm_and_battery_addresses_dont_clash_with_the_imus() {
@@ -157,7 +158,7 @@ void test_init_waits_out_the_battery_authentication_before_its_first_transaction
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     TEST_ASSERT_EQUAL(2, fake::smbus.log.size());  // the PMM's ChargerSpecInfo(), then the battery's Voltage()
     TEST_ASSERT_EQUAL_UINT32(pmm::QUIET_AFTER_BOOT_MS, fake::smbus.log[0].at_ms);
-    TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::ready());  // not until the flash settings are checked (WRITE_CONFIG)
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 initialized"));
 }
 
@@ -167,10 +168,10 @@ void test_init_later_than_the_boot_wait_probes_straight_away() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     TEST_ASSERT_EQUAL_UINT32(60000, fake::smbus.log[0].at_ms);
     TEST_ASSERT_EQUAL_UINT32(60000, fake::now_ms);
-    TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::ready());  // not until the flash settings are checked (WRITE_CONFIG)
 }
 
-void test_polling_starts_a_slot_after_init() {
+void test_polling_starts_a_slot_after_the_settings_check() {
     set_healthy_pmm();
     init_pmm_ready();
     fake::smbus.log.clear();
@@ -186,7 +187,7 @@ void test_a_second_init_starts_over() {
     TEST_ASSERT_FALSE(pmm::get_status().wall_connected.has_value());
     TEST_ASSERT_FALSE(pmm::get_status().soc_pct.has_value());
     TEST_ASSERT_EQUAL_UINT32(fake::now_ms, pmm::get_status().wall_since_ms);
-    TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::ready());  // checks the flash settings again (WRITE_CONFIG)
 }
 
 // --- Probe ---
@@ -222,7 +223,7 @@ void test_init_rides_out_a_lost_arbitration_or_two() {
     TEST_ASSERT_EQUAL(3, count_transactions(CHARGER, pmm35::CHARGER_SPEC_INFO));
     TEST_ASSERT_EQUAL(2, count_logs("WARNING", "failed: bus error or timeout"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "PMM35"));
-    TEST_ASSERT_TRUE(pmm::ready());
+    TEST_ASSERT_FALSE(pmm::ready());  // not until the flash settings are checked (WRITE_CONFIG)
 }
 
 void test_init_fails_on_a_failed_read_too() {
@@ -236,7 +237,7 @@ void test_init_reads_the_batterys_voltage() {
     // sensing::battery_check() runs straight after init(), before the polling has read the battery
     set_healthy_pmm();
     fake::smbus.words[BATTERY][pmm35::BATTERY_VOLTAGE] = 27456;  // mV
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     TEST_ASSERT_EQUAL(1, count_transactions(BATTERY, pmm35::BATTERY_VOLTAGE));
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 27.456f, *pmm::get_status().battery_v);
     // Fresh from init(): kept for VALUE_STALE_MS like a polled one
@@ -278,15 +279,32 @@ void test_probe_carries_on_with_an_unexpected_spec_info() {
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "ChargerSpecInfo() is 0x0001, a PMM35 reads 0x0003"));
 }
 
-void test_without_write_config_the_flash_is_never_written() {
-    TEST_ASSERT_FALSE(pmm::WRITE_CONFIG);
-    set_healthy_pmm();  // the factory defaults, not ours
+void test_init_writes_the_flash_settings_before_it_polls() {
+    // WRITE_CONFIG: the PMM's flash gets pmm.h's settings, here over its factory defaults
+    TEST_ASSERT_TRUE(pmm::WRITE_CONFIG);
+    set_healthy_pmm();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
+    fake::smbus.log.clear();
+    run_pmm_until_ready();
+    TEST_ASSERT_EQUAL(0, count_transactions(CHARGER, pmm35::CHARGER_STATUS));  // no polling until they're checked
+    TEST_ASSERT_EQUAL(1, count_writes_to(CHARGER, pmm35::INPUT_CURRENT_LIMIT));
+    TEST_ASSERT_EQUAL(1, count_writes_to(EXTENDED, pmm35::CUSTOM_CHARGING_CURRENT));
+    TEST_ASSERT_EQUAL_UINT16(pmm::INPUT_CURRENT_LIMIT_MA, fake::smbus.words[CHARGER][pmm35::INPUT_CURRENT_LIMIT]);
+    TEST_ASSERT_EQUAL_UINT16(pmm::CUSTOM_CHARGING_CURRENT_MA,
+                             fake::smbus.words[EXTENDED][pmm35::CUSTOM_CHARGING_CURRENT]);
+}
+
+void test_a_reboot_with_the_settings_in_flash_writes_nothing() {
+    // Written on an earlier boot: each is read back and left, so reboots don't wear the flash
+    set_healthy_pmm();
+    set_pmm_configured();
     init_pmm_ready();
     run_pmm_ms(10000);
     for (const fake::SmbusTransaction& transaction : fake::smbus.log) {
         TEST_ASSERT_FALSE(transaction.write);
     }
-    TEST_ASSERT_EQUAL(0, count_transactions(CHARGER, pmm35::INPUT_CURRENT_LIMIT));
+    TEST_ASSERT_EQUAL(1, count_transactions(CHARGER, pmm35::INPUT_CURRENT_LIMIT));
+    TEST_ASSERT_EQUAL(1, count_transactions(EXTENDED, pmm35::CUSTOM_CHARGING_CURRENT));
 }
 
 // --- Polling ---
@@ -672,7 +690,7 @@ void test_settings_are_the_header_constants_in_range() {
 void test_configure_leaves_settings_that_already_match() {
     set_healthy_pmm();
     set_pmm_configured();
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
     TEST_ASSERT_FALSE(pmm::ready());  // not until the settings are checked
 
@@ -692,7 +710,7 @@ void test_configure_writes_a_setting_thats_off_then_verifies_it_a_slot_later() {
     set_healthy_pmm();
     set_pmm_configured();
     fake::smbus.words[CHARGER][pmm35::INPUT_CURRENT_LIMIT] = pmm35::INPUT_CURRENT_LIMIT_DEFAULT_MA;
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
 
     run_slot();  // read
@@ -717,7 +735,7 @@ void test_configure_reports_a_setting_that_doesnt_take() {
     set_healthy_pmm();
     set_pmm_configured();
     fake::smbus.words[EXTENDED][pmm35::CUSTOM_CHARGING_CURRENT] = pmm35::CUSTOM_CHARGING_CURRENT_DEFAULT_MA;
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
 
     run_slot();  // InputCurrentLimit already right
@@ -731,7 +749,7 @@ void test_configure_reports_a_setting_that_doesnt_take() {
 
 void test_configure_gives_up_on_a_setting_after_its_attempts() {
     set_healthy_pmm();  // the factory defaults: both off
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
 
     run_slot();  // read: off
@@ -760,7 +778,7 @@ void test_configure_from_the_factory_defaults_writes_only_the_two_settings() {
     // the MCU can't read as an alert), EnablePullups(), Reset(), the low power mode, PowerPathControl() or
     // ExtConfigAddress()
     set_healthy_pmm();
-    init_pmm_ready();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
     run_pmm_ms(10 * pmm::SLOT_MS);
     TEST_ASSERT_TRUE(pmm::ready());
@@ -906,7 +924,7 @@ int main() {
     RUN_TEST(test_the_pmm_and_battery_addresses_dont_clash_with_the_imus);
     RUN_TEST(test_init_waits_out_the_battery_authentication_before_its_first_transaction);
     RUN_TEST(test_init_later_than_the_boot_wait_probes_straight_away);
-    RUN_TEST(test_polling_starts_a_slot_after_init);
+    RUN_TEST(test_polling_starts_a_slot_after_the_settings_check);
     RUN_TEST(test_a_second_init_starts_over);
     RUN_TEST(test_init_fails_if_the_pmm_doesnt_answer);
     RUN_TEST(test_init_rides_out_a_lost_arbitration_or_two);
@@ -915,7 +933,8 @@ int main() {
     RUN_TEST(test_init_fails_if_the_battery_doesnt_answer);
     RUN_TEST(test_init_rides_out_a_lost_arbitration_with_the_battery);
     RUN_TEST(test_probe_carries_on_with_an_unexpected_spec_info);
-    RUN_TEST(test_without_write_config_the_flash_is_never_written);
+    RUN_TEST(test_init_writes_the_flash_settings_before_it_polls);
+    RUN_TEST(test_a_reboot_with_the_settings_in_flash_writes_nothing);
     RUN_TEST(test_poll_reads_charger_status_every_other_slot_and_the_rest_in_turn);
     RUN_TEST(test_one_transaction_per_slot);
     RUN_TEST(test_status_values_are_converted);

@@ -1382,6 +1382,8 @@ void test_off_wall_power_follows_the_pmms_wall_flag() {
     TEST_ASSERT_FALSE(off_wall());
     init_pmm_with_battery_at(27.0f);
     TEST_ASSERT_FALSE(off_wall());
+    run_pmm_until_ready();  // the flash settings check
+    TEST_ASSERT_FALSE(off_wall());
 
     // On the wall
     run_pmm_ms(10 * pmm::SLOT_MS);
@@ -1402,6 +1404,7 @@ void test_off_wall_power_follows_the_pmms_wall_flag() {
 void test_off_wall_power_on_battery_from_power_up() {
     // Powered up off the wall: off as soon as the flag settles
     init_pmm_with_battery_at(27.0f, false);
+    run_pmm_until_ready();  // the flash settings check
     run_pmm_ms(10 * pmm::SLOT_MS);
     TEST_ASSERT_TRUE(off_wall());
 }

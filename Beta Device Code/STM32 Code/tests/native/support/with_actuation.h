@@ -42,11 +42,18 @@ inline float plunger_travel_m(float position) {
 
 // Run the motor for ms with the fake plunger following its commands: a position target is reached at once, a velocity
 // command moves it at that speed (only while the moteus is replying in position mode). Past chest_travel_m, the
-// plunger presses on the chest and the q current jumps from free running to pressing
+// plunger presses on the chest and the q current jumps from free running to pressing. ripple_a adds the free-running
+// ripple test_27_air_descent measured: that many amps 14 times per motor revolution, and a quarter amp 28 times
 constexpr float FREE_RUNNING_A = 0.2f;
 constexpr float PRESSING_A = 3.0f;
 
-inline void run_plant_ms(uint32_t ms, float chest_travel_m = INFINITY) {
+inline float free_running_a(float position, float ripple_a) {
+    const double cycles = double(position) * sensing::CONTACT_RIPPLE_PER_REVOLUTION;
+    return float(FREE_RUNNING_A + ripple_a * std::sin(2.0 * PI * cycles) +
+                 (ripple_a > 0.0f ? 0.25 * std::sin(4.0 * PI * cycles + 1.0) : 0.0));
+}
+
+inline void run_plant_ms(uint32_t ms, float chest_travel_m = INFINITY, float ripple_a = 0.0f) {
     for (uint32_t i = 0; i < ms; i++) {
         fake::now_ms++;
         const fake::MoteusCommand* command = fake::last_position_command();
@@ -57,7 +64,9 @@ inline void run_plant_ms(uint32_t ms, float chest_travel_m = INFINITY) {
                 fake::moteus.position += float(command->command.velocity) * 0.001f;
             }
         }
-        fake::moteus.q_current = plunger_travel_m(fake::moteus.position) >= chest_travel_m ? PRESSING_A : FREE_RUNNING_A;
+        fake::moteus.q_current = plunger_travel_m(fake::moteus.position) >= chest_travel_m
+                                     ? PRESSING_A
+                                     : free_running_a(fake::moteus.position, ripple_a);
         motor::update();
     }
 }

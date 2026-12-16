@@ -156,7 +156,7 @@ void test_zeroing_still_finishes_on_chest_contact() {
                  motor::COMMAND_PERIOD_MS);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::read_sensors(ControlMode::ZEROING));
     fake::moteus.q_current = 1.0f + sensing::CONTACT_THRESHOLD_A + 1.0f;
-    run_motor_ms(sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
+    run_motor_ms((sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES) * motor::COMMAND_PERIOD_MS);
     TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, sensing::read_sensors(ControlMode::ZEROING));
 }
 

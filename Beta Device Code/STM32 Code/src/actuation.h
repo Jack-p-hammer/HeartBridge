@@ -12,8 +12,21 @@
 #include <Arduino.h>
 #include <utility>
 #include "Enums/error_codes.h"
+#include "motor.h"
 
 namespace actuation {
+
+// Plunger travel of each compression, in cm: 2 in, the bottom of the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in).
+// Padding and flex take up some of the travel before the chest moves, so the chest moves less than this. How much less
+// hasn't been measured. TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
+constexpr float COMPRESSION_DEPTH_CM = 5.08f;
+
+// Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
+// it. Reaching it without contact fails the descent (overextension). Here so the tests use the firmware's own limit
+constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
+
+static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
+              "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
 
 // Start the moteus-x1 over CAN-FD. Returns NORMAL_OPERATION if successful, motor::init()'s error (ERROR_CAN_INIT_FAILED)
 // if failed. Like everything here, a module's error is passed on as it is, so main sees what actually failed

@@ -10,9 +10,10 @@
 //   covers the whole travel
 // - the plunger back to the top (actuation::retract_plunger()), and the motor stopped there, as at power-up: everything
 //   after this prints or asks, which holds up the command loop past the moteus's watchdog
-// - the motor current over the descent, set against the contact detection's constants: the baseline from the first
-//   descent's window, and the largest rise above it held for CONTACT_SPIKE_SAMPLES replies anywhere down the travel,
-//   which CONTACT_THRESHOLD_A has to stay above. The same for the current in the push-down direction, signed
+// - the motor current over the descent, taken as sensing.cpp takes it (the push current, sensing::push_current_a()),
+//   set against the contact detection's constants (sensing.h): the baseline from the first descent's window, and the
+//   largest rise above it of the CONTACT_AVERAGE_REPLIES average, held for CONTACT_SPIKE_SAMPLES averages, anywhere
+//   down the travel, which CONTACT_THRESHOLD_A has to stay above
 // - every reply printed as a TRACE line, which run_bench.py saves as its own CSV next to the results
 // - the operator confirms the plunger went down as far as the firmware thinks, and came back up: the motor direction
 //   (motor.h's BLDC_GEAR_RATIO sign) and the ball screw lead (BALL_SCREW_LEAD_M, a placeholder)
@@ -35,22 +36,21 @@
 namespace {
 
 constexpr uint32_t LOOP_TICK_MS = 50;  // as main.cpp
-// Chest contact detection, as sensing.cpp
-constexpr float CONTACT_SETTLE_SEC = 0.5f;
-constexpr float CONTACT_BASELINE_SEC = 0.5f;
-constexpr float CONTACT_THRESHOLD_A = 0.5f;
-constexpr int CONTACT_SPIKE_SAMPLES = 3;
+// Chest contact detection: sensing.h's own constants, so this test and the firmware can't drift apart
+using sensing::CONTACT_AVERAGE_REPLIES;
+using sensing::CONTACT_BASELINE_SEC;
+using sensing::CONTACT_SETTLE_SEC;
+using sensing::CONTACT_SPIKE_SAMPLES;
+using sensing::CONTACT_THRESHOLD_A;
 constexpr uint32_t SETTLE_MS = static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
 constexpr uint32_t BASELINE_END_MS = static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
-// As actuation.cpp's ZEROING_PLUNGER_TRAVEL_LIMIT_M: the ball screw's travel less a 2 in compression
-constexpr float TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - 0.0508f;
-// The q current's sign while the motor pushes the plunger down: the descent's velocity is signed by the gear train
-constexpr float PUSH_SIGN = motor::BLDC_ROTATIONS_PER_M < 0.0f ? -1.0f : 1.0f;
+// Where zeroing stops the descent: the ball screw's travel less one compression (actuation.h)
+constexpr float TRAVEL_LIMIT_M = actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M;
 
 constexpr uint32_t MOTOR_SETTLE_MS = 200;        // after set-up, for the moteus to go from stopped to position mode
 constexpr uint32_t DESCENT_DEADLINE_MS = 30000;  // zeroing's own timeout is 13 s; this only bounds the false contacts
 constexpr int MAX_FALSE_CONTACTS = 10;           // past this the detection trips all the time: stop, the trace says why
-constexpr uint32_t RETRACT_DEADLINE_MS = 15000;  // 18 cm at 8 cm/s takes about 2.2 s
+constexpr uint32_t RETRACT_DEADLINE_MS = 15000;  // 18 cm at 8 cm/s takes about 2.3 s
 constexpr uint32_t STOP_MS = 100;                // for request_stop_sequence()'s stop to go out and be answered
 constexpr uint32_t PROMPT_TIMEOUT_MS = 120000;
 // Every reply of the descent: 100 a second, so 1100 is 11 s, against the 8.9 s from the top to the travel limit. 8
@@ -78,13 +78,12 @@ struct Restart {
 
 // The descent's current, see _analyze()
 struct Analysis {
-    float baseline_a = NAN;       // mean |q current| over the first descent's baseline window
-    float push_baseline_a = NAN;  // the same, of the signed current pushing down
-    float abs_mean_a = 0.0f;      // past the baseline window, settled replies only, like the rest
-    float abs_max_a = 0.0f;
-    float push_mean_a = 0.0f;
-    float max_held_excess_a = -INFINITY;       // the largest rise above baseline_a held for CONTACT_SPIKE_SAMPLES
-    float max_held_push_excess_a = -INFINITY;  // the same, above push_baseline_a
+    float baseline_a = NAN;   // mean push current over the first descent's baseline window, as sensing.cpp takes it
+    float push_mean_a = 0.0f;  // past the baseline window, settled replies only, like the rest
+    float abs_max_a = 0.0f;    // the largest single |q current|
+    // The largest rise above baseline_a of the CONTACT_AVERAGE_REPLIES average, held for CONTACT_SPIKE_SAMPLES
+    // averages in a row: what sensing.cpp compares with CONTACT_THRESHOLD_A
+    float max_held_excess_a = -INFINITY;
     float velocity_mean_mps = 0.0f;
     float velocity_min_mps = INFINITY;
     int counted = 0;              // replies past the baseline window, settled
@@ -212,49 +211,74 @@ bool _settled(size_t index, int& next_descent, uint32_t& settled_from_ms) {
 }
 
 
-// The first descent's baselines, as sensing.cpp takes them: its settled replies from CONTACT_SETTLE_SEC to
-// CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC
+// The first descent's baseline, as sensing.cpp takes it: the push current of its settled replies from
+// CONTACT_SETTLE_SEC to CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC
 void _baselines(Analysis& analysis) {
     int next_descent = 0;
     uint32_t settled_from_ms = 0;
-    float abs_sum = 0.0f;
     float push_sum = 0.0f;
     int count = 0;
     for (size_t i = 0; i < _sample_count && _samples[i].t_ms < BASELINE_END_MS; i++) {
-        const float q_a = _from_int16(_samples[i].q_current, CURRENT_UNIT_A);
-        if (_settled(i, next_descent, settled_from_ms) && !isnan(q_a)) {
-            abs_sum += fabsf(q_a);
-            push_sum += PUSH_SIGN * q_a;
+        const float push_a = sensing::push_current_a(_from_int16(_samples[i].q_current, CURRENT_UNIT_A),
+                                                     motor::BLDC_ROTATIONS_PER_M);
+        if (_settled(i, next_descent, settled_from_ms) && !isnan(push_a)) {
+            push_sum += push_a;
             count++;
         }
     }
     if (count > 0) {
-        analysis.baseline_a = abs_sum / count;
-        analysis.push_baseline_a = push_sum / count;
+        analysis.baseline_a = push_sum / count;
     }
 }
 
 
-// The smallest of the last CONTACT_SPIKE_SAMPLES values in ring, once run has filled it
-float _held(const float* ring, int run) {
-    if (run < CONTACT_SPIKE_SAMPLES) {
-        return -INFINITY;
+// The averages sensing.cpp compares, and their rises held for CONTACT_SPIKE_SAMPLES in a row. Feed push currents in
+// order with add(); start_over() for a reply that isn't compared, as sensing.cpp's find_contact() does with NaN
+struct HeldRise {
+    float window[CONTACT_AVERAGE_REPLIES] = {};  // the latest push currents, a ring
+    float rises[CONTACT_SPIKE_SAMPLES] = {};     // the latest averages' rises above the baseline, a ring
+    int next_value = 0;
+    int next_rise = 0;
+    int filled = 0;  // values in window since the last start_over(), up to CONTACT_AVERAGE_REPLIES
+    int run = 0;     // averages since the last start_over(), up to CONTACT_SPIKE_SAMPLES
+
+    void start_over() {
+        filled = 0;
+        run = 0;
     }
-    float held = INFINITY;
-    for (int i = 0; i < CONTACT_SPIKE_SAMPLES; i++) {
-        held = fminf(held, ring[i]);
+
+    // The smallest rise of the last CONTACT_SPIKE_SAMPLES averages, -INFINITY until there are that many
+    float add(float push_a, float baseline_a) {
+        window[next_value] = push_a;
+        next_value = (next_value + 1) % CONTACT_AVERAGE_REPLIES;
+        filled = min(filled + 1, CONTACT_AVERAGE_REPLIES);
+        if (filled < CONTACT_AVERAGE_REPLIES || isnan(baseline_a)) {
+            return -INFINITY;
+        }
+        float sum_a = 0.0f;
+        for (const float value : window) {
+            sum_a += value;
+        }
+        rises[next_rise] = sum_a / CONTACT_AVERAGE_REPLIES - baseline_a;
+        next_rise = (next_rise + 1) % CONTACT_SPIKE_SAMPLES;
+        run = min(run + 1, CONTACT_SPIKE_SAMPLES);
+        if (run < CONTACT_SPIKE_SAMPLES) {
+            return -INFINITY;
+        }
+        float held = INFINITY;
+        for (const float rise : rises) {
+            held = fminf(held, rise);
+        }
+        return held;
     }
-    return held;
-}
+};
 
 
-// Everything past the first baseline window, against the first descent's baselines (the detection keeps its baseline
+// Everything past the first baseline window, against the first descent's baseline (the detection keeps its baseline
 // down the whole travel). Settled replies only, as the detection sees them
 void _analyze(Analysis& analysis) {
     _baselines(analysis);
-    float abs_ring[CONTACT_SPIKE_SAMPLES] = {};
-    float push_ring[CONTACT_SPIKE_SAMPLES] = {};
-    int run = 0;  // settled replies in a row
+    HeldRise held;
     int next_descent = 0;
     uint32_t settled_from_ms = 0;
     float velocity_sum = 0.0f;
@@ -264,25 +288,20 @@ void _analyze(Analysis& analysis) {
             analysis.max_gap_ms = max(analysis.max_gap_ms, uint32_t(sample.t_ms - _samples[i - 1].t_ms));
         }
         const float q_a = _from_int16(sample.q_current, CURRENT_UNIT_A);
+        const float push_a = sensing::push_current_a(q_a, motor::BLDC_ROTATIONS_PER_M);
         const float velocity_mps = _from_int16(sample.velocity, VELOCITY_UNIT_MPS);
-        if (!_settled(i, next_descent, settled_from_ms) || sample.t_ms < BASELINE_END_MS || isnan(q_a)) {
-            run = 0;
+        if (!_settled(i, next_descent, settled_from_ms) || sample.t_ms < BASELINE_END_MS || isnan(push_a)) {
+            held.start_over();
             continue;
         }
-        abs_ring[run % CONTACT_SPIKE_SAMPLES] = fabsf(q_a) - analysis.baseline_a;
-        push_ring[run % CONTACT_SPIKE_SAMPLES] = PUSH_SIGN * q_a - analysis.push_baseline_a;
-        run++;
-        analysis.max_held_excess_a = fmaxf(analysis.max_held_excess_a, _held(abs_ring, run));
-        analysis.max_held_push_excess_a = fmaxf(analysis.max_held_push_excess_a, _held(push_ring, run));
-        analysis.abs_mean_a += fabsf(q_a);
+        analysis.max_held_excess_a = fmaxf(analysis.max_held_excess_a, held.add(push_a, analysis.baseline_a));
         analysis.abs_max_a = fmaxf(analysis.abs_max_a, fabsf(q_a));
-        analysis.push_mean_a += PUSH_SIGN * q_a;
+        analysis.push_mean_a += push_a;
         velocity_sum += velocity_mps;
         analysis.velocity_min_mps = fminf(analysis.velocity_min_mps, velocity_mps);
         analysis.counted++;
     }
     if (analysis.counted > 0) {
-        analysis.abs_mean_a /= analysis.counted;
         analysis.push_mean_a /= analysis.counted;
         analysis.velocity_mean_mps = velocity_sum / analysis.counted;
     }
@@ -368,13 +387,10 @@ void test_current() {
     Analysis analysis;
     _analyze(analysis);
     bench::metric("baseline_a", analysis.baseline_a, "A");
-    bench::metric("q_abs_mean_a", analysis.abs_mean_a, "A");
+    bench::metric("q_push_mean_a", analysis.push_mean_a, "A");
     bench::metric("q_abs_max_a", analysis.abs_max_a, "A");
     bench::metric("max_held_excess_a", analysis.max_held_excess_a, "A");
     bench::metric("threshold_margin_a", CONTACT_THRESHOLD_A - analysis.max_held_excess_a, "A");
-    bench::metric("push_baseline_a", analysis.push_baseline_a, "A");
-    bench::metric("q_push_mean_a", analysis.push_mean_a, "A");
-    bench::metric("max_held_push_excess_a", analysis.max_held_push_excess_a, "A");
     bench::metric("velocity_mean_mps", analysis.velocity_mean_mps, "m/s");
     bench::metric("velocity_min_mps", analysis.counted ? analysis.velocity_min_mps : 0.0f, "m/s");
     bench::metric("not_position_replies", _not_position, "count");

@@ -35,6 +35,7 @@ Each suite is one `test_main.cpp` that `#include`s the `src/` files it tests. Th
 | `fakes/` | Header-only stand-ins for the hardware libraries: `Arduino.h` (a fake millisecond clock, pins, PWM, the console), the USART2 registers the screens use, the clock controller (`fake_rcc.h`: the clock setup's HAL calls, the clock tree's frequencies worked out from them, and the STM32G431's limits in `fake::clock_problems()`), the moteus over FDCAN (`MoteusStm32Fdcan.h`), `Wire.h` (the PMM's SMBus) and the LSM6DSV16X IMUs. All of their state is in `namespace fake`. |
 | `support/native_test.h` | Unity, the fakes, `reset_fakes()`, `count_logs()` and `TEST_ASSERT_ERROR()` (prints the `ErrorCode` names). |
 | `support/with_<module>.h` | The real module on the fakes, with a `reset_<module>()` that puts its state back to power-up, and helpers to run it for some fake milliseconds. They build on each other (`with_actuation.h` includes `with_sensing.h`, which includes `with_motor.h`). |
+| `support/measured_air_current.h` | The q current of a real descent in air (test_27_air_descent's trace of 2026-12-15, 10 ms apart), for checking chest contact detection against the motor's real ripple. |
 | `support/with_main.h` | The real `main.cpp` on whole-module fakes, like the Pi's `install_fake_main_modules()`. The test defines the actuation, HMI, sensing and motor functions itself; each records its call and returns what its `std::function` in `fake::modules` says. |
 
 Some notes:
@@ -54,7 +55,7 @@ Some notes:
 
 ## Current test inventory
 
-326 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
+382 tests. Format: `case -> result`. In suite order. Where a suite matches a Pi test file, it says which.
 
 ### t0_drivers/test_00_system_clock (15), new: the clock setup (`system_clock.cpp`)
 - Clock tree: SYSCLK 170 MHz from the PLL on the 8 MHz crystal, the buses at SYSCLK, SystemCoreClock updated. PLL input, VCO and outputs within their limits. Nothing breaks the STM32G431's limits. Boost mode set before the switch to 170 MHz, four flash wait states.
@@ -105,17 +106,17 @@ The fake PMM35 (`support/with_pmm.h`'s `pmm35`) comes from the Spec and the boar
 - read_sensors(): NORMAL_OPERATION within limits in every mode. Invalid mode -> INTERNAL_ERROR. IMU failure mid-operation -> its no-reply error. Tilt limit in every direction on either IMU -> ERROR_IMU_KNEEL_FAILURE, limits per control mode.
 - Shove: none while the baseline is taken or when still. A shove reads the push then the stop, across the body along device z. A slow lean isn't a shove. A shove doesn't move the tilt. The average carries on across a wait. Limits both ways along both axes.
 - reset_kneel_failure_checks() starts over. Each check change is logged once, and again after a reset. A tilt and a shove on one read log both.
-- Chest contact: not before detection starts. Ignores settling, compares to the baseline average, needs spike samples in a row, uses every kept sample, only samples after detection starts. No baseline -> never. Stays reported until detection restarts. read_sensors() reports contact only while zeroing, and not over a kneel failure (the failure wins).
+- Chest contact: not before detection starts. Ignores settling. The baseline is the signed push current (push_current_a(), by the gear train's sign) averaged over one motor revolution, as a running sum, and starts over on a motor restart before it's taken. Contact is CONTACT_SPIKE_SAMPLES averages of CONTACT_AVERAGE_REPLIES replies (two cycles of the 14-per-revolution ripple) in a row over the baseline by CONTACT_THRESHOLD_A: a sustained rise trips it within one average and run, a short spike or braking (current against the push) never does, at the threshold isn't over it. find_contact() for any settings, NaN starts the average over, invalid arguments -> INTERNAL_ERROR. On the free-running current recorded by test_27_air_descent (`support/measured_air_current.h`), single replies trip at 0.5 A and the averages don't at 0.3, 0.5 or 0.8 A, and neither does the whole detection. Uses every kept sample, only samples after detection starts. No baseline -> never. Stays reported until detection restarts. read_sensors() reports contact only while zeroing, and not over a kneel failure (the failure wins).
 - zero_position(): captures the position. No motor reply -> ERROR_MOTOR_NO_REPLY.
 - battery_check(): the battery's voltage through the PMM (on the fake PMM35), not the moteus's. Threshold and above -> NORMAL_OPERATION, below -> ERROR_BATTERY_LOW. No reading (before pmm::init(), or the battery silent until it's stale) -> ERROR_BATTERY_NO_REPLY. get_battery_voltage(): the same reading in volts, following each new poll, and the same ERROR_BATTERY_NO_REPLY (with 0) without one. off_wall_power(): follows the PMM's wall flag (unknown and connected -> false, disconnected -> true), including from power-up on battery. check_hinges() (placeholder) -> NORMAL_OPERATION.
 
-### t1_modules/test_05_actuation (41), from `test_actuation.py`
+### t1_modules/test_05_actuation (42), from `test_actuation.py`
 - init_motor(): starts the motor. Failure -> the motor's error. check_motor(): the motor's error, passed on as it is.
 - init_zeroing() starts the timeout, chest contact detection and the kneel checks over. init_compressions() returns its start time and restarts the waveform at the down stroke.
-- Zeroing descent: from the top on the first tick, constant velocity with a force cap well under the plunger limit. Plunger travel limit -> ERROR_ZEROING_NO_CONTACT and hold. Limits come from the ball screw and compression constants. Chest contact -> ZEROING_FINISHED and hold. End to end on the plant, the chest is found by the current spike. A restart clears earlier contact.
+- Zeroing descent: from the top on the first tick, constant velocity with a force cap well under the plunger limit. Plunger travel limit -> ERROR_ZEROING_NO_CONTACT and hold. Limits come from the ball screw and compression constants. Chest contact -> ZEROING_FINISHED and hold. End to end on the plant, the chest is found by the current spike, also through the measured free-running ripple (stopping within 3 mm of the chest). A restart clears earlier contact.
 - Zeroing timeout: 1.5x the longest descent -> ERROR_ZEROING_TIMEOUT and hold.
 - Zeroing failures: motor error, refused command, sensor failure or kneel failure -> passed through. Each stops the descent. A stop that fails -> its motor error, over why zeroing stopped.
-- Compressions: 7.5 cm of plunger travel (not chest depth, which only a manikin can check), at a rate within the AHA guidelines. The caps make each stroke take STROKE_SEC. The setpoint flips between stroke ends and carries on across millis() wrapping. Each tick sends the stroke extreme with its caps. Sensor, motor or refused command -> its failure. Kneel failure passed through.
+- Compressions: 5.08 cm (2 in) of plunger travel (not chest depth, which only a manikin can check), at a rate within the AHA guidelines. The caps make each stroke take STROKE_SEC. The setpoint flips between stroke ends and carries on across millis() wrapping. Each tick sends the stroke extreme with its caps. Sensor, motor or refused command -> its failure. Kneel failure passed through.
 - pause_compressions(): returns to the zeroed position. Sensor, motor or refused command -> its failure.
 - abort_compressions(): needs no sensing init, reads no sensors, goes to the top. Refused command -> the motor's error.
 - retract_plunger(): home -> (NORMAL_OPERATION, true) without logging. Away -> retracts to the top, logs once each way. Refused command -> failure. End to end, the plunger gets home.

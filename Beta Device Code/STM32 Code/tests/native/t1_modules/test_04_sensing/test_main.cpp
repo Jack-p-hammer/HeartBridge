@@ -6,6 +6,7 @@
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include "with_sensing.h"
+#include "measured_air_current.h"
 
 using sensing::Quaternion;
 using sensing::Shove;
@@ -35,6 +36,13 @@ void run_current(float amps, uint32_t ms) {
     run_motor_ms(ms);
 }
 
+// sensing's chest contact check, which must not fail: whether it found contact
+bool contact() {
+    const std::pair<ErrorCode, bool> result = sensing::_chest_contact_detected();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
+    return result.second;
+}
+
 // The motor up, chest contact detection started (clear of the 10 ms reply grid), and its settling time over
 void start_descent(float settling_amps = 0.0f) {
     init_sensing();
@@ -43,17 +51,35 @@ void start_descent(float settling_amps = 0.0f) {
     run_current(settling_amps, uint32_t(sensing::CONTACT_SETTLE_SEC * 1000.0f));
 }
 
-// start_descent(), then the baseline window at baseline_amps (its sign alternating, since only |q current| counts),
-// and a sample after it so the baseline is taken
+// start_descent(), then the baseline window at a steady push current of baseline_amps, and a reply after it so the
+// baseline is taken
 void start_descent_with_baseline(float baseline_amps) {
     start_descent(20.0f);  // a big settling transient, ignored
-    const uint32_t window_ms = uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f);
-    for (uint32_t elapsed = 0; elapsed < window_ms; elapsed += motor::COMMAND_PERIOD_MS) {
-        run_current((elapsed / motor::COMMAND_PERIOD_MS) % 2 ? -baseline_amps : baseline_amps, motor::COMMAND_PERIOD_MS);
-    }
-    run_current(baseline_amps, motor::COMMAND_PERIOD_MS);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    run_current(baseline_amps, uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+}
+
+// The free-running push current test_27_air_descent measured in air (2026-12-15): about +0.7 A, rippling +-0.7 A 14
+// times per motor revolution and +-0.25 A 28 times, so it dips below 0 A. At ms into the descent, at its 2 cm/s
+float measured_ripple_a(uint32_t ms, float amplitude_a = 0.7f) {
+    const double revolutions = ms * 1e-3 * sensing::CONTACT_ROTATIONS_PER_M * motor::ZEROING_DESCENT_VELOCITY_MPS;
+    const double cycles = revolutions * sensing::CONTACT_RIPPLE_PER_REVOLUTION;
+    return float(0.7 + amplitude_a * std::sin(2.0 * PI * cycles) + 0.25 * std::sin(4.0 * PI * cycles + 1.0));
+}
+
+// The motor's current replies set by amps_at(ms since start_ms) for ms, one reply at a time, reading for contact every
+// main loop tick as main.cpp does. Returns whether any read found contact
+template <typename AmpsAt>
+bool run_current_reading(AmpsAt amps_at, uint32_t start_ms, uint32_t ms) {
+    bool found = false;
+    for (uint32_t elapsed = 0; elapsed < ms; elapsed += motor::COMMAND_PERIOD_MS) {
+        run_current(amps_at(fake::now_ms - start_ms), motor::COMMAND_PERIOD_MS);
+        if ((elapsed / motor::COMMAND_PERIOD_MS) % (TICK_MS / motor::COMMAND_PERIOD_MS) == 0) {
+            found = contact() || found;
+        }
+    }
+    return found;
 }
 
 }  // namespace
@@ -918,41 +944,97 @@ void test_a_tilt_and_a_shove_on_the_same_read_log_both_checks() {
 void test_chest_contact_not_detected_before_detection_starts() {
     init_sensing();
     run_current(30.0f, 2000);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
 }
 
 void test_chest_contact_ignores_settling_and_compares_to_the_baseline_average() {
-    start_descent_with_baseline(1.0f);  // a 20 A settling transient, then |1.0| A either sign
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, *sensing::_contact_baseline_a);
+    start_descent(20.0f);  // a 20 A settling transient
+    // The window alternating 1.5 and 0.5 A: the baseline is their average
+    TEST_ASSERT_FALSE(run_current_reading([](uint32_t ms) { return (ms / motor::COMMAND_PERIOD_MS) % 2 ? 1.5f : 0.5f; },
+                                          fake::now_ms, uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + 20));
+    TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, 1.0f, *sensing::_contact_baseline_a);
 }
 
-void test_chest_contact_needs_spike_samples_in_a_row_over_threshold() {
-    start_descent_with_baseline(1.0f);
-    const float over = 1.0f + sensing::CONTACT_THRESHOLD_A + 0.1f;
-    const uint32_t period = motor::COMMAND_PERIOD_MS;
-    static_assert(sensing::CONTACT_SPIKE_SAMPLES == 3, "the runs below are one short of CONTACT_SPIKE_SAMPLES");
+void test_chest_contact_baseline_is_signed_so_dips_below_zero_lower_it() {
+    // Regression for the |q current| baseline: the ripple dips below 0 A, and taking the magnitude turned the dips into
+    // more current. Signed, +1.6 and -0.4 A average 0.6 A (their magnitudes would average 1.0)
+    start_descent(20.0f);
+    run_current_reading([](uint32_t ms) { return (ms / motor::COMMAND_PERIOD_MS) % 2 ? 1.6f : -0.4f; }, fake::now_ms,
+                        uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + 20);
+    TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.6f, *sensing::_contact_baseline_a);
+}
 
-    // One sample short, then back under: the count restarts
-    run_current(over, 2 * period);
-    run_current(1.0f, period);
-    run_current(-over, 2 * period);  // either sign
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
-    // A sample at the threshold isn't over it
-    run_current(1.0f + sensing::CONTACT_THRESHOLD_A, period);
-    run_current(over, 2 * period);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
-    // The third in a row
-    run_current(over, period);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+void test_chest_contact_baseline_covers_one_motor_revolution() {
+    // The window is one revolution at the descent speed, so a ripple that repeats every revolution averages out
+    const float revolution_sec = 1.0f / (sensing::CONTACT_ROTATIONS_PER_M * motor::ZEROING_DESCENT_VELOCITY_MPS);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, revolution_sec, sensing::CONTACT_BASELINE_SEC);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.635f, sensing::CONTACT_BASELINE_SEC);  // 12.7 mm at 2 cm/s
+    // Every reply of it is summed, though it's as long as the motor's reply history: reads every tick, the first replies
+    // of the window at 0.5 A and the rest at 1.0 A
+    start_descent(20.0f);
+    const uint32_t start_ms = fake::now_ms;
+    run_current_reading([](uint32_t ms) { return ms < 5 * motor::COMMAND_PERIOD_MS ? 0.5f : 1.0f; }, start_ms,
+                        uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + 20);
+    TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+    const int replies = sensing::_baseline_count;
+    TEST_ASSERT_TRUE(replies >= int(sensing::CONTACT_BASELINE_SEC * 1000.0f / motor::COMMAND_PERIOD_MS) - 1);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, (5 * 0.5f + (replies - 5) * 1.0f) / replies, *sensing::_contact_baseline_a);
+}
+
+void test_chest_contact_ignores_the_measured_free_running_ripple() {
+    // A model of the ripple test_27 measured in air (measured_ripple_a()), through the baseline window and 3 s of
+    // descent, read every tick: never contact. Also with the ripple 20% bigger than measured
+    for (const float amplitude_a : {0.7f, 0.84f}) {
+        setUp();
+        start_descent(20.0f);
+        const uint32_t start_ms = fake::now_ms;
+        const auto ripple = [amplitude_a](uint32_t ms) { return measured_ripple_a(ms, amplitude_a); };
+        TEST_ASSERT_FALSE(run_current_reading(ripple, start_ms, uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + 3000));
+        TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+        TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.7f, *sensing::_contact_baseline_a);
+    }
+    TEST_ASSERT_EQUAL(0, count_logs("INFO", "Chest contact"));
+}
+
+void test_chest_contact_finds_a_sustained_rise_within_the_average_and_run() {
+    // A rise of twice the threshold is over it once half the average holds it, and found CONTACT_SPIKE_SAMPLES - 1
+    // replies later: within CONTACT_AVERAGE_REPLIES + CONTACT_SPIKE_SAMPLES - 1 replies of the rise, at most
+    start_descent_with_baseline(1.0f);
+    run_current(1.0f, sensing::CONTACT_AVERAGE_REPLIES * motor::COMMAND_PERIOD_MS);  // a full average at the baseline
+    const float pressing = 1.0f + 2.0f * sensing::CONTACT_THRESHOLD_A;
+    const int first_over = sensing::CONTACT_AVERAGE_REPLIES / 2 + 1;
+    run_current(pressing, (first_over + sensing::CONTACT_SPIKE_SAMPLES - 2) * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_FALSE(contact());
+    run_current(pressing, motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(contact());
+    TEST_ASSERT_TRUE(first_over + sensing::CONTACT_SPIKE_SAMPLES - 1 <=
+                     sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES - 1);
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Chest contact"));
 }
 
-void test_chest_contact_uses_every_kept_sample() {
-    // A spike that's over by the time of the read still counts
+void test_chest_contact_short_spike_no_longer_counts() {
+    // Regression: CONTACT_SPIKE_SAMPLES replies over the threshold used to be contact. Averaged, they aren't
     start_descent_with_baseline(1.0f);
-    run_current(3.0f, 3 * motor::COMMAND_PERIOD_MS);
+    run_current(1.0f + 2.0f * sensing::CONTACT_THRESHOLD_A, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
     run_current(1.0f, 200);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
+}
+
+void test_chest_contact_never_counts_braking() {
+    // A negative push current is the motor holding the plunger back: however big, never contact (its magnitude was)
+    start_descent_with_baseline(1.0f);
+    run_current(-10.0f, 300);
+    TEST_ASSERT_FALSE(contact());
+}
+
+void test_chest_contact_uses_every_kept_sample() {
+    // A rise that's over by the time of the read still counts
+    start_descent_with_baseline(1.0f);
+    run_current(3.0f, (sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES) * motor::COMMAND_PERIOD_MS);
+    run_current(1.0f, 200);
+    TEST_ASSERT_TRUE(contact());
 }
 
 void test_chest_contact_only_counts_samples_after_detection_starts() {
@@ -964,32 +1046,33 @@ void test_chest_contact_only_counts_samples_after_detection_starts() {
     run_motor_ms(uint32_t(sensing::CONTACT_SETTLE_SEC * 1000.0f));
     fake::moteus.replying = true;
     run_current(1.0f, uint32_t(sensing::CONTACT_BASELINE_SEC * 1000.0f) + 20);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, *sensing::_contact_baseline_a);
 }
 
 void test_chest_contact_never_detected_without_a_baseline() {
-    // No replies during the baseline window: nothing to compare against, even with spikes later
+    // No replies during the baseline window: nothing to compare against, even with a rise later
     init_sensing();
     sensing::init_contact_detection();
     fake::moteus.replying = false;
     run_motor_ms(uint32_t((sensing::CONTACT_SETTLE_SEC + sensing::CONTACT_BASELINE_SEC) * 1000.0f) + 5);
     fake::moteus.replying = true;
     run_current(10.0f, 200);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_FALSE(sensing::_contact_baseline_a.has_value());
 }
 
 void test_chest_contact_stays_reported_until_detection_restarts() {
     start_descent_with_baseline(1.0f);
+    run_current(3.0f, 150);
+    TEST_ASSERT_TRUE(contact());
     run_current(3.0f, 100);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
-    run_current(3.0f, 100);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
-    // A new descent forgets it
+    TEST_ASSERT_TRUE(contact());
+    // A new descent forgets it, and everything summed for its baseline
     sensing::init_contact_detection();
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_FALSE(sensing::_contact_baseline_a.has_value());
+    TEST_ASSERT_EQUAL(0, sensing::_baseline_count);
 }
 
 void test_chest_contact_ignores_a_motor_restart_after_the_baseline() {
@@ -1000,49 +1083,59 @@ void test_chest_contact_ignores_a_motor_restart_after_the_baseline() {
     fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
     const uint32_t restart_ms = fake::now_ms;
     run_current(3.0f, 150);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "the motor restarted"));
     // Still ignored once the restart's replies have left the motor's history, while the spike's are still in it
     const uint32_t history_ms = motor::STATE_HISTORY_LENGTH * motor::COMMAND_PERIOD_MS;
     run_current(1.0f, restart_ms + history_ms + 60 - fake::now_ms);
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
-    // The baseline is kept, and a spike after the settling counts
+    TEST_ASSERT_FALSE(contact());
+    // The baseline is kept, and a rise after the settling counts
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, *sensing::_contact_baseline_a);
-    run_current(3.0f, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    run_current(3.0f, (sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES) * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(contact());
     TEST_ASSERT_EQUAL(1, count_logs("WARNING", "the motor restarted"));
 }
 
 void test_chest_contact_starts_over_after_a_motor_restart_before_the_baseline() {
     start_descent(20.0f);
-    run_current(1.0f, 200);  // into the baseline window
+    run_current(1.0f, 200);  // into the baseline window, read as main.cpp does
+    TEST_ASSERT_FALSE(contact());
     fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
     run_current(5.0f, 100);  // the restart's spike
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     // The settling and the baseline window again, from the restart: neither the 1 A before it nor the spike counts
     run_current(2.0f, uint32_t((sensing::CONTACT_SETTLE_SEC + sensing::CONTACT_BASELINE_SEC) * 1000.0f));
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
+    TEST_ASSERT_FALSE(contact());
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.0f, *sensing::_contact_baseline_a);
-    run_current(2.0f + sensing::CONTACT_THRESHOLD_A + 0.1f, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    run_current(2.0f + 2.0f * sensing::CONTACT_THRESHOLD_A,
+                (sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES) * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(contact());
 }
 
-void test_chest_contact_spike_run_restarts_after_a_motor_restart() {
-    // Samples over the threshold on either side of the restart's settling don't add up to a run
+void test_chest_contact_average_restarts_after_a_motor_restart() {
+    // Replies over the threshold on either side of the restart's settling don't add up to an average
     start_descent_with_baseline(1.0f);
-    const float over = 1.0f + sensing::CONTACT_THRESHOLD_A + 0.1f;
-    run_current(over, (sensing::CONTACT_SPIKE_SAMPLES - 1) * motor::COMMAND_PERIOD_MS);
+    const float pressing = 1.0f + 2.0f * sensing::CONTACT_THRESHOLD_A;
+    run_current(pressing, (sensing::CONTACT_AVERAGE_REPLIES - 1) * motor::COMMAND_PERIOD_MS);
     fake::moteus.mode = motor::MODE_POSITION_TIMEOUT;
-    run_current(over, uint32_t(sensing::CONTACT_SETTLE_SEC * 1000.0f) + 3 * motor::COMMAND_PERIOD_MS);
-    // Just after the settling: still short of a run
-    TEST_ASSERT_FALSE(sensing::_chest_contact_detected());
-    run_current(over, sensing::CONTACT_SPIKE_SAMPLES * motor::COMMAND_PERIOD_MS);
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    run_current(pressing, uint32_t(sensing::CONTACT_SETTLE_SEC * 1000.0f) + 3 * motor::COMMAND_PERIOD_MS);
+    // Just after the settling: still short of a full average (this read also notes the restart)
+    TEST_ASSERT_FALSE(contact());
+    // From the end of the settling, a full average and a run take CONTACT_AVERAGE_REPLIES + CONTACT_SPIKE_SAMPLES - 1
+    // replies: not found before, read after every reply
+    const uint32_t settled_ms = sensing::_contact_settled_ms;
+    const uint32_t needed = sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES - 1;
+    while (fake::now_ms + motor::COMMAND_PERIOD_MS < settled_ms + needed * motor::COMMAND_PERIOD_MS) {
+        run_current(pressing, motor::COMMAND_PERIOD_MS);
+        TEST_ASSERT_FALSE(contact());
+    }
+    run_current(pressing, 3 * motor::COMMAND_PERIOD_MS);
+    TEST_ASSERT_TRUE(contact());
 }
 
 void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure() {
     start_descent_with_baseline(1.0f);
-    run_current(3.0f, 100);
+    run_current(3.0f, 150);
     // Outside zeroing, contact is ignored
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::read_sensors(ControlMode::COMPRESSIONS));
     TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, sensing::read_sensors(ControlMode::ZEROING));
@@ -1052,6 +1145,133 @@ void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_f
     set_tilt(sensing::zeroing_limits.tilt_deg + 5.0f);
     TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_KNEEL_FAILURE, sensing::read_sensors(ControlMode::ZEROING));
     TEST_ASSERT_TRUE(sensing::_imu_states[0].tilt_check_failing);
+}
+
+// --- push_current_a(), find_contact(): the maths, with the constants varied ---
+
+void test_push_current_follows_the_gear_trains_direction() {
+    TEST_ASSERT_EQUAL_FLOAT(1.2f, sensing::push_current_a(1.2f, 78.74f));
+    TEST_ASSERT_EQUAL_FLOAT(-1.2f, sensing::push_current_a(1.2f, -78.74f));  // a reversing gear train
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, sensing::push_current_a(-0.5f, -1.0f));
+    TEST_ASSERT_EQUAL_FLOAT(sensing::push_current_a(0.3f, motor::BLDC_ROTATIONS_PER_M) * (motor::BLDC_ROTATIONS_PER_M < 0.0f ? -1.0f : 1.0f), 0.3f);
+    for (const float bad : {NAN, INFINITY, -INFINITY}) {
+        TEST_ASSERT_TRUE(std::isnan(sensing::push_current_a(bad, 78.74f)));
+        TEST_ASSERT_TRUE(std::isnan(sensing::push_current_a(1.0f, bad)));
+    }
+    TEST_ASSERT_TRUE(std::isnan(sensing::push_current_a(1.0f, 0.0f)));
+}
+
+// find_contact() on values at baseline 0 that step to rise at index step, with settings
+std::optional<sensing::ContactFound> find_step(float rise, size_t step, size_t count, const sensing::ContactSettings& settings) {
+    float values[200] = {};
+    TEST_ASSERT_TRUE(count <= 200);
+    for (size_t i = 0; i < count; i++) {
+        values[i] = i < step ? 0.0f : rise;
+    }
+    const auto result = sensing::find_contact(values, count, 0.0f, settings);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, result.first);
+    return result.second;
+}
+
+void test_find_contact_counts_averages_in_a_row_for_any_settings() {
+    const sensing::ContactSettings cases[] = {
+        sensing::CONTACT_SETTINGS, {0.5f, 1, 1}, {0.8f, 4, 2}, {1.5f, sensing::CONTACT_AVERAGE_MAX_REPLIES, 5},
+        {0.1f, 2, 10}};
+    for (const sensing::ContactSettings& settings : cases) {
+        // A step of twice the threshold: an average is over it once more than half of it holds the step
+        const size_t step = 40;
+        const size_t first_over = size_t(settings.average_replies / 2 + 1);
+        const size_t found_at = step + first_over - 1 + size_t(settings.spike_samples) - 1;
+        const auto found = find_step(2.0f * settings.threshold_a, step, found_at + 5, settings);
+        TEST_ASSERT_TRUE(found.has_value());
+        TEST_ASSERT_EQUAL_UINT32(found_at, found->index);
+        // One value short of the run: none
+        TEST_ASSERT_FALSE(find_step(2.0f * settings.threshold_a, step, found_at, settings).has_value());
+    }
+}
+
+void test_find_contact_at_the_threshold_is_not_over_it() {
+    for (const float threshold : {0.25f, 0.5f, 0.8f, 2.0f}) {
+        const sensing::ContactSettings settings = {threshold, 4, 2};
+        TEST_ASSERT_FALSE(find_step(threshold, 0, 50, settings).has_value());
+        TEST_ASSERT_TRUE(find_step(threshold * 1.01f, 0, 50, settings).has_value());
+    }
+}
+
+void test_find_contact_nan_starts_the_average_over() {
+    const sensing::ContactSettings settings = {0.5f, 3, 1};
+    const float split[] = {1.0f, 1.0f, NAN, 1.0f, 1.0f};
+    TEST_ASSERT_FALSE(sensing::find_contact(split, 5, 0.0f, settings).second.has_value());
+    const float whole[] = {1.0f, 1.0f, NAN, 1.0f, 1.0f, 1.0f};
+    const auto found = sensing::find_contact(whole, 6, 0.0f, settings).second;
+    TEST_ASSERT_TRUE(found.has_value());
+    TEST_ASSERT_EQUAL_UINT32(5, found->index);
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, found->average_a);
+    // Finite values too big to add up count as untrusted, not as contact
+    const float huge[] = {3e38f, 3e38f, 3e38f, 3e38f};
+    TEST_ASSERT_FALSE(sensing::find_contact(huge, 4, 0.0f, {0.5f, 2, 1}).second.has_value());
+}
+
+void test_find_contact_refuses_invalid_arguments() {
+    const float values[] = {1.0f, 2.0f};
+    const sensing::ContactSettings bad_settings[] = {
+        {0.0f, 3, 1}, {-0.5f, 3, 1}, {NAN, 3, 1}, {INFINITY, 3, 1}, {0.5f, 0, 1},
+        {0.5f, sensing::CONTACT_AVERAGE_MAX_REPLIES + 1, 1}, {0.5f, 3, 0}};
+    for (const sensing::ContactSettings& settings : bad_settings) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::find_contact(values, 2, 0.0f, settings).first);
+    }
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::find_contact(nullptr, 2, 0.0f, sensing::CONTACT_SETTINGS).first);
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::find_contact(values, 2, NAN, sensing::CONTACT_SETTINGS).first);
+    // Nothing to look at is fine
+    const auto empty = sensing::find_contact(values, 0, 0.0f, sensing::CONTACT_SETTINGS);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, empty.first);
+    TEST_ASSERT_FALSE(empty.second.has_value());
+}
+
+void test_find_contact_needs_the_average_on_the_measured_current() {
+    // The current test_27 recorded in air (measured_air_current.h): its first replies are the baseline window, the rest
+    // what's compared. Single replies, as the detector compared them with the old 0.5 A threshold, find contact there.
+    // Averaged, they don't, at the built-in threshold or lower ones
+    const size_t window = size_t(sensing::CONTACT_BASELINE_SEC * 1000.0f / motor::COMMAND_PERIOD_MS);
+    float baseline = 0.0f;
+    for (size_t i = 0; i < window; i++) {
+        baseline += MEASURED_AIR_CURRENT_A[i];
+    }
+    baseline /= window;
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.68f, baseline);
+    const float* compared = MEASURED_AIR_CURRENT_A + window;
+    const size_t count = MEASURED_AIR_CURRENT_COUNT - window;
+    const sensing::ContactSettings single = {0.5f, 1, sensing::CONTACT_SPIKE_SAMPLES};
+    TEST_ASSERT_TRUE(sensing::find_contact(compared, count, baseline, single).second.has_value());
+    for (const float threshold : {sensing::CONTACT_THRESHOLD_A, 0.5f, 0.3f}) {
+        const sensing::ContactSettings averaged = {threshold, sensing::CONTACT_AVERAGE_REPLIES,
+                                                   sensing::CONTACT_SPIKE_SAMPLES};
+        TEST_ASSERT_FALSE(sensing::find_contact(compared, count, baseline, averaged).second.has_value());
+    }
+}
+
+void test_chest_contact_ignores_the_recorded_free_running_current() {
+    // The same recording, fed to the fake moteus one reply at a time from the end of the settling, read every tick
+    start_descent(20.0f);
+    const auto recorded = [](uint32_t ms) {
+        const size_t index = ms / motor::COMMAND_PERIOD_MS;
+        return MEASURED_AIR_CURRENT_A[index < MEASURED_AIR_CURRENT_COUNT ? index : MEASURED_AIR_CURRENT_COUNT - 1];
+    };
+    TEST_ASSERT_FALSE(run_current_reading(recorded, fake::now_ms,
+                                          uint32_t(MEASURED_AIR_CURRENT_COUNT * motor::COMMAND_PERIOD_MS)));
+    TEST_ASSERT_TRUE(sensing::_contact_baseline_a.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.68f, *sensing::_contact_baseline_a);
+    TEST_ASSERT_EQUAL(0, count_logs("INFO", "Chest contact"));
+}
+
+void test_contact_average_is_two_ripple_cycles() {
+    // 9 replies at the 2 cm/s descent: 90 ms, against a 45 ms ripple cycle
+    const float cycle_ms = 1000.0f * sensing::CONTACT_BASELINE_SEC / sensing::CONTACT_RIPPLE_PER_REVOLUTION;
+    TEST_ASSERT_EQUAL(9, sensing::CONTACT_AVERAGE_REPLIES);
+    TEST_ASSERT_INT_WITHIN(1, int(2.0f * cycle_ms / motor::COMMAND_PERIOD_MS), sensing::CONTACT_AVERAGE_REPLIES);
+    // Room in the motor's history for a whole run, twice over
+    TEST_ASSERT_TRUE(2 * (sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES) <=
+                     int(motor::STATE_HISTORY_LENGTH));
 }
 
 // --- Rotary encoder, battery (through the PMM), hinges ---
@@ -1247,15 +1467,28 @@ int main() {
     RUN_TEST(test_a_tilt_and_a_shove_on_the_same_read_log_both_checks);
     RUN_TEST(test_chest_contact_not_detected_before_detection_starts);
     RUN_TEST(test_chest_contact_ignores_settling_and_compares_to_the_baseline_average);
-    RUN_TEST(test_chest_contact_needs_spike_samples_in_a_row_over_threshold);
+    RUN_TEST(test_chest_contact_baseline_is_signed_so_dips_below_zero_lower_it);
+    RUN_TEST(test_chest_contact_baseline_covers_one_motor_revolution);
+    RUN_TEST(test_chest_contact_ignores_the_measured_free_running_ripple);
+    RUN_TEST(test_chest_contact_finds_a_sustained_rise_within_the_average_and_run);
+    RUN_TEST(test_chest_contact_short_spike_no_longer_counts);
+    RUN_TEST(test_chest_contact_never_counts_braking);
     RUN_TEST(test_chest_contact_uses_every_kept_sample);
     RUN_TEST(test_chest_contact_only_counts_samples_after_detection_starts);
     RUN_TEST(test_chest_contact_never_detected_without_a_baseline);
     RUN_TEST(test_chest_contact_stays_reported_until_detection_restarts);
     RUN_TEST(test_chest_contact_ignores_a_motor_restart_after_the_baseline);
     RUN_TEST(test_chest_contact_starts_over_after_a_motor_restart_before_the_baseline);
-    RUN_TEST(test_chest_contact_spike_run_restarts_after_a_motor_restart);
+    RUN_TEST(test_chest_contact_average_restarts_after_a_motor_restart);
     RUN_TEST(test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_failure);
+    RUN_TEST(test_push_current_follows_the_gear_trains_direction);
+    RUN_TEST(test_find_contact_counts_averages_in_a_row_for_any_settings);
+    RUN_TEST(test_find_contact_at_the_threshold_is_not_over_it);
+    RUN_TEST(test_find_contact_nan_starts_the_average_over);
+    RUN_TEST(test_find_contact_refuses_invalid_arguments);
+    RUN_TEST(test_find_contact_needs_the_average_on_the_measured_current);
+    RUN_TEST(test_chest_contact_ignores_the_recorded_free_running_current);
+    RUN_TEST(test_contact_average_is_two_ripple_cycles);
     RUN_TEST(test_zero_position_captures_the_current_position);
     RUN_TEST(test_zero_position_fails_without_a_motor_reply);
     RUN_TEST(test_battery_check_reads_the_batterys_voltage_through_the_pmm);

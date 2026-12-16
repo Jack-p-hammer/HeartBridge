@@ -15,12 +15,6 @@
 #include "motor.h"
 
 namespace actuation {
-
-
-
-static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
-              "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
-
 // Start the moteus-x1 over CAN-FD. Returns NORMAL_OPERATION if successful, motor::init()'s error (ERROR_CAN_INIT_FAILED)
 // if failed. Like everything here, a module's error is passed on as it is, so main sees what actually failed
 ErrorCode init_motor();

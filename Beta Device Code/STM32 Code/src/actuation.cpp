@@ -22,7 +22,9 @@ constexpr float COMPRESSION_DEPTH_CM = 5.08f;
 // Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
 // it. Reaching it without contact fails the descent (overextension). Here so the tests use the firmware's own limit
 constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
-
+static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
+              "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
+              
 constexpr float STROKE_SEC = 60.0f / motor::COMPRESSIONS_PER_MIN / 2.0f;  // time for one stroke in one direction, half a compression
 // The moteus is only sent the extreme of the current stroke (bottom, then top), with speed and acceleration capped, so
 // each stroke speeds up, cruises and slows down to stop at the extreme. A third of STROKE_SEC each needs caps of

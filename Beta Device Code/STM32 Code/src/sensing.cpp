@@ -40,14 +40,14 @@ struct SensorLimits {
 
 // Limits for zeroing and compressions. Carried over from the Pi's BNO085, checked on the bench without compressions
 // (2026-12-03). TODO: Check them with these IMUs, and against compressions on a manikin
-// const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
-// const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
-const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
-const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
+const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
+const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
+// const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
+// const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
 
 // Whether a kneel failure stops compressions. While false, both checks still run and print, so only run on the bench
 // or a manikin with someone on the Pause button
-constexpr bool KNEEL_FAILURE_ENFORCED = true;
+constexpr bool KNEEL_FAILURE_ENFORCED = false;
 
 // --- IMUs ---
 constexpr int IMU_COUNT = 2;

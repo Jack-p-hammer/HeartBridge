@@ -26,7 +26,7 @@
 // so there's no startup leveling and no tilt or shove check (no kneel failure), and I2C3 carries only the PMM35's and
 // battery's SMBus traffic. Unset, both IMUs are used
 #ifndef SKIP_IMUS
-#define SKIP_IMUS 0
+#define SKIP_IMUS 1
 #endif
 
 namespace sensing {

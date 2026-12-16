@@ -702,7 +702,8 @@ void test_configure_leaves_settings_that_already_match() {
     for (const fake::SmbusTransaction& transaction : fake::smbus.log) {
         TEST_ASSERT_FALSE(transaction.write);
     }
-    TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "PMM35 InputCurrentLimit already 5000 mA"));
+    const std::string limit_ma = std::to_string(pmm::INPUT_CURRENT_LIMIT_MA);
+    TEST_ASSERT_EQUAL(1, count_logs("DEBUG", ("PMM35 InputCurrentLimit already " + limit_ma + " mA").c_str()));
     TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "PMM35 CustomChargingCurrent already 3000 mA"));
 }
 
@@ -713,18 +714,22 @@ void test_configure_writes_a_setting_thats_off_then_verifies_it_a_slot_later() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
     start_configure();
 
+    const std::string limit_ma = std::to_string(pmm::INPUT_CURRENT_LIMIT_MA);
     run_slot();  // read
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 InputCurrentLimit is 8000 mA, writing 5000 mA to its flash"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", ("PMM35 InputCurrentLimit is 8000 mA, writing " + limit_ma +
+                                             " mA to its flash").c_str()));
     run_slot();  // write
     const fake::SmbusTransaction& write = fake::smbus.log.back();
     TEST_ASSERT_TRUE(write.write);
     TEST_ASSERT_EQUAL_HEX8(CHARGER, write.address);
     TEST_ASSERT_EQUAL_HEX8(pmm35::INPUT_CURRENT_LIMIT, write.command);
-    TEST_ASSERT_EQUAL_UINT16(5000, write.value);
-    // The PMM rounds it down to its 240 mA step
-    fake::smbus.words[CHARGER][pmm35::INPUT_CURRENT_LIMIT] = 4925;
+    TEST_ASSERT_EQUAL_UINT16(pmm::INPUT_CURRENT_LIMIT_MA, write.value);
+    // A PMM that rounds it down, within its 240 mA step
+    const uint16_t rounded_ma = pmm::INPUT_CURRENT_LIMIT_MA - 75;
+    fake::smbus.words[CHARGER][pmm35::INPUT_CURRENT_LIMIT] = rounded_ma;
     run_slot();  // verify
-    TEST_ASSERT_EQUAL(1, count_logs("INFO", "PMM35 InputCurrentLimit set to 4925 mA (asked for 5000)"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", ("PMM35 InputCurrentLimit set to " + std::to_string(rounded_ma) +
+                                             " mA (asked for " + limit_ma + ")").c_str()));
     run_slot();  // the next setting, already right
     TEST_ASSERT_TRUE(pmm::ready());
     TEST_ASSERT_EQUAL(1, int(std::count_if(fake::smbus.log.begin(), fake::smbus.log.end(),

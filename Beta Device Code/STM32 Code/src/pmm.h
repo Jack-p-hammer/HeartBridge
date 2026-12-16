@@ -36,9 +36,9 @@ namespace pmm {
 constexpr bool WRITE_CONFIG = true;
 // Input current limit, mA: the most the PMM draws from the wall supply. It slows charging to stay under it, but it
 // can't limit the device's own draw. 3205 to 20000 in 240 mA steps, factory default 8000 (Spec 5.1).
-// For the 24 V 10 A wall supply (the top of the PMM35's 19 to 24 V input): 120 W, half its rating, kept low to slow
-// charging
-constexpr uint16_t INPUT_CURRENT_LIMIT_MA = 5000;
+// For a 24 V 5 A wall supply (the top of the PMM35's 19 to 24 V input): 98 W, 80% of its rating, a whole number of
+// steps (17)
+constexpr uint16_t INPUT_CURRENT_LIMIT_MA = 4080;
 // Charging current cap, mA, below what the battery asks for. 0 turns the cap off, otherwise 612 to 6000 in 48 mA steps
 // (Spec 5.2). PLACEHOLDER: 3 A, per RRC's distributor for the PS100
 constexpr uint16_t CUSTOM_CHARGING_CURRENT_MA = 3000;

@@ -15,7 +15,14 @@ using motor::ZEROING_DESCENT_VELOCITY_MPS;
 
 constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigned differences, so they work across wrapping
 
-// COMPRESSION_DEPTH_CM: see actuation.h
+// Plunger travel of each compression, in cm: 2 in, the bottom of the AHA's adult chest depth (5 to 6 cm, 2 to 2.4 in).
+// Padding and flex take up some of the travel before the chest moves, so the chest moves less than this. How much less
+// hasn't been measured. TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
+constexpr float COMPRESSION_DEPTH_CM = 5.08f;
+// Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
+// it. Reaching it without contact fails the descent (overextension). Here so the tests use the firmware's own limit
+constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
+
 constexpr float STROKE_SEC = 60.0f / motor::COMPRESSIONS_PER_MIN / 2.0f;  // time for one stroke in one direction, half a compression
 // The moteus is only sent the extreme of the current stroke (bottom, then top), with speed and acceleration capped, so
 // each stroke speeds up, cruises and slows down to stop at the extreme. A third of STROKE_SEC each needs caps of

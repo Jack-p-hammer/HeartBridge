@@ -79,16 +79,38 @@ FAKE_PORT_PINS(E, 64)
 #undef FAKE_PORT_PINS
 
 // The core's PinName: a pin and which of its alternate functions. Only the ones src/ names
+constexpr int PIN_NAME_ALT1 = 0x1000;  // added to a pin's number for its first alternate PinName
 enum PinName : int {
     NC = -1,
-    PB_14_ALT1 = 0x1000 + 30,  // PB14 as TIM15_CH1
+    PB_14_ALT1 = PIN_NAME_ALT1 + 30,  // PB14 as TIM15_CH1
 };
 
 inline PinName digitalPinToPinName(uint32_t pin) {
     return static_cast<PinName>(pin);
 }
 
+// The core's timer channel modes. Only the ones src/ uses
+enum TimerModes_t {
+    TIMER_OUTPUT_DISABLED,
+    TIMER_OUTPUT_COMPARE_PWM1,
+};
+
 namespace fake {
+
+// --- HardwareTimer: only the lasers' PWM (TIM15), see the class below ---
+struct Pwm {
+    bool running = false;   // between setPWM() and pause()
+    uint32_t channel = 0;
+    PinName pin = NC;  // the pin setPWM() was given
+    // The pin the timer drives: set when setMode() hands it to the timer, NC again once pinMode() makes it a GPIO
+    PinName routed_pin = NC;
+    TimerModes_t mode = TIMER_OUTPUT_DISABLED;  // the channel's mode, which pause() leaves alone, like the core's
+    uint32_t frequency_hz = 0;
+    uint32_t duty_percent = 0;
+    int set_calls = 0;
+    int pause_calls = 0;
+};
+inline Pwm pwm;
 
 // --- Clock ---
 inline uint32_t now_ms = 0;   // millis()
@@ -128,8 +150,12 @@ inline void delayMicroseconds(uint32_t us) {
     fake::extra_us += us;
 }
 
+// Like the core's, also takes the pin off a timer that drove it
 inline void pinMode(uint32_t pin, uint32_t mode) {
     fake::pin_modes[pin] = static_cast<int>(mode);
+    if (fake::pwm.routed_pin != NC && static_cast<uint32_t>(fake::pwm.routed_pin % PIN_NAME_ALT1) == pin) {
+        fake::pwm.routed_pin = NC;
+    }
 }
 
 inline void digitalWrite(uint32_t pin, uint32_t level) {
@@ -183,26 +209,28 @@ struct TIM_TypeDef {
 inline TIM_TypeDef fake_tim15{15};
 #define TIM15 (&fake_tim15)
 
-namespace fake {
-struct Pwm {
-    bool running = false;   // between setPWM() and pause()
-    uint32_t channel = 0;
-    PinName pin = NC;
-    uint32_t frequency_hz = 0;
-    uint32_t duty_percent = 0;
-    int set_calls = 0;
-    int pause_calls = 0;
-};
-inline Pwm pwm;
-}  // namespace fake
-
+// The fake keeps its state in fake::pwm (above, for pinMode())
 class HardwareTimer {
 public:
     explicit HardwareTimer(TIM_TypeDef* instance) {
         (void)instance;
     }
 
+    // Like the core's: hands the pin to the timer, unless the mode is disabled or the pin NC
+    void setMode(uint32_t channel, TimerModes_t mode, PinName pin = NC) {
+        fake::pwm.channel = channel;
+        fake::pwm.mode = mode;
+        if (mode != TIMER_OUTPUT_DISABLED && pin != NC) {
+            fake::pwm.routed_pin = pin;
+        }
+    }
+
+    // Like the core's (4.30100), only calls setMode(), and so only hands the pin to the timer, when the channel isn't
+    // already in PWM mode
     void setPWM(uint32_t channel, PinName pin, uint32_t frequency, uint32_t dutycycle) {
+        if (fake::pwm.mode != TIMER_OUTPUT_COMPARE_PWM1) {
+            setMode(channel, TIMER_OUTPUT_COMPARE_PWM1, pin);
+        }
         fake::pwm.running = true;
         fake::pwm.channel = channel;
         fake::pwm.pin = pin;

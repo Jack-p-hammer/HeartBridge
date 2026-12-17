@@ -1,7 +1,7 @@
 // test_21_lasers
 // Tier 2: the alignment lasers through HMI.cpp: HMI::enable_lasers() turns them on (PWM on PB14 at 100%, through Q4),
-// HMI::disable_lasers() off. The operator says what they see; PB14's own level is read back as well. Tier 0's
-// test_07_pwm checked the PWM itself on the bare MCU board.
+// HMI::disable_lasers() off, then on a second time. The operator says what they see; PB14's own level is read back as
+// well. Tier 0's test_07_pwm checked the PWM itself on the bare MCU board.
 //
 // Don't look into the lasers.
 //
@@ -75,12 +75,28 @@ void test_lasers_off_again() {
 }
 
 
+// A second enable in the same power-up: the core's setPWM() only hands PB14 back to TIM15 when the channel isn't
+// already in PWM mode, so this catches disable_lasers() leaving the pin a GPIO for good
+void test_lasers_on_again() {
+    TEST_ASSERT_EQUAL(ErrorCode::NORMAL_OPERATION, HMI::enable_lasers());
+    delay(10);
+    const int high = _high_samples();
+    const bool on = _ask("lasers_on_again", "Did both lasers come back ON?");
+    HMI::disable_lasers();
+    bench::metric("on_again_pin_high_samples", high, "count");
+    bench::metric("lasers_on_again_ok", on ? 1 : 0, "bit");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(LEVEL_SAMPLES, high, "PB14 isn't steady high on the second enable: still a GPIO?");
+    TEST_ASSERT_TRUE_MESSAGE(on, "the lasers didn't come back on after being disabled");
+}
+
+
 void setup() {
     bench::begin("test_21_lasers");
     UNITY_BEGIN();
     RUN_TEST(test_lasers_off);
     RUN_TEST(test_lasers_on);
     RUN_TEST(test_lasers_off_again);
+    RUN_TEST(test_lasers_on_again);
     UNITY_END();
     bench::end();
 }

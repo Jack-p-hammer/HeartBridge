@@ -348,17 +348,40 @@ void test_lasers_respond_to_enable_disable() {
     TEST_ASSERT_TRUE(fake::pwm.running);
     TEST_ASSERT_EQUAL_UINT32(HMI::LASER_TIMER_CHANNEL, fake::pwm.channel);
     TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.pin);  // PB14 as TIM15_CH1
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);  // and the timer drives it
     TEST_ASSERT_EQUAL_UINT32(25000, fake::pwm.frequency_hz);
     TEST_ASSERT_EQUAL_UINT32(HMI::LASER_PWM_DUTY_PERCENT, fake::pwm.duty_percent);
 
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::disable_lasers());
     TEST_ASSERT_FALSE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);  // a GPIO again
     TEST_ASSERT_EQUAL(OUTPUT, fake::pin_modes[LASER_PIN]);
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);  // held low, not left to the timer
 
     // On again after being off
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::enable_lasers());
     TEST_ASSERT_TRUE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
+}
+
+// Regression: the core's setPWM() only hands the pin back to the timer when the channel isn't already in PWM mode, so
+// once disable_lasers() had made PB14 a GPIO, every later enable ran the timer with the pin still held low. Lasers
+// toggled in PAUSE, and ALIGNMENT after RESET_DEVICE or KNEEL_FAILURE, stayed dark until a power cycle
+void test_lasers_come_back_on_after_every_disable() {
+    constexpr int CYCLES = 5;
+    init_both();  // init_HMI() disables them first
+    for (int cycle = 0; cycle < CYCLES; cycle++) {
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::enable_lasers());
+        TEST_ASSERT_TRUE(fake::pwm.running);
+        TEST_ASSERT_EQUAL(TIMER_OUTPUT_COMPARE_PWM1, fake::pwm.mode);
+        TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
+
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::disable_lasers());
+        TEST_ASSERT_FALSE(fake::pwm.running);
+        TEST_ASSERT_EQUAL(TIMER_OUTPUT_DISABLED, fake::pwm.mode);
+        TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);
+        TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
+    }
 }
 
 void test_laser_enable_disable_is_idempotent() {
@@ -366,10 +389,14 @@ void test_laser_enable_disable_is_idempotent() {
     HMI::enable_lasers();
     HMI::enable_lasers();
     TEST_ASSERT_TRUE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
     HMI::disable_lasers();
     HMI::disable_lasers();
     TEST_ASSERT_FALSE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
+    HMI::enable_lasers();
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
 }
 
 void test_laser_pwm_constants_are_in_range() {
@@ -683,6 +710,7 @@ int main() {
     RUN_TEST(test_both_buttons_held_inside_lockout_trips_when_lockout_ends);
     RUN_TEST(test_both_buttons_shares_lockout_with_single_buttons);
     RUN_TEST(test_lasers_respond_to_enable_disable);
+    RUN_TEST(test_lasers_come_back_on_after_every_disable);
     RUN_TEST(test_laser_enable_disable_is_idempotent);
     RUN_TEST(test_laser_pwm_constants_are_in_range);
     RUN_TEST(test_set_image_sends_each_images_file);

@@ -63,7 +63,7 @@ Powered as for tier 1. Each test needs only the device it tests; `run_bench.py` 
 | Test | What it checks | Needs you to |
 |---|---|---|
 | `test_20_buttons` | The Go and Stop buttons through `HMI.cpp`: each LED lights only while enabled, a held button reads only while enabled, and HMI's readers see a release of each and both held | Answer 5 questions, hold and press the buttons |
-| `test_21_lasers` | `HMI::enable_lasers()` and `disable_lasers()` | Answer 3 questions |
+| `test_21_lasers` | `HMI::enable_lasers()` and `disable_lasers()`, then a second enable | Answer 4 questions |
 | `test_22_moteus` | `motor.cpp` with the real moteus: the startup stop, 5 s of the 100 Hz command loop (a reply to every command, position mode, holding still, no CAN errors), and the moteus's watchdog tripping when the loop stalls and `motor.cpp` recovering from it. The motor is energized but doesn't move | |
 | `test_23_screens` | Both screens through `HMI.cpp`: the pings, every image and audio prompt in `HMI.h` on both SD cards, a missing image reported as `ERROR_UNKNOWN_IMAGE`. Each screen on its own (its card holds its side's images, its LCD, speaker and RS485) is the screens' own tests, `Smart Screen Code/tests/README_TESTING.md`: run those first. With `--screen 1` or `2`, that screen alone (see Running) | Answer 6 questions about what the screens show and play, one about each screen showing its own side's images |
 | `test_24_pmm` | The PMM35 and battery through `pmm.cpp` and `sensing.cpp`: `pmm::init()`, every status value, the battery check, and the wall flag following the wall supply | Unplug the PMM's wall supply and plug it back in |

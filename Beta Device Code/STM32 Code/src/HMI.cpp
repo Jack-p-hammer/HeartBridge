@@ -187,6 +187,9 @@ ErrorCode enable_lasers() {
 
 ErrorCode disable_lasers() {
     _laser_timer.pause();
+    // The core's setPWM() only hands the pin back to the timer when the channel isn't already in PWM mode, so mark it
+    // disabled (NC leaves the pin alone). Without this, enable_lasers() restarts the timer with the pin still a GPIO
+    _laser_timer.setMode(LASER_TIMER_CHANNEL, TIMER_OUTPUT_DISABLED, NC);
     // Hold the pin low rather than rely on how the timer leaves it once PWM stops. enable_lasers() restarts PWM
     pinMode(LASER_PIN, OUTPUT);
     digitalWrite(LASER_PIN, LOW);

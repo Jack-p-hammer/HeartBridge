@@ -134,6 +134,8 @@ test_21_lasers,on_pin_high_samples,1000,1000,count,HMI.cpp's 100% duty: steady h
 test_21_lasers,lasers_off_ok,1,1,bit,
 test_21_lasers,lasers_on_ok,1,1,bit,
 test_21_lasers,lasers_off_again_ok,1,1,bit,
+test_21_lasers,on_again_pin_high_samples,1000,1000,count,a second enable: PB14 back on TIM15
+test_21_lasers,lasers_on_again_ok,1,1,bit,
 test_22_moteus,supply_voltage_v,19,29.5,V,"the PMM35: its 7S battery (21 to 29.4 V) or wall supply (19 to 24 V), or a bench supply in that range"
 test_22_moteus,startup_fault,0,0,code,
 test_22_moteus,reply_rate_hz,95,101,Hz,"motor.cpp's 100 Hz command loop, a reply to each command"

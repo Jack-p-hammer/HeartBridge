@@ -263,30 +263,58 @@ bool _read_imu(int index) {
 }
 
 
-// Start an IMU: accelerometer and gyro at IMU_ODR_HZ, the game rotation vector at SFLP_ODR_HZ, batched into the
-// FIFO. Then wait for its first game rotation vector, so a dead IMU fails init here instead of at zeroing
+// Set an IMU up: accelerometer and gyro at IMU_ODR_HZ, the game rotation vector at SFLP_ODR_HZ, batched into the FIFO.
+// Stops at the first call that fails. Returns NORMAL_OPERATION or ERROR_IMU_SETUP_FAILED
+ErrorCode _configure_imu(int index) {
+    LSM6DSV16XSensor& imu = *_imus[index];
+    const char* failed = nullptr;
+    if (imu.Enable_X() != LSM6DSV16X_OK) {
+        failed = "accelerometer enable";
+    } else if (imu.Enable_G() != LSM6DSV16X_OK) {
+        failed = "gyro enable";
+    } else if (imu.Set_X_FS(IMU_ACCEL_FULL_SCALE_G) != LSM6DSV16X_OK) {
+        failed = "accelerometer full scale";
+    } else if (imu.Set_G_FS(IMU_GYRO_FULL_SCALE_DPS) != LSM6DSV16X_OK) {
+        failed = "gyro full scale";
+    } else if (imu.Set_X_ODR(IMU_ODR_HZ) != LSM6DSV16X_OK) {
+        failed = "accelerometer rate";
+    } else if (imu.Set_G_ODR(IMU_ODR_HZ) != LSM6DSV16X_OK) {
+        failed = "gyro rate";
+    } else if (imu.Set_SFLP_ODR(SFLP_ODR_HZ) != LSM6DSV16X_OK) {
+        failed = "game rotation vector rate";
+    } else if (imu.Enable_Rotation_Vector() != LSM6DSV16X_OK) {
+        failed = "game rotation vector enable";
+    } else if (imu.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE) != LSM6DSV16X_OK) {
+        failed = "FIFO stream mode";
+    }
+    if (failed != nullptr) {
+        LOG_ERROR("IMU %s configuration failed: %s", IMU_NAMES[index], failed);
+        return ErrorCode::ERROR_IMU_SETUP_FAILED;
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+// Start an IMU: check it's there, set it up (_configure_imu()), then wait for its first game rotation vector, so a dead
+// IMU fails init here instead of at zeroing
 ErrorCode _init_imu(int index) {
     LSM6DSV16XSensor& imu = *_imus[index];
+    if (imu.begin() != LSM6DSV16X_OK) {
+        LOG_ERROR("IMU %s not found: it didn't start", IMU_NAMES[index]);
+        return IMU_NO_REPLY_ERRORS[index];
+    }
     uint8_t id = 0;
-    int status = imu.begin();
-    status |= imu.ReadID(&id);
-    if (status != LSM6DSV16X_OK || id != IMU_WHO_AM_I) {
+    if (imu.ReadID(&id) != LSM6DSV16X_OK) {
+        LOG_ERROR("IMU %s not found: WHO_AM_I read failed", IMU_NAMES[index]);
+        return IMU_NO_REPLY_ERRORS[index];
+    }
+    if (id != IMU_WHO_AM_I) {
         LOG_ERROR("IMU %s not found (WHO_AM_I 0x%02X, expected 0x%02X)", IMU_NAMES[index], id, IMU_WHO_AM_I);
         return IMU_NO_REPLY_ERRORS[index];
     }
-
-    status |= imu.Enable_X();
-    status |= imu.Enable_G();
-    status |= imu.Set_X_FS(IMU_ACCEL_FULL_SCALE_G);
-    status |= imu.Set_G_FS(IMU_GYRO_FULL_SCALE_DPS);
-    status |= imu.Set_X_ODR(IMU_ODR_HZ);
-    status |= imu.Set_G_ODR(IMU_ODR_HZ);
-    status |= imu.Set_SFLP_ODR(SFLP_ODR_HZ);
-    status |= imu.Enable_Rotation_Vector();
-    status |= imu.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE);
-    if (status != LSM6DSV16X_OK) {
-        LOG_ERROR("IMU %s configuration failed", IMU_NAMES[index]);
-        return ErrorCode::ERROR_IMU_SETUP_FAILED;
+    const ErrorCode error = _configure_imu(index);
+    if (error != ErrorCode::NORMAL_OPERATION) {
+        return error;
     }
 
     // The first read doesn't need the frame still

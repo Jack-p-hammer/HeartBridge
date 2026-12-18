@@ -49,8 +49,10 @@ inline std::array<float, 4> quaternion_for_up(const std::array<float, 3>& up, fl
 struct Imu {
     // What the IMU answers
     LSM6DSV16XStatusTypeDef begin_status = LSM6DSV16X_OK;
+    LSM6DSV16XStatusTypeDef id_status = LSM6DSV16X_OK;
     uint8_t who_am_i = 0x70;
-    LSM6DSV16XStatusTypeDef config_status = LSM6DSV16X_OK;  // returned by every Enable_*/Set_* call
+    LSM6DSV16XStatusTypeDef config_status = LSM6DSV16X_OK;  // returned by every Enable_*/Set_*/FIFO_Set_Mode call
+    int config_fails_at = 0;  // the one Enable_*/Set_*/FIFO_Set_Mode call (counting from 1) that fails. 0: none
     bool accel_read_fails = false;
     bool fifo_read_fails = false;
     // IMU axes, mg. As mounted on the device standing at rest: the main board vertical with KiCad's -Y up, which is the
@@ -65,6 +67,8 @@ struct Imu {
 
     // How sensing.cpp set it up
     bool begun = false;
+    int id_reads = 0;
+    int config_calls = 0;  // Enable_*/Set_*/FIFO_Set_Mode calls
     bool accel_enabled = false;
     bool gyro_enabled = false;
     bool rotation_vector_enabled = false;
@@ -106,54 +110,56 @@ public:
     }
 
     LSM6DSV16XStatusTypeDef ReadID(uint8_t* id) {
+        _imu().id_reads++;
         *id = _imu().who_am_i;
-        return LSM6DSV16X_OK;
+        return _imu().id_status;
     }
 
     LSM6DSV16XStatusTypeDef Enable_X() {
         _imu().accel_enabled = true;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Enable_G() {
         _imu().gyro_enabled = true;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Set_X_FS(int32_t full_scale) {
         _imu().accel_full_scale_g = full_scale;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Set_G_FS(int32_t full_scale) {
         _imu().gyro_full_scale_dps = full_scale;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Set_X_ODR(float odr) {
         _imu().accel_odr_hz = odr;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Set_G_ODR(float odr) {
         _imu().gyro_odr_hz = odr;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Set_SFLP_ODR(float odr) {
         _imu().sflp_odr_hz = odr;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef Enable_Rotation_Vector() {
         _imu().rotation_vector_enabled = true;
-        return _imu().config_status;
+        return _config_status();
     }
 
     LSM6DSV16XStatusTypeDef FIFO_Set_Mode(uint8_t mode) {
         fake::Imu& imu = _imu();
-        if (imu.config_status != LSM6DSV16X_OK) {
-            return imu.config_status;
+        const LSM6DSV16XStatusTypeDef status = _config_status();
+        if (status != LSM6DSV16X_OK) {
+            return status;
         }
         imu.fifo_mode = mode;
         imu.fifo_modes.push_back(mode);
@@ -237,6 +243,13 @@ public:
 private:
     fake::Imu& _imu() {
         return fake::imus[_index];
+    }
+
+    // What an Enable_*/Set_*/FIFO_Set_Mode call returns: config_status, or an error for the config_fails_at'th call
+    LSM6DSV16XStatusTypeDef _config_status() {
+        fake::Imu& imu = _imu();
+        imu.config_calls++;
+        return imu.config_calls == imu.config_fails_at ? LSM6DSV16X_ERROR : imu.config_status;
     }
 
     int _index;

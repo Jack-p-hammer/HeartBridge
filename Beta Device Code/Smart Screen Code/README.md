@@ -117,12 +117,17 @@ I (6100) bus: RX (no line end yet): \x8F\xE3     bytes with no "\n", once a burs
 - **Timer, voltage and error code.** The text is drawn over the image (`TMR`, black, bottom-right; `CODE`, black, the error at half size and its state at a third, centered under `abort.jpg`'s "DEVICE ERROR") or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove them all.
 - **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 371 ms of the 22.05 kHz prompts (186 ms at 44.1 kHz), enough to cover an `IMG`.
 
+## Checked on the hardware
+
+These come from the bench logs (`tests/host/results/logs/` here and in `STM32 Code`), up to 2026-12-14, before later changes to the firmware:
+
+- **RS485 pins** (GPIO27 TX, GPIO26 RX): checked. They came from the documentation for Waveshare's RS485 example, not from the schematic. Both screens answered the MCU's startup pings in the main board's `test_25_full_startup` (2026-12-14), and `test_17_rs485_uart` passed (2026-12-11).
+- **Colors:** checked. `test_15_lcd` showed red, green and blue the right way round, and the operator confirmed in `test_16_images` that the images had natural colors (2026-12-11). That checks the JPEG decoder's RGB565 byte order (`JPEG_DEC_RGB_ELEMENT_ORDER_BGR` in `display.cpp`). If red and blue are ever swapped, change it to `..._RGB`.
+- **Image speed:** each image took 34 to 76 ms to show in `test_16_images`, well within the MCU's 500 ms reply timeout.
+- **Volume:** `VOLUME_DB` in `audio.cpp` is full scale, like the Pi. `test_20_speaker` passed with the operator confirming the prompts were clear and loud enough (2026-12-11). The prompts were re-recorded louder on 2026-12-16, so run `test_20_speaker` again with them. If they distort, turn `VOLUME_DB` down.
+
 ## Not checked on the hardware yet
 
-This firmware builds but hasn't run on a board yet. Check these first:
-
-- **RS485 pins** (GPIO27 TX, GPIO26 RX) come from Waveshare's RS485 example's documentation, not the schematic. Check them with `screen_test.py COM5 PING`.
-- **Image colors:** the JPEG decoder's RGB565 byte order (`JPEG_DEC_RGB_ELEMENT_ORDER_BGR`, as in Espressif's examples). If red and blue are swapped, change it to `..._RGB` in `display.cpp`.
-- **Timing:** that `IMG` replies well within the MCU's 500 ms (`--selftest` checks), and that the audio doesn't stutter while images change.
-- **Volume:** `VOLUME_DB` in `audio.cpp` is full scale, like the Pi. Turn it down there if the speaker is too loud or distorts.
-- **Boot time:** the MCU pings the screens for 10 s at startup (`BOOT_TIMEOUT_MS` in `screens.cpp`). The console's timestamps show how long this firmware takes to its "Ready" line.
+- **Audio while images change:** that a prompt doesn't stutter while `IMG` draws. `scripts/screen_test.py --selftest` covers it, and so does the device in use.
+- **Boot time:** the MCU pings the screens for up to 10 s at startup (`BOOT_TIMEOUT_MS` in `screens.cpp`). In `test_25` the screens were already up. Check from cold, with both powered together, using the console's timestamps up to the "Ready" line.
+- **`test_21_rs485`**, the screen's own test of the bus to another node, has no recorded run.

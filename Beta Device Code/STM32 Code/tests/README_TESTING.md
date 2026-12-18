@@ -10,9 +10,11 @@ Each tier needs the one before it to pass on the same board.
 
 | Tier | Folder | What's plugged in | PlatformIO env | Status |
 |---|---|---|---|---|
-| 0 | `real_hw/t0_mcu/` | The MCU board on the main board (its only power), nothing plugged into the main board's ports, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | `test_00` to `test_08` written, not yet run on hardware |
-| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_15` written, not yet run on hardware |
-| 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | `test_20` to `test_28` written, not yet run on hardware |
+| 0 | `real_hw/t0_mcu/` | The MCU board on the main board (its only power), nothing plugged into the main board's ports, and the ST-LINK | `real_hw_t0` (`real_hw_t0_usb` for `test_08`) | All passed (2026-12-11) |
+| 1 | `real_hw/t1_mainboard/` | The MCU board on the main board, nothing plugged into the main board's connectors | `real_hw` | `test_10` to `test_13` passed (2026-12-11). `test_14` failed with U7 fitted 180 degrees round (2026-12-14); no run since has finished. `test_15`: no recorded run |
+| 2 | `real_hw/t2_system/` | One external device at a time (buttons, lasers, moteus, screens, PMM), then everything together | `real_hw` | Passed: `test_21` and `test_22` (2026-12-10), `test_24` and `test_25` (2026-12-14, with `SKIP_IMUS`). Failed on their last run (2026-12-14): `test_20` (both buttons held never reported) and `test_26` (U6 doesn't answer). `test_27` ran on 2026-12-15 (its trace is in the unit tests). `test_23` and `test_28`: no recorded run |
+
+The statuses come from the bench logs (`tests/host/results/logs/`, up to 2026-12-14) and `test_27`'s recorded trace, before later firmware changes. A run on another computer may be missing from them.
 
 `real_hw_t0` builds only `src/system_clock.cpp` from the firmware, so tier 0 still works when the rest of the firmware is broken. `real_hw` builds all of `src/` except `main.cpp`, so tier 1 and 2 tests can call the firmware's modules (`motor`, `sensing`, `HMI`, `screens`, `pmm`) from their own `setup()`.
 

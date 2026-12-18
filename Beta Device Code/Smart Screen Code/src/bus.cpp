@@ -44,11 +44,12 @@ uint8_t _echo_bytes[ECHO_BYTES];
 size_t _echo_length = 0;
 
 
-// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
+// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md. A frame is no longer than LINE_CHARS, so
+// nothing past that is counted
 uint8_t _checksum(const char* start, const char* end) {
     uint8_t checksum = 0;
-    for (const char* c = start; c < end; c++) {
-        checksum ^= static_cast<uint8_t>(*c);
+    for (size_t i = 0; i < LINE_CHARS && start + i < end; i++) {
+        checksum ^= static_cast<uint8_t>(start[i]);
     }
     return checksum;
 }
@@ -261,7 +262,7 @@ void _handle_line(char* line) {
     char* args[MAX_ARGS];
     size_t arg_count = 0;
     bool too_many_args = false;
-    while (fields != nullptr) {
+    for (size_t field = 0; field <= MAX_ARGS && fields != nullptr; field++) {  // one past MAX_ARGS finds too many
         char* arg = strsep(&fields, ",");
         if (arg_count == MAX_ARGS) {
             too_many_args = true;

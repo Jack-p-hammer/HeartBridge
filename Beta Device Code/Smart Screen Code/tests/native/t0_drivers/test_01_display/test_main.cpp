@@ -567,6 +567,21 @@ void test_error_code_without_a_name_or_state_is_refused() {
     TEST_ASSERT_TRUE(screen_is(0x0000));
 }
 
+void test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn() {
+    // "Battery: " and a float, in 32 bytes with its '\0', is the longest text drawn
+    init_display();
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code(std::string(31, 'A').c_str(), "ZEROING"));
+    TEST_ASSERT_TRUE(display::_error_code.shown);
+    TEST_ASSERT_EQUAL(0, count_logs('E', "Text longer"));
+
+    setUp();
+    init_display();
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code(std::string(32, 'A').c_str(), "ZEROING"));
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Text longer than 31 characters not drawn"));
+    TEST_ASSERT_TRUE(screen_is(0x0000));
+}
+
 // --- Text drawing ---
 
 void test_shrunk_text_is_each_block_of_the_full_size_texts_pixels_averaged() {
@@ -615,7 +630,7 @@ void test_shrunk_text_is_its_share_of_the_full_size_rounded_up() {
 
 void test_text_is_clipped_to_the_screen() {
     init_display();
-    std::string long_text(80, 'W');
+    std::string long_text(31, 'W');  // the longest text drawn, about twice the screen's width
     TEST_ASSERT_STATUS(Status::OK, display::_draw_text(display::_voltage, long_text.c_str(), Anchor::CENTER, 0xFFFF));
     const display::Rect rect = display::_voltage.rect;
     TEST_ASSERT_EQUAL(0, rect.x);
@@ -742,6 +757,7 @@ int main() {
     RUN_TEST(test_timer_and_voltage_each_keep_to_their_own_place);
     RUN_TEST(test_error_code_and_state_are_black_and_stay_in_the_abort_images_blank_area);
     RUN_TEST(test_error_code_without_a_name_or_state_is_refused);
+    RUN_TEST(test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn);
     RUN_TEST(test_redrawing_the_error_code_restores_the_image_under_the_old_one_and_an_image_removes_it);
     RUN_TEST(test_shrunk_text_is_each_block_of_the_full_size_texts_pixels_averaged);
     RUN_TEST(test_shrunk_text_is_its_share_of_the_full_size_rounded_up);

@@ -68,11 +68,12 @@ bool _all_answered() {
 }
 
 
-// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
+// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md. A frame is no longer than LINE_CHARS, so
+// nothing past that is counted
 uint8_t _checksum(const char* start, const char* end) {
     uint8_t checksum = 0;
-    for (const char* c = start; c < end; c++) {
-        checksum ^= static_cast<uint8_t>(*c);
+    for (size_t i = 0; i < LINE_CHARS && start + i < end; i++) {
+        checksum ^= static_cast<uint8_t>(start[i]);
     }
     return checksum;
 }

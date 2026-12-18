@@ -29,6 +29,8 @@ constexpr int JPEG_TIMEOUT_MS = 200;  // longest one decode may take. A 1024x600
 constexpr char IMAGE_FOLDER[] = "/images/";  // on the SD card
 
 constexpr int TEXT_MARGIN = HEIGHT / 30;  // the timer's inset from the bottom-right corner, as on the Pi
+constexpr size_t MAX_TEXT_CHARS = 31;  // longest text drawn, without its '\0': the voltage line's
+static_assert(ERROR_CODE_CHARS + 3 <= MAX_TEXT_CHARS, "the error's state line (\"in \" and the state) must fit");
 constexpr uint16_t TIMER_COLOR = 0x0000;  // black, to match the text in the images
 constexpr uint16_t VOLTAGE_COLOR = 0xFFFF;  // white, on the black screen
 constexpr uint16_t ERROR_CODE_COLOR = 0x0000;  // black, as the timer. The error's state too
@@ -154,8 +156,8 @@ const FontGlyph& _glyph(char c) {
 // The width of text drawn at 1/shrink of the font's size, rounded up
 int _text_width(const char* text, int shrink = 1) {
     int width = 0;
-    for (const char* c = text; *c != '\0'; c++) {
-        width += _glyph(*c).advance;
+    for (size_t i = 0; i < MAX_TEXT_CHARS && text[i] != '\0'; i++) {
+        width += _glyph(text[i]).advance;
     }
     return _round_up(width, shrink) / shrink;
 }
@@ -224,6 +226,10 @@ Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t colo
     if (!_ready || shrink < 1) {
         return Status::DRAW;
     }
+    if (text != nullptr && strnlen(text, MAX_TEXT_CHARS + 1) > MAX_TEXT_CHARS) {
+        ESP_LOGE(TAG, "Text longer than %u characters not drawn", static_cast<unsigned>(MAX_TEXT_CHARS));
+        return Status::DRAW;
+    }
     Rect text_rect = {};
     if (text != nullptr) {
         text_rect.width = _text_width(text, shrink);
@@ -259,8 +265,8 @@ Status _draw_text(TextSlot& slot, const char* text, Anchor anchor, uint16_t colo
     }
     if (new_shown) {
         int advance = 0;  // at the font's size, so shrinking doesn't round each character's
-        for (const char* c = text; *c != '\0'; c++) {
-            const FontGlyph& glyph = _glyph(*c);
+        for (size_t i = 0; i < MAX_TEXT_CHARS && text[i] != '\0'; i++) {
+            const FontGlyph& glyph = _glyph(text[i]);
             _draw_glyph(glyph, text_rect.x + advance / shrink, text_rect.y, color, shrink);
             advance += glyph.advance;
         }
@@ -464,7 +470,7 @@ Status draw_voltage(const float* volts) {
     if (volts == nullptr) {
         return _draw_text(_voltage, nullptr, Anchor::CENTER, VOLTAGE_COLOR);
     }
-    char text[32];
+    char text[MAX_TEXT_CHARS + 1];
     snprintf(text, sizeof(text), "Battery: %.1f V", static_cast<double>(*volts));
     return _draw_text(_voltage, text, Anchor::CENTER, VOLTAGE_COLOR);
 }

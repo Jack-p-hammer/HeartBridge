@@ -410,6 +410,20 @@ void test_init_starts_usart2_with_hardware_de() {
     TEST_ASSERT_TRUE(fake_usart2.CR1 & USART_CR1_UE);
 }
 
+void test_the_checksum_counts_no_more_than_a_frames_72_characters() {
+    std::string line;
+    for (int i = 0; i < 200; i++) {
+        line += static_cast<char>('A' + i % 26);
+    }
+    uint8_t first_72 = 0;
+    for (int i = 0; i < 72; i++) {
+        first_72 ^= static_cast<uint8_t>(line[i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(first_72, screens::_checksum(line.data(), line.data() + line.size()));
+    TEST_ASSERT_EQUAL_HEX8(first_72, screens::_checksum(line.data(), line.data() + 72));
+    TEST_ASSERT_NOT_EQUAL(first_72, screens::_checksum(line.data(), line.data() + 71));
+}
+
 void test_init_pings_each_screen_once_when_both_answer() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
     TEST_ASSERT_EQUAL(1, fake::smart_screens[0].received.size());
@@ -606,6 +620,7 @@ void test_a_full_queue_holds_one_copy_per_command_with_one_screen() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_checksums_match_the_protocol_examples);
+    RUN_TEST(test_the_checksum_counts_no_more_than_a_frames_72_characters);
     RUN_TEST(test_commands_and_replies_are_framed_like_the_protocol_example);
     RUN_TEST(test_send_to_all_reaches_both_screens_in_order);
     RUN_TEST(test_one_command_at_a_time_each_waiting_for_its_reply);

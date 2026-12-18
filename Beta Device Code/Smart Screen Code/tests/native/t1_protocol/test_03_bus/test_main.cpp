@@ -310,6 +310,29 @@ void test_each_command_with_the_wrong_number_of_arguments_is_badcmd() {
     TEST_ASSERT_FALSE(audio::_playing);
 }
 
+void test_more_arguments_than_any_command_takes_is_badcmd_however_many() {
+    // MAX_ARGS (4) is the most read: one past it, or far past it, is refused without running
+    start_screen();
+    sd_write_wav("a.wav", Wav());
+    assert_badcmd(0, "AUD,a.wav,0,0,0,0");
+    assert_badcmd(1, "AUD,a.wav,0" + std::string(60, ','));
+    TEST_ASSERT_FALSE(audio::_playing);
+}
+
+void test_the_checksum_counts_no_more_than_a_frames_96_characters() {
+    std::string line;
+    for (int i = 0; i < 200; i++) {
+        line += static_cast<char>('A' + i % 26);
+    }
+    uint8_t first_96 = 0;
+    for (int i = 0; i < 96; i++) {
+        first_96 ^= static_cast<uint8_t>(line[i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(first_96, bus::_checksum(line.data(), line.data() + line.size()));
+    TEST_ASSERT_EQUAL_HEX8(first_96, bus::_checksum(line.data(), line.data() + 96));
+    TEST_ASSERT_NOT_EQUAL(first_96, bus::_checksum(line.data(), line.data() + 95));
+}
+
 void test_an_unknown_or_lowercase_command_is_badcmd() {
     const char* const cases[] = {"ping", "Img,a.jpg", "FOO", "", " PING", "PING ", "AUDSTOPX", "IM"};
     start_screen();
@@ -714,6 +737,8 @@ int main() {
     RUN_TEST(test_aud_with_a_bad_repeat_is_badcmd);
     RUN_TEST(test_audstop_stops_the_prompt_and_is_ok_with_nothing_playing);
     RUN_TEST(test_each_command_with_the_wrong_number_of_arguments_is_badcmd);
+    RUN_TEST(test_more_arguments_than_any_command_takes_is_badcmd_however_many);
+    RUN_TEST(test_the_checksum_counts_no_more_than_a_frames_96_characters);
     RUN_TEST(test_an_unknown_or_lowercase_command_is_badcmd);
     RUN_TEST(test_more_arguments_than_any_command_takes_is_badcmd);
     RUN_TEST(test_a_file_name_that_could_leave_its_folder_or_is_too_long_is_badcmd);

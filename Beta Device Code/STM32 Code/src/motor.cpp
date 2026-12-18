@@ -74,7 +74,6 @@ uint32_t _last_following_ms = 0;
 // from a moteus that stopped following
 uint32_t _longest_gap_ms = 0;
 
-bool _initialized = false;  // init() has started CAN-FD, so update() can use it
 // update() has sent its first command since init(). Until then the moteus is stopped (init()'s startup stop) and isn't
 // expected to follow: main's other inits block for seconds between init() and the command loop's start
 bool _command_loop_started = false;
@@ -114,14 +113,14 @@ uint32_t _command_gap_ms(uint32_t now_ms) {
 
 
 // The check behind get_last_error(): what it reports, and the reason to print when the fault or not-following check
-// failed (nullptr otherwise). Doesn't print
+// failed (an empty string otherwise). Doesn't print
 ErrorCode _motor_status(char* reason, size_t reason_size) {
-    reason[0] = '\0';
+    reason[0] = '\0';  // a reason cut short still prints, so snprintf()'s length isn't needed
     if (_state.stale) {
         return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
     if (_state.mode == MODE_FAULT) {
-        snprintf(reason, reason_size, "Moteus faulted: fault code %d", _state.fault);
+        (void)snprintf(reason, reason_size, "Moteus faulted: fault code %d", _state.fault);
         return _fault_error(_state.fault);
     }
     const uint32_t now_ms = millis();
@@ -131,14 +130,14 @@ ErrorCode _motor_status(char* reason, size_t reason_size) {
         // still be within the tolerance
         const uint32_t gap_ms = max(_longest_gap_ms, _command_gap_ms(now_ms));
         if (gap_ms > MOTOR_WATCHDOG_MS && not_following_ms - gap_ms <= MOTOR_RESPONSE_TOLERANCE_MS) {
-            snprintf(reason, reason_size, "Main loop stalled: the moteus got no command for %lu ms (its watchdog is "
-                     "%lu ms)", (unsigned long)gap_ms, (unsigned long)MOTOR_WATCHDOG_MS);
+            (void)snprintf(reason, reason_size, "Main loop stalled: the moteus got no command for %lu ms (its watchdog "
+                           "is %lu ms)", (unsigned long)gap_ms, (unsigned long)MOTOR_WATCHDOG_MS);
             return ErrorCode::ERROR_LOOP_STALLED;
         }
-        snprintf(reason, reason_size,
-                 "Moteus not following commands for %lu ms: latest reply mode %d (position mode is %d), latest "
-                 "command %s", (unsigned long)not_following_ms, _state.mode, MODE_POSITION,
-                 _awaiting_reply ? "unanswered" : "replied");
+        (void)snprintf(reason, reason_size,
+                       "Moteus not following commands for %lu ms: latest reply mode %d (position mode is %d), latest "
+                       "command %s", (unsigned long)not_following_ms, _state.mode, MODE_POSITION,
+                       _awaiting_reply ? "unanswered" : "replied");
         const bool replying = now_ms - _state.timestamp_ms <= MOTOR_RESPONSE_TOLERANCE_MS;
         return replying ? ErrorCode::ERROR_MOTOR_NOT_ENABLED : ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
@@ -159,6 +158,12 @@ void _record_reply() {
     _state.stale = false;
     _state.timestamp_ms = millis();
 
+    if (_history_next >= STATE_HISTORY_LENGTH || _history_count > STATE_HISTORY_LENGTH) {
+        LOG_ERROR("Moteus reply history corrupted (next %u, %u replies), started over", (unsigned)_history_next,
+                  (unsigned)_history_count);
+        _history_next = 0;
+        _history_count = 0;
+    }
     _state_history[_history_next] = _state;
     _history_next = (_history_next + 1) % STATE_HISTORY_LENGTH;
     if (_history_count < STATE_HISTORY_LENGTH) {
@@ -331,7 +336,7 @@ ErrorCode init() {
     }
 
     // A previous run leaves the moteus latched in position timeout mode, ignoring commands until a stop: clear it.
-    // Waited on here, so the battery voltage can be read once this returns
+    // Waited on here, so the moteus is stopped and its state read once this returns
     for (int attempt = 1; attempt <= STOP_ATTEMPTS; attempt++) {
         if (_moteus.SetStop()) {
             _record_reply();
@@ -346,15 +351,15 @@ ErrorCode init() {
     }
 
     _last_send_ms = millis();
-    _initialized = true;
     _command_loop_started = false;
     return ErrorCode::NORMAL_OPERATION;
 }
 
 
 void update() {
-    // Nothing to do before init(), which the main loop's first tick runs after its first call to this
-    if (!_initialized) {
+    // Nothing to do until init() starts FDCAN1 (the main loop's first tick runs it after its first call to this), or if
+    // init() failed
+    if (HAL_FDCAN_GetState(&_hfdcan) != HAL_FDCAN_STATE_BUSY) {
         return;
     }
 
@@ -464,6 +469,10 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
 
 
 size_t get_states_since(uint32_t timestamp_ms, MotorState* states, size_t max_states) {
+    if (states == nullptr && max_states > 0) {
+        LOG_ERROR("No buffer for the moteus replies");
+        return 0;
+    }
     size_t copied = 0;
     const size_t oldest = (_history_next + STATE_HISTORY_LENGTH - _history_count) % STATE_HISTORY_LENGTH;
     for (size_t i = 0; i < _history_count && copied < max_states; i++) {
@@ -489,11 +498,6 @@ ErrorCode get_last_error() {
         LOG_ERROR("%s", reason);
     }
     return error;
-}
-
-
-float get_battery_voltage() {
-    return _state.voltage;
 }
 
 

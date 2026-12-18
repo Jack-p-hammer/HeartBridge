@@ -89,6 +89,7 @@ struct I2s {
     esp_err_t enable_error = ESP_OK;
     esp_err_t reconfig_clock_error = ESP_OK;
     esp_err_t reconfig_slot_error = ESP_OK;
+    esp_err_t write_error = ESP_OK;  // i2s_channel_write() fails with it, writing nothing
 
     // The DMA buffer: a ring, playing from play_pos, with pending bytes queued after it
     std::vector<uint8_t> ring;
@@ -250,6 +251,9 @@ inline esp_err_t i2s_channel_write(i2s_chan_handle_t handle, const void* src, si
     *bytes_written = 0;
     if (handle != &fake::i2s.handle || !fake::i2s.enabled) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (fake::i2s.write_error != ESP_OK) {
+        return fake::i2s.write_error;
     }
     *bytes_written = fake::i2s_queue(src, size);
     return *bytes_written == size ? ESP_OK : ESP_ERR_TIMEOUT;

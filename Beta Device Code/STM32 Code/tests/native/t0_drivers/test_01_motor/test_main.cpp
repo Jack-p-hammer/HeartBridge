@@ -113,9 +113,9 @@ void test_init_sends_startup_stop_and_waits_for_its_reply() {
     TEST_ASSERT_EQUAL(motor::CONTROLLER_ID, fake::moteus_option_id);
     TEST_ASSERT_TRUE(fake::moteus_option_q_current == mm::kFloat);  // q current is asked for
     TEST_ASSERT_EQUAL(1, fake::moteus.blocking_stop_count);
-    // The reply is in straight away, so the battery can be read
+    // The reply is in straight away
     TEST_ASSERT_FALSE(motor::get_state().stale);
-    TEST_ASSERT_EQUAL_FLOAT(23.5f, motor::get_battery_voltage());
+    TEST_ASSERT_EQUAL_FLOAT(23.5f, motor::get_state().voltage);
     TEST_ASSERT_EQUAL(0, motor::get_state().mode);  // the stop cleared the position timeout
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 }
@@ -424,7 +424,6 @@ void test_state_is_stale_until_the_first_reply_then_mirrors_replies() {
     TEST_ASSERT_EQUAL_FLOAT(-3.5f, state.q_current);
     TEST_ASSERT_EQUAL_UINT32(COMMAND_PERIOD_MS + 1, state.timestamp_ms);
     TEST_ASSERT_EQUAL_FLOAT(-1.5f, motor::get_rotary_position());
-    TEST_ASSERT_EQUAL_FLOAT(22.0f, motor::get_battery_voltage());
     TEST_ASSERT_EQUAL_FLOAT(-3.5f, motor::get_motor_current());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 }
@@ -671,6 +670,32 @@ void test_get_states_since_returns_newer_replies_oldest_first() {
     TEST_ASSERT_EQUAL_FLOAT(0.0f, states[0].q_current);
 }
 
+void test_get_states_since_without_a_buffer_copies_nothing() {
+    init_motor_following();
+    run_motor_ms(5 * COMMAND_PERIOD_MS);
+    TEST_ASSERT_EQUAL(0, motor::get_states_since(0, nullptr, motor::STATE_HISTORY_LENGTH));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No buffer for the moteus replies"));
+    TEST_ASSERT_EQUAL(0, motor::get_states_since(0, nullptr, 0));  // nothing asked for: fine
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No buffer"));
+}
+
+void test_a_corrupted_reply_history_starts_over() {
+    init_motor_following();
+    run_motor_ms(5 * COMMAND_PERIOD_MS);
+    for (size_t next : {motor::STATE_HISTORY_LENGTH, motor::STATE_HISTORY_LENGTH + 7}) {
+        motor::_history_next = next;
+        motor::_record_reply();
+        TEST_ASSERT_EQUAL(1, motor::_history_next);
+        TEST_ASSERT_EQUAL(1, motor::_history_count);
+    }
+    motor::_history_count = motor::STATE_HISTORY_LENGTH + 1;
+    motor::_record_reply();
+    TEST_ASSERT_EQUAL(1, motor::_history_count);
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "Moteus reply history corrupted"));
+    MotorState states[motor::STATE_HISTORY_LENGTH];
+    TEST_ASSERT_EQUAL(1, motor::get_states_since(0, states, motor::STATE_HISTORY_LENGTH));
+}
+
 void test_only_the_last_state_history_length_replies_are_kept() {
     init_motor_following();
     for (size_t i = 0; i < motor::STATE_HISTORY_LENGTH + 10; i++) {
@@ -761,6 +786,8 @@ int main() {
     RUN_TEST(test_a_stall_before_the_latest_reply_isnt_blamed);
     RUN_TEST(test_get_states_since_is_empty_when_nothing_is_newer);
     RUN_TEST(test_get_states_since_returns_newer_replies_oldest_first);
+    RUN_TEST(test_get_states_since_without_a_buffer_copies_nothing);
+    RUN_TEST(test_a_corrupted_reply_history_starts_over);
     RUN_TEST(test_only_the_last_state_history_length_replies_are_kept);
     RUN_TEST(test_command_loop_keeps_every_recent_reply_for_slower_callers);
     RUN_TEST(test_get_states_since_works_across_millis_wrapping);

@@ -30,8 +30,8 @@ constexpr float RETRACT_VELOCITY_MPS = 4.0f * ZEROING_DESCENT_VELOCITY_MPS;  // 
 
 // --- Ball screw constants (PLACEHOLDERS, TODO: replace with real hardware values) ---
 constexpr float BALL_SCREW_LEAD_M = 0.0254f * 0.5f;  // meters of plunger travel per ball screw revolution
-// Signed: the gear train may reverse rotation. This sign is the only place the BLDC's direction is set; flip it to
-// reverse the motor. Plunger travel is always positive down
+// Signed: this sign is the only place the BLDC's direction is set; flip it to reverse the motor. Plunger travel is
+// always positive down. The motor drives the ball screw directly, with no gear train
 constexpr float BLDC_GEAR_RATIO = 1.0f;  // motor revolutions per ball screw revolution
 constexpr float BLDC_ROTATIONS_PER_M = BLDC_GEAR_RATIO / BALL_SCREW_LEAD_M;  // motor rotations per meter of plunger travel, signed
 // The ball screw is the plunger's only axis on the beta device: its travel covers zeroing, compressions and safety
@@ -121,7 +121,6 @@ MotorState get_state();
 // Returns NORMAL_OPERATION, or the error above. ERROR_MOTOR_NO_REPLY before the first reply
 ErrorCode get_last_error();
 
-float get_battery_voltage();  // The battery voltage, in volts, from the latest reply
 float get_rotary_position();  // The motor position, in rotations, from the latest reply
 float get_motor_current();    // The motor's q-axis (torque-producing) phase current, in amps, from the latest reply
 

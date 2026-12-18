@@ -36,7 +36,7 @@
     X(ERROR_IMU_MOVED)            /* the device wasn't at rest as it powered up */ \
     X(ERROR_IMU_NOT_VERTICAL)     /* the device wasn't standing vertical as it powered up */ \
     X(ERROR_IMU_DISAGREE)         /* the two IMUs measured different verticals */ \
-    X(ERROR_IMU_KNEEL_FAILURE)    /* the frame moved under the rescuers kneeling on it, see sensing::check_sensor_error() */ \
+    X(ERROR_IMU_KNEEL_FAILURE)    /* the frame moved under the rescuers kneeling on it, see sensing::_check_sensor_error() */ \
     /* Zeroing, see actuation::zeroing() */ \
     X(ERROR_ZEROING_NO_CONTACT)   /* the plunger reached its travel limit without finding the chest */ \
     X(ERROR_ZEROING_TIMEOUT) \

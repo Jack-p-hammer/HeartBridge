@@ -2,7 +2,7 @@
 // Reading and validating the sensors: the rotary encoder (from the moteus) and the two IMUs (main board U5 and U6,
 // LSM6DSV16X on I2C3). Non-blocking, called through read_sensors() by actuation every tick.
 //
-// Each IMU's readings are validated by two checks (check_sensor_error()), each with a limit per control mode. Any check
+// Each IMU's readings are validated by two checks (_check_sensor_error()), each with a limit per control mode. Any check
 // failing on either IMU is a kneel failure: the frame has moved, so the rescuers kneeling on it aren't holding it in
 // place.
 // - Tilt check: how far the frame has tilted since it was placed on the patient, from the IMU's game rotation vector
@@ -47,7 +47,7 @@ ErrorCode init_i2c3_bus();
 ErrorCode init_sensors();
 
 // Read and validate sensor readings for control mode-appropriate limits. Returns NORMAL_OPERATION if readings are
-// valid, ERROR_IMU_KNEEL_FAILURE (see check_sensor_error()), ERROR_IMU_U5_NO_REPLY or
+// valid, ERROR_IMU_KNEEL_FAILURE (see _check_sensor_error()), ERROR_IMU_U5_NO_REPLY or
 // ERROR_IMU_U6_NO_REPLY if a read failed, or INTERNAL_ERROR for any other control mode (or from chest contact
 // detection, which only a bug can cause). ZEROING_FINISHED on chest contact while zeroing, only if the readings are valid: a failure on the same read wins
 ErrorCode read_sensors(ControlMode control_mode);
@@ -97,7 +97,7 @@ void init_contact_detection();
 
 // Seconds after the descent starts (or the motor restarts) before the current is trusted: the acceleration transient
 constexpr float CONTACT_SETTLE_SEC = 0.5f;
-// Motor rotations per meter of plunger travel, a magnitude (motor::BLDC_ROTATIONS_PER_M is signed by the gear train)
+// Motor rotations per meter of plunger travel, a magnitude (motor::BLDC_ROTATIONS_PER_M is signed by the motor's direction)
 constexpr float CONTACT_ROTATIONS_PER_M = motor::BLDC_ROTATIONS_PER_M < 0.0f ? -motor::BLDC_ROTATIONS_PER_M
                                                                              : motor::BLDC_ROTATIONS_PER_M;
 // Seconds of free-running current averaged into the baseline, after CONTACT_SETTLE_SEC: one motor revolution at the
@@ -140,7 +140,7 @@ struct ContactFound {
 // The motor's q current in the direction that pushes the plunger down, in amps: positive while pushing, negative while
 // braking.
 //   q_current_a: the moteus's q current, in amps
-//   rotations_per_m: motor::BLDC_ROTATIONS_PER_M, whose sign is the gear train's direction
+//   rotations_per_m: motor::BLDC_ROTATIONS_PER_M, whose sign is the motor's direction
 // Returns NaN if either is NaN or infinite, or rotations_per_m is 0
 float push_current_a(float q_current_a, float rotations_per_m);
 

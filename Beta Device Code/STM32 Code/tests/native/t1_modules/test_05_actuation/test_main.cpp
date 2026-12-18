@@ -102,7 +102,7 @@ void tearDown() {}
 
 void test_init_motor_starts_the_motor() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_motor());
-    TEST_ASSERT_TRUE(motor::_initialized);
+    TEST_ASSERT_EQUAL(HAL_FDCAN_STATE_BUSY, HAL_FDCAN_GetState(&motor::_hfdcan));  // FDCAN1 started
     TEST_ASSERT_EQUAL(1, fake::moteus.blocking_stop_count);  // the startup stop
 }
 
@@ -352,7 +352,7 @@ void test_zeroing_sensor_failure_stops_the_descent() {
 void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
     init_rig();
     take_tilt_baseline_while_zeroing();
-    set_tilt(sensing::zeroing_limits.tilt_deg + 3.0f);
+    set_tilt(sensing::ZEROING_LIMITS.tilt_deg + 3.0f);
 
     TEST_ASSERT_ERROR(KNEEL, zeroing_tick());
     if (KNEEL != ErrorCode::NORMAL_OPERATION) {
@@ -400,7 +400,7 @@ void test_compute_compression_setpoint_flips_between_stroke_ends() {
     };
     for (const auto& point : expected) {
         fake::now_ms = start_ms + point.elapsed_ms;
-        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(point.setpoint_m, actuation::compute_compression_setpoint(),
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(point.setpoint_m, actuation::_compute_compression_setpoint(),
                                         std::to_string(point.elapsed_ms).c_str());
     }
 }
@@ -409,9 +409,9 @@ void test_compression_setpoint_carries_on_across_millis_wrapping() {
     fake::now_ms = 0xFFFFFFFFu - 100;
     actuation::init_compressions();
     fake::now_ms += 200;  // wrapped
-    TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::compute_compression_setpoint());
+    TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::_compute_compression_setpoint());
     fake::now_ms += 150;  // 350 ms in: the up stroke
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::compute_compression_setpoint());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::_compute_compression_setpoint());
 }
 
 void test_init_compressions_restarts_waveform_at_down_stroke() {
@@ -425,9 +425,9 @@ void test_init_compressions_restarts_waveform_at_down_stroke() {
 
         fake::now_ms += uint32_t((fraction + 0.25f) * stroke_ms);  // resume a quarter stroke into any part of the old cycle
         actuation::init_compressions();
-        TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::compute_compression_setpoint());
+        TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::_compute_compression_setpoint());
         fake::now_ms += uint32_t(1.5f * stroke_ms);  // halfway through the up stroke after the new start
-        TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::compute_compression_setpoint());
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::_compute_compression_setpoint());
     }
 }
 
@@ -474,7 +474,7 @@ void test_compressions_and_pause_pass_a_kneel_failure_through() {
         zero_at(0.04f);
         take_tilt_baseline(ControlMode::COMPRESSIONS);
         run_motor_ms(COMMAND_PERIOD_MS + 1);  // the motor replying again after the reads
-        set_tilt(sensing::compression_limits.tilt_deg + 3.0f);
+        set_tilt(sensing::COMPRESSION_LIMITS.tilt_deg + 3.0f);
 
         TEST_ASSERT_ERROR(KNEEL, pause ? actuation::pause_compressions() : actuation::compressions());
     }
@@ -536,7 +536,7 @@ void test_pause_compressions_fails_on_motor_error() {
 void test_pause_compressions_fails_on_a_refused_motor_command() {
     zero_at(0.04f);
     // A zeroed position above the top of the ball screw
-    sensing::rotary_zero_position = ABS_ZERO - 0.01f * BLDC_ROTATIONS_PER_M;
+    sensing::_rotary_zero_position = ABS_ZERO - 0.01f * BLDC_ROTATIONS_PER_M;
 
     TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::pause_compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Pause retract failed on motor command"));

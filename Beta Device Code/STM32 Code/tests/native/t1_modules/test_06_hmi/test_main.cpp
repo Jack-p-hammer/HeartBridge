@@ -6,6 +6,7 @@
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -445,6 +446,54 @@ void test_clear_screen_and_voltage_commands() {
     assert_received({"CLR", "VLT,24.3", "VLT,24.0", "VLT,-"});
 }
 
+void test_a_voltage_of_any_size_is_sent_whole() {
+    // Not cut short into some other number: the screens refuse what they can't draw (SCREEN_PROTOCOL.md)
+    init_both();
+    for (float volts : {-FLT_MAX, FLT_MAX, 1e10f}) {
+        char expected[64];
+        snprintf(expected, sizeof(expected), "VLT,%.1f", static_cast<double>(volts));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::draw_voltage(volts));
+        assert_received({expected});
+    }
+}
+
+void test_an_image_or_prompt_that_isnt_in_the_lists_is_refused() {
+    init_both();
+    for (int index : {-1, 99}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_image(static_cast<Image>(index)));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_audio(static_cast<AudioPrompt>(index), 0.0f));
+    }
+    TEST_ASSERT_EQUAL(2, count_logs("ERROR", "No image"));
+    TEST_ASSERT_EQUAL(2, count_logs("ERROR", "No audio prompt"));
+    assert_received({});
+    TEST_ASSERT_TRUE(HMI::audio_finished());  // a refused prompt doesn't count as playing
+}
+
+void test_a_voltage_that_isnt_a_number_is_refused() {
+    init_both();
+    for (float volts : {NAN, INFINITY, -INFINITY}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::draw_voltage(volts));
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "not drawn: not a number"));
+    assert_received({});
+}
+
+void test_a_repeat_delay_past_the_screens_ten_minutes_is_refused() {
+    // The screens take a repeat of up to 600000 ms (Smart Screen Code's audio.h MAX_REPEAT_MS)
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::set_audio(AudioPrompt::STARTUP, 600.0f));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::set_audio(AudioPrompt::STARTUP, NAN));  // no delay
+    assert_received({"AUD,startup.wav,600000", "AUD,startup.wav,0"});
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::stop_audio());
+    assert_received({"AUDSTOP"});
+    for (float delay_sec : {600.001f, 1e10f, INFINITY}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_audio(AudioPrompt::STARTUP, delay_sec));
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "is past the screens'"));
+    assert_received({});
+    TEST_ASSERT_TRUE(HMI::audio_finished());  // a refused prompt doesn't count as playing
+}
+
 void test_draw_timer_sends_whole_seconds() {
     init_both();
     const uint32_t seconds[] = {0, 59, 61, 3599, 3725, 100000};
@@ -716,6 +765,10 @@ int main() {
     RUN_TEST(test_set_image_sends_each_images_file);
     RUN_TEST(test_every_image_and_prompt_is_on_the_screens_sd_card_files);
     RUN_TEST(test_clear_screen_and_voltage_commands);
+    RUN_TEST(test_a_voltage_of_any_size_is_sent_whole);
+    RUN_TEST(test_an_image_or_prompt_that_isnt_in_the_lists_is_refused);
+    RUN_TEST(test_a_voltage_that_isnt_a_number_is_refused);
+    RUN_TEST(test_a_repeat_delay_past_the_screens_ten_minutes_is_refused);
     RUN_TEST(test_draw_timer_sends_whole_seconds);
     RUN_TEST(test_draw_error_code_sends_the_name_without_error_and_the_state);
     RUN_TEST(test_every_error_in_every_state_is_sent_whole_in_a_form_the_screens_take);

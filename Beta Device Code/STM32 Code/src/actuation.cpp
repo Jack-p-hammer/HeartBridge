@@ -20,7 +20,7 @@ constexpr float SEC_PER_MS = 1e-3f;  // millis() differences to seconds. Unsigne
 // hasn't been measured. TODO: Check that the chest moves 5 to 6 cm on a manikin, before the device is used on anyone
 constexpr float COMPRESSION_DEPTH_CM = 5.08f;
 // Deepest the chest may be found, in meters below the top of the ball screw, leaving room for a full compression below
-// it. Reaching it without contact fails the descent (overextension). Here so the tests use the firmware's own limit
+// it. Reaching it without contact fails the descent (overextension). tests/real_hw's test_27 and test_28 keep a copy
 constexpr float ZEROING_PLUNGER_TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
 static_assert(ZEROING_PLUNGER_TRAVEL_LIMIT_M > 0.0f,
               "No ball screw travel left to zero in: the compressions don't fit in BALL_SCREW_TRAVEL_M");
@@ -39,14 +39,13 @@ constexpr float COMPRESSION_ACCEL_MPS2 = 4.5f * (COMPRESSION_DEPTH_CM / 100.0f) 
 // saturates at the torque this allows, so sensing's baseline plus CONTACT_THRESHOLD_A must stay below that current.
 // TODO: Tune
 constexpr float ZEROING_DESCENT_MAX_FORCE_N = 50.0f;  // newtons
-// ZEROING_PLUNGER_TRAVEL_LIMIT_M (the deepest the chest may be found): see actuation.h
 // 1.5x the time for the longest descent, from the top to ZEROING_PLUNGER_TRAVEL_LIMIT_M, for the accel ramp
 constexpr float ZEROING_TIMEOUT_SEC = 1.5f * ZEROING_PLUNGER_TRAVEL_LIMIT_M / ZEROING_DESCENT_VELOCITY_MPS;
 
 // Meters from the top of the ball screw that retract_plunger() counts as home
 constexpr float PLUNGER_HOME_TOLERANCE_M = 0.002f;  // TODO: Tune
 
-// See motor.h for BLDC/ball screw constants, sensing.cpp for chest contact detection constants
+// See motor.h for BLDC/ball screw constants, sensing.h for chest contact detection constants
 
 uint32_t zeroing_start_ms = 0;  // millis() zeroing started, set by init_zeroing()
 uint32_t compression_start_ms = 0;  // millis() compressions started, the waveform is timed from it
@@ -115,7 +114,7 @@ ErrorCode _descend_plunger() {
 // each cycle, then the zeroed position for the second half, at motor::COMPRESSIONS_PER_MIN. The moteus's speed and
 // acceleration caps make each stroke take exactly STROKE_SEC, so it stops at each extreme just as the setpoint flips.
 // Returns the compression setpoint, relative to zeroed position, in meters. Down (towards the chest) is positive
-float compute_compression_setpoint() {
+float _compute_compression_setpoint() {
     const float cycle_time = fmodf((millis() - compression_start_ms) * SEC_PER_MS, 2.0f * STROKE_SEC);
     const bool going_down = cycle_time < STROKE_SEC;
     return going_down ? COMPRESSION_DEPTH_CM / 100.0f : 0.0f;
@@ -211,7 +210,7 @@ ErrorCode compressions() {
     error = motor::set_target(ControlMode::COMPRESSIONS,
                               sensing::get_rotary_zero_position(),
                               sensing::get_rotary_absolute_zero_position(),
-                              compute_compression_setpoint(),
+                              _compute_compression_setpoint(),
                               COMPRESSION_SPEED_MPS,
                               COMPRESSION_ACCEL_MPS2);
     if (error != ErrorCode::NORMAL_OPERATION) {

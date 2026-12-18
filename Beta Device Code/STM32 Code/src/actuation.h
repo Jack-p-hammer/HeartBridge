@@ -32,7 +32,8 @@ ErrorCode init_zeroing();
 // Perform the zeroing procedure. Call every tick until it returns something other than NORMAL_OPERATION. The plunger is
 // assumed to start at the top of the ball screw: it descends at constant velocity until read_sensors() sees the motor
 // current spike on chest contact, then holds there. Fails if it reaches ZEROING_PLUNGER_TRAVEL_LIMIT_M first, or
-// ZEROING_TIMEOUT_SEC passes. Sensors are read every tick, so a kneel or sensor failure stops zeroing too.
+// ZEROING_TIMEOUT_SEC passes (both in actuation.cpp). Sensors are read every tick, so a kneel or sensor failure stops
+// zeroing too.
 // Returns NORMAL_OPERATION while zeroing, ZEROING_FINISHED when finished, ERROR_ZEROING_TIMEOUT if it timed
 // out, ERROR_ZEROING_NO_CONTACT if the plunger reached its travel limit, the motor's error on a motor failure, or read_sensors()'s failure. Whatever
 // ends zeroing, the descent is stopped: if that stop fails, its motor error is returned instead, since the plunger

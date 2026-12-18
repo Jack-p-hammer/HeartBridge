@@ -23,7 +23,7 @@ inline void reset_sensing() {
     }
     sensing::_device_axes = sensing::IMU_NOMINAL_DEVICE_AXES;
     sensing::rotary_absolute_zero_position = 0.0f;
-    sensing::rotary_zero_position = 0.0f;
+    sensing::_rotary_zero_position = 0.0f;
     sensing::_descent_start_ms.reset();
     sensing::_reset_contact_baseline();
     sensing::_contact_settled_ms = 0;

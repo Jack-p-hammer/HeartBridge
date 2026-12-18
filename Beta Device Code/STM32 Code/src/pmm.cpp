@@ -269,11 +269,11 @@ void _on_charger_status(uint16_t charger_status, uint32_t now_ms) {
 
     // Debounce: the flag follows AC_PRESENT once WALL_DEBOUNCE_READS reads in a row agree
     const bool ac_present = charger_status & STATUS_AC_PRESENT;
-    if (ac_present == _ac_candidate) {
-        _ac_candidate_reads++;
-    } else {
+    if (ac_present != _ac_candidate) {
         _ac_candidate = ac_present;
         _ac_candidate_reads = 1;
+    } else if (_ac_candidate_reads < WALL_DEBOUNCE_READS) {  // capped, so it never overflows
+        _ac_candidate_reads++;
     }
     if (_ac_candidate_reads >= WALL_DEBOUNCE_READS) {
         _set_wall(_ac_candidate, now_ms);

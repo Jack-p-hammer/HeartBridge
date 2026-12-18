@@ -26,7 +26,7 @@ constexpr float BATTERY_THRESHOLD_V = 25.2f;  // the RRC3570's 7S at 3.6 V per c
 // Chest contact detection by motor current during the zeroing descent: its constants are in sensing.h (Chest Contact
 // Detection), see _chest_contact_detected()
 
-// Sensor limits, see check_sensor_error(). Both directions alike, since the frame works either way round
+// Sensor limits, see _check_sensor_error(). Both directions alike, since the frame works either way round
 struct SensorLimits {
     float tilt_deg;  // most tilt since the tilt baseline, in any direction, in degrees
     float shove_x_mps2 = INFINITY;  // most |shove| along device_x (along the body). INFINITY turns the shove check off
@@ -35,10 +35,10 @@ struct SensorLimits {
 
 // Limits for zeroing and compressions. Carried over from the Pi's BNO085, checked on the bench without compressions
 // (2026-12-03). TODO: Check them with these IMUs, and against compressions on a manikin
-const SensorLimits zeroing_limits = {5.0f, 2.0f, 2.0f};
-const SensorLimits compression_limits = {5.0f, 2.0f, 2.0f};
-// const SensorLimits zeroing_limits = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
-// const SensorLimits compression_limits = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
+const SensorLimits ZEROING_LIMITS = {5.0f, 2.0f, 2.0f};
+const SensorLimits COMPRESSION_LIMITS = {5.0f, 2.0f, 2.0f};
+// const SensorLimits ZEROING_LIMITS = {INFINITY, INFINITY, INFINITY};  // no limits on zeroing, since the frame is held by hand and can tilt and shove
+// const SensorLimits COMPRESSION_LIMITS = {INFINITY, INFINITY, INFINITY};  // no limits on compressions, since the frame is held by hand and can tilt and shove
 
 // Whether a kneel failure stops compressions. While false, both checks still run and print, so only run on the bench
 // or a manikin with someone on the Pause button
@@ -158,7 +158,7 @@ struct ImuState {
     Vec3 accel = {0.0f, 0.0f, 0.0f};  // m/s^2, in IMU axes
     std::optional<Quaternion> quaternion;  // latest game rotation vector, none before the first one or after a backlog
     std::optional<uint32_t> emptied_ms;  // millis() _read_imu() last emptied the FIFO of a backlog, none before
-    // Verdicts of the last tilt and shove checks, so only changes are printed, see check_sensor_error()
+    // Verdicts of the last tilt and shove checks, so only changes are printed, see _check_sensor_error()
     bool tilt_check_failing = false;
     bool shove_check_failing = false;
     // Tilt baseline, see _update_tilt() and reset_kneel_failure_checks()
@@ -182,7 +182,7 @@ DeviceAxes _device_axes = IMU_NOMINAL_DEVICE_AXES;  // both IMUs' device axes, l
 
 // Sensor starting and zeroed positions
 float rotary_absolute_zero_position = 0.0f;  // The absolute position of rotary encoder on startup
-float rotary_zero_position = 0.0f;  // The zeroed position of the rotary encoder after zeroing
+float _rotary_zero_position = 0.0f;  // The zeroed position of the rotary encoder after zeroing
 
 // Chest contact detection state, see _chest_contact_detected(). Its samples come from the motor's reply history on
 // every read, so only what outlives that history is kept here: the baseline, and its sum while its window is open
@@ -199,6 +199,10 @@ uint32_t _contact_settled_ms = 0;  // millis() until which the motor is settling
 // mode starts it again. Its game rotation vector is dropped as stale until a fresh one comes in. Returns false if a
 // mode change failed
 bool _empty_fifo(int index, uint16_t samples) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return false;
+    }
     LSM6DSV16XSensor& imu = *_imus[index];
     if (imu.FIFO_Set_Mode(LSM6DSV16X_BYPASS_MODE) != LSM6DSV16X_OK) {
         return false;
@@ -219,6 +223,10 @@ bool _empty_fifo(int index, uint16_t samples) {
 // chip into an orientation), keeping the latest. A backlog is emptied unread instead (_empty_fifo()), leaving no game
 // rotation vector. Returns false if a read failed. Whether a game rotation vector has come in is the caller's to check
 bool _read_imu(int index) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return false;
+    }
     LSM6DSV16XSensor& imu = *_imus[index];
     ImuState& state = _imu_states[index];
 
@@ -266,6 +274,10 @@ bool _read_imu(int index) {
 // Set an IMU up: accelerometer and gyro at IMU_ODR_HZ, the game rotation vector at SFLP_ODR_HZ, batched into the FIFO.
 // Stops at the first call that fails. Returns NORMAL_OPERATION or ERROR_IMU_SETUP_FAILED
 ErrorCode _configure_imu(int index) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return ErrorCode::INTERNAL_ERROR;
+    }
     LSM6DSV16XSensor& imu = *_imus[index];
     const char* failed = nullptr;
     if (imu.Enable_X() != LSM6DSV16X_OK) {
@@ -298,6 +310,10 @@ ErrorCode _configure_imu(int index) {
 // Start an IMU: check it's there, set it up (_configure_imu()), then wait for its first game rotation vector, so a dead
 // IMU fails init here instead of at zeroing
 ErrorCode _init_imu(int index) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return ErrorCode::INTERNAL_ERROR;
+    }
     LSM6DSV16XSensor& imu = *_imus[index];
     if (imu.begin() != LSM6DSV16X_OK) {
         LOG_ERROR("IMU %s not found: it didn't start", IMU_NAMES[index]);
@@ -580,7 +596,17 @@ ErrorCode _init_imus() {
 // Add an IMU's accelerometer reading to its shove window, for _shove_mps2(), and drop readings older than
 // SHOVE_GRAVITY_WINDOW_SEC on the shove clock
 void _update_shove(int index, uint32_t now_ms) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return;
+    }
     ImuState& state = _imu_states[index];
+    if (state.shove_oldest >= SHOVE_WINDOW_CAPACITY || state.shove_count > SHOVE_WINDOW_CAPACITY) {
+        LOG_ERROR("IMU %s shove window corrupted (oldest %u, %u reads), started over", IMU_NAMES[index],
+                  (unsigned)state.shove_oldest, (unsigned)state.shove_count);
+        state.shove_oldest = 0;
+        state.shove_count = 0;
+    }
 
     // A long wait between reads only moves the shove clock SHOVE_MAX_GAP_SEC
     if (state.shove_last_read_ms) {
@@ -645,14 +671,14 @@ bool _exceeds(float value, float limit) {
 
 // Whether the frame has tipped too far since the tilt baseline, in any direction. None (the baseline is still being
 // taken) passes. NaN fails
-bool tilt_exceeded(const SensorLimits& sensor_limits, const std::optional<float>& tilt_deg) {
+bool _tilt_exceeded(const SensorLimits& sensor_limits, const std::optional<float>& tilt_deg) {
     return tilt_deg && _exceeds(*tilt_deg, sensor_limits.tilt_deg);
 }
 
 
 // Whether the frame is being pushed along the floor harder than the limits, either way along either axis. None (the
 // tilt baseline is still being taken) passes
-bool shove_detected(const SensorLimits& sensor_limits, const std::optional<Shove>& shove) {
+bool _shove_detected(const SensorLimits& sensor_limits, const std::optional<Shove>& shove) {
     if (!shove) {
         return false;
     }
@@ -664,6 +690,10 @@ bool shove_detected(const SensorLimits& sensor_limits, const std::optional<Shove
 // Print a check's new verdict: a failure (an error if it stops compressions, a warning if it's only printing, see
 // KNEEL_FAILURE_ENFORCED), or passing again
 void _report_check(int index, const char* check, bool failed, const char* reading) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return;
+    }
     if (!failed) {
         LOG_INFO("IMU %s %s passing again: %s", IMU_NAMES[index], check, reading);
     } else if (KNEEL_FAILURE_ENFORCED) {
@@ -678,6 +708,10 @@ void _report_check(int index, const char* check, bool failed, const char* readin
 // FIFO was just emptied of a backlog) there's no tilt this read. Returns the IMU's no-reply error if the read failed, or
 // no game rotation vector came in within IMU_FIRST_READ_TIMEOUT_MS of the FIFO being emptied
 ErrorCode _read_imu_checks(int index, uint32_t now_ms, std::optional<float>& tilt_deg, std::optional<Shove>& shove) {
+    if (index < 0 || index >= IMU_COUNT) {
+        LOG_ERROR("No IMU %d", index);
+        return ErrorCode::INTERNAL_ERROR;
+    }
     if (!_read_imu(index)) {
         LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
         return IMU_NO_REPLY_ERRORS[index];
@@ -701,26 +735,26 @@ ErrorCode _read_imu_checks(int index, uint32_t now_ms, std::optional<float>& til
 // baseline is taken, which passes.
 // Returns NORMAL_OPERATION if readings are valid, ERROR_IMU_KNEEL_FAILURE if any check failed (the printed check names
 // which). Only NORMAL_OPERATION while the checks are only printing (KNEEL_FAILURE_ENFORCED)
-ErrorCode check_sensor_error(const SensorLimits& sensor_limits, const std::optional<float> (&tilt_deg)[IMU_COUNT],
+ErrorCode _check_sensor_error(const SensorLimits& sensor_limits, const std::optional<float> (&tilt_deg)[IMU_COUNT],
                              const std::optional<Shove> (&shove)[IMU_COUNT]) {
     bool any_failed = false;
     for (int index = 0; index < IMU_COUNT; index++) {
         ImuState& state = _imu_states[index];
-        char reading[120];
+        char reading[120];  // a reading cut short still prints
 
         // A verdict only changes with a reading: reset_kneel_failure_checks() sets both passing while there's none
-        const bool tilt_failed = tilt_exceeded(sensor_limits, tilt_deg[index]);
+        const bool tilt_failed = _tilt_exceeded(sensor_limits, tilt_deg[index]);
         if (tilt_deg[index] && tilt_failed != state.tilt_check_failing) {
             state.tilt_check_failing = tilt_failed;
-            snprintf(reading, sizeof(reading), "tilt %.1f deg since the baseline (limit %g)", *tilt_deg[index],
+            (void)snprintf(reading, sizeof(reading), "tilt %.1f deg since the baseline (limit %g)", *tilt_deg[index],
                      sensor_limits.tilt_deg);
             _report_check(index, "tilt check", tilt_failed, reading);
         }
 
-        const bool shove_found = shove_detected(sensor_limits, shove[index]);
+        const bool shove_found = _shove_detected(sensor_limits, shove[index]);
         if (shove[index] && shove_found != state.shove_check_failing) {
             state.shove_check_failing = shove_found;
-            snprintf(reading, sizeof(reading), "shove %+.2f m/s^2 along device_x (limit %g), %+.2f along device_z "
+            (void)snprintf(reading, sizeof(reading), "shove %+.2f m/s^2 along device_x (limit %g), %+.2f along device_z "
                      "(limit %g)", (*shove[index])[0], sensor_limits.shove_x_mps2, (*shove[index])[1],
                      sensor_limits.shove_z_mps2);
             _report_check(index, "shove check", shove_found, reading);
@@ -754,6 +788,10 @@ void _reset_contact_baseline() {
 // from rest, with a current spike the chest didn't cause. So the motor settles again for CONTACT_SETTLE_SEC from the
 // last such reply, and before the baseline is taken, detection starts over from it (its window would hold the spike)
 void _note_motor_restarts(const motor::MotorState* states, size_t count) {
+    if (states == nullptr && count > 0) {
+        LOG_ERROR("No moteus replies to check for a restart");
+        return;
+    }
     const uint32_t settle_ms = static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
     for (size_t i = 0; i < count; i++) {
         if (states[i].mode == motor::MODE_POSITION) {
@@ -943,8 +981,8 @@ ErrorCode init_sensors() {
         LOG_ERROR("Rotary encoder absolute zeroing failed: no reply from the moteus");
         return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
-    rotary_zero_position = motor::get_rotary_position();
-    rotary_absolute_zero_position = rotary_zero_position;
+    _rotary_zero_position = motor::get_rotary_position();
+    rotary_absolute_zero_position = _rotary_zero_position;
 
     reset_kneel_failure_checks();
     if (!KNEEL_FAILURE_ENFORCED) {
@@ -961,11 +999,11 @@ ErrorCode read_sensors(ControlMode control_mode) {
     const SensorLimits* sensor_limits = nullptr;
     switch (control_mode) {
         case ControlMode::ZEROING:
-            sensor_limits = &zeroing_limits;
+            sensor_limits = &ZEROING_LIMITS;
             break;
         case ControlMode::COMPRESSIONS:
         case ControlMode::PAUSE_RETRACT:
-            sensor_limits = &compression_limits;
+            sensor_limits = &COMPRESSION_LIMITS;
             break;
         default:
             LOG_ERROR("Invalid control mode for sensor reading: %s", control_mode_name(control_mode));
@@ -986,7 +1024,7 @@ ErrorCode read_sensors(ControlMode control_mode) {
 
     // Check readings against limits for the current control mode. A failed check is passed on as it is, and wins:
     // chest contact on the same read can't hide it
-    const ErrorCode check_result = check_sensor_error(*sensor_limits, tilt_deg, shove);
+    const ErrorCode check_result = _check_sensor_error(*sensor_limits, tilt_deg, shove);
     if (check_result != ErrorCode::NORMAL_OPERATION) {
         return check_result;
     }
@@ -1019,14 +1057,14 @@ ErrorCode zero_position() {
         LOG_ERROR("Failed to set zeroed positions for sensors: no reply from the moteus");
         return ErrorCode::ERROR_MOTOR_NO_REPLY;
     }
-    rotary_zero_position = motor::get_rotary_position();
-    LOG_INFO("Zeroed positions set: Rotary %f", rotary_zero_position);
+    _rotary_zero_position = motor::get_rotary_position();
+    LOG_INFO("Zeroed positions set: Rotary %f", _rotary_zero_position);
     return ErrorCode::NORMAL_OPERATION;
 }
 
 
 float get_rotary_zero_position() {
-    return rotary_zero_position;
+    return _rotary_zero_position;
 }
 
 

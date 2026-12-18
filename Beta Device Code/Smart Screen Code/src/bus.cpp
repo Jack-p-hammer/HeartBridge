@@ -24,6 +24,7 @@ constexpr size_t RX_CHUNK_BYTES = 128;  // update() reads at a time
 constexpr size_t RX_READS_PER_UPDATE = RX_BUFFER_BYTES / RX_CHUNK_BYTES + 1;
 constexpr size_t LINE_CHARS = 96;  // longest frame, without its "\n". The MCU's are at most 72
 constexpr size_t MAX_ARGS = 4;  // most arguments after CMD (AUD has 2)
+constexpr size_t VALUE_CHARS = 16;  // a reply's VALUE, with its '\0'
 constexpr size_t ECHO_BYTES = 128;  // most bytes on one echo line: a longer run without "\n" is printed in pieces
 constexpr char HEX_DIGITS[] = "0123456789ABCDEF";
 
@@ -37,6 +38,9 @@ bool _have_last = false;
 unsigned _last_seq = 0;
 char _last_body[LINE_CHARS + 1];  // the frame from CMD up to the '*'
 char _last_reply[LINE_CHARS + 8];  // the whole reply frame, "\n" included
+// A reply always fits: the longest is OK with a VALUE (an ERR's reason is shorter than one)
+static_assert(sizeof("<9,255,OK,") - 1 + (VALUE_CHARS - 1) + sizeof("*FF\n") <= sizeof(_last_reply),
+              "_reply()'s frame must fit, whatever the SEQ and VALUE");
 
 // RS485_ECHO (config.h): the bytes received since the last echo line. A variable so the unit tests can turn it on
 bool _echo = RS485_ECHO == 1;
@@ -133,7 +137,7 @@ bool _parse_uint(const char* text, uint32_t max, uint32_t* value) {
 
 // Whether text is a usable file name: not empty, and nothing that leaves the images/ or audio/ folder
 bool _valid_file_name(const char* text) {
-    return text[0] != '\0' && text[0] != '.' && strchr(text, '/') == nullptr && strchr(text, '\\') == nullptr &&
+    return text != nullptr && text[0] != '\0' && text[0] != '.' && strchr(text, '/') == nullptr && strchr(text, '\\') == nullptr &&
            strlen(text) < display::FILE_NAME_CHARS;
 }
 
@@ -141,6 +145,9 @@ bool _valid_file_name(const char* text) {
 // Whether text is an error code's or a state's name, as the MCU spells them: 1 to ERROR_CODE_CHARS capitals, digits and
 // underscores
 bool _valid_code_field(const char* text) {
+    if (text == nullptr) {
+        return false;
+    }
     const size_t length = strlen(text);
     return length > 0 && length <= display::ERROR_CODE_CHARS &&
            strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == length;
@@ -182,7 +189,7 @@ Status _run(const char* command, char** args, size_t arg_count, char* value, siz
         uint32_t length_ms = 0;
         const Status status = audio::play(args[0], number, &length_ms);
         if (status == Status::OK) {
-            snprintf(value, value_size, "%lu", static_cast<unsigned long>(length_ms));
+            (void)snprintf(value, value_size, "%lu", static_cast<unsigned long>(length_ms));  // fits, see VALUE_CHARS
         }
         return status;
     }
@@ -204,8 +211,11 @@ void _reply(unsigned seq, Status status, const char* value) {
     } else {
         length = snprintf(line, size, "<%d,%u,ERR,%s", SCREEN_ADDRESS, seq, status_reason(status));
     }
-    snprintf(line + length, size - length, "*%02X\n", _checksum(line + 1, line + length));
-    uart_write_bytes(UART_PORT, line, strlen(line));
+    (void)snprintf(line + length, size - length, "*%02X\n", _checksum(line + 1, line + length));  // fits, see above
+    const int frame_length = static_cast<int>(strlen(line));
+    if (uart_write_bytes(UART_PORT, line, frame_length) != frame_length) {
+        ESP_LOGE(TAG, "Reply not sent: the MCU will time out and ask again");
+    }
 }
 
 
@@ -246,7 +256,7 @@ void _run_command(uint32_t seq, char* fields) {
         args[arg_count++] = arg;
     }
 
-    char value[16];
+    char value[VALUE_CHARS];
     value[0] = '\0';
     const Status status = too_many_args ? Status::BADCMD : _run(command, args, arg_count, value, sizeof(value));
     _reply(seq, status, value);
@@ -287,7 +297,10 @@ void _handle_line(char* line) {
     // command must match too, so a restarted MCU counting SEQ up from the start doesn't get an old reply
     if (_have_last && seq == _last_seq && strcmp(fields, _last_body) == 0) {
         ESP_LOGW(TAG, "Repeated %lu,%s: reply sent again", static_cast<unsigned long>(seq), fields);
-        uart_write_bytes(UART_PORT, _last_reply, strlen(_last_reply));
+        const int frame_length = static_cast<int>(strlen(_last_reply));
+        if (uart_write_bytes(UART_PORT, _last_reply, frame_length) != frame_length) {
+            ESP_LOGE(TAG, "Reply not sent again: the MCU will time out and ask again");
+        }
         return;
     }
     strcpy(_last_body, fields);
@@ -335,7 +348,9 @@ esp_err_t init() {
 void update() {
     uint8_t chunk[RX_CHUNK_BYTES];
     size_t buffered = 0;
-    uart_get_buffered_data_len(UART_PORT, &buffered);
+    if (uart_get_buffered_data_len(UART_PORT, &buffered) != ESP_OK) {
+        return;  // only without the UART's driver, which init() reported
+    }
     if (buffered == 0) {
         _echo_flush(false);  // RS485_ECHO: the end of a burst, so bytes with no line end are printed now
     }

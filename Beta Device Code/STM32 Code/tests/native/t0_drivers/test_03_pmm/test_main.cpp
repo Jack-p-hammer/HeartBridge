@@ -407,6 +407,22 @@ void test_wall_flag_follows_ac_present_after_three_reads_in_a_row() {
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Wall power: disconnected (was connected)"));
 }
 
+void test_a_long_steady_ac_present_stops_counting_and_still_debounces_a_change() {
+    // The count of reads that agree stops at WALL_DEBOUNCE_READS, so a device left on the wall for months never
+    // overflows it, and unplugging still takes WALL_DEBOUNCE_READS reads
+    init_pmm_settled();
+    for (int read = 0; read < 100000; read++) {
+        pmm::_on_charger_status(pmm35::charger_status(true), fake::now_ms);
+    }
+    TEST_ASSERT_EQUAL(pmm::WALL_DEBOUNCE_READS, pmm::_ac_candidate_reads);
+    for (int read = 1; read < pmm::WALL_DEBOUNCE_READS; read++) {
+        pmm::_on_charger_status(pmm35::charger_status(false), fake::now_ms);
+        TEST_ASSERT_TRUE(pmm::get_status().wall_connected == true);
+    }
+    pmm::_on_charger_status(pmm35::charger_status(false), fake::now_ms);
+    TEST_ASSERT_TRUE(pmm::get_status().wall_connected == false);
+}
+
 void test_a_glitch_in_ac_present_doesnt_change_the_wall_flag() {
     init_pmm_settled();
     for (int glitch_reads = 1; glitch_reads < pmm::WALL_DEBOUNCE_READS; glitch_reads++) {
@@ -947,6 +963,7 @@ int main() {
     RUN_TEST(test_values_are_empty_until_read);
     RUN_TEST(test_wall_flag_follows_ac_present_after_three_reads_in_a_row);
     RUN_TEST(test_a_glitch_in_ac_present_doesnt_change_the_wall_flag);
+    RUN_TEST(test_a_long_steady_ac_present_stops_counting_and_still_debounces_a_change);
     RUN_TEST(test_wall_flag_goes_unknown_when_charger_status_stops_coming);
     RUN_TEST(test_battery_present_follows_charger_status);
     RUN_TEST(test_a_silent_battery_drops_its_values_and_is_a_pmm_failure);

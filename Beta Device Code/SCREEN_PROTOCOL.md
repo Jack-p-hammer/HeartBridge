@@ -28,9 +28,11 @@ reply:    <A,SEQ,STATUS[,VALUE...]*CK\n
 | `CK` | Two uppercase hex digits: the XOR of every byte after the `>`/`<` and before the `*`. |
 
 - Lines end in `\n`. A screen ignores `\r`.
+- A frame is at most 96 characters before its `\n` (`LINE_CHARS`, `Smart Screen Code/src/bus.cpp`). A screen ignores a longer line whole. The MCU's frames are at most 72.
 - A screen ignores any line that isn't for its address, has a bad checksum, or doesn't parse. It sends no reply to these. The MCU then times out and retries.
-- If a screen gets the same `SEQ` twice in a row, the MCU missed the first reply. The screen sends the same reply again, without running the command again.
-- File names are relative to the SD card's `images/` and `audio/` folders. They have no commas, `*` or spaces.
+- If a screen gets the same `SEQ` and the same command twice in a row, the MCU missed the first reply. The screen sends the same reply again, without running the command again. The command must match too, so a restarted MCU counting `SEQ` up from the start doesn't get an old reply.
+- File names are relative to the SD card's `images/` and `audio/` folders. They have no commas, `*` or spaces. A screen takes a name of 1 to 63 characters that doesn't start with `.` and has no `/` or `\`, so it can't leave its folder. Anything else is `ERR,BADCMD`.
+- A command has at most 4 arguments. More is `ERR,BADCMD`.
 
 ## Commands
 
@@ -38,14 +40,14 @@ reply:    <A,SEQ,STATUS[,VALUE...]*CK\n
 |---|---|---|---|
 | `PING` | none | Nothing. Used at startup to find each screen. | `OK` |
 | `IMG` | `FILE` (e.g. `StartUp.jpg`) | Draws `images/FILE` fullscreen, scaled to the screen. This clears any text drawn over the last image. | `OK` once drawn. `ERR,NOFILE` if the file isn't there. `ERR,DRAW` if it won't decode or draw. |
-| `CLR` | none | Fills the screen with black. This clears the image and any text. | `OK` |
-| `TMR` | `SECONDS` (whole seconds) | Draws the CPR timer in the bottom-right corner over the current image: `MM:SS`, or `H:MM:SS` past an hour. Black text about 1/8 of the screen's height, inset 1/30 of the height from the corner. The image is restored under the old text. | `OK` |
-| `VLT` | `VOLTS` (e.g. `24.3`), or `-` | Draws `Battery: 24.3 V` in white in the middle of the black screen (`CLR`). `-` erases it. | `OK` |
-| `CODE` | `NAME` (e.g. `MOTOR_NO_REPLY`) and `STATE` (e.g. `ZEROING`), each 1 to 24 of `A-Z`, `0-9` and `_` | Draws the name of the error that caused an abort over `abort.jpg`, in black at half the timer's size, centered under the image's "DEVICE ERROR". Under it goes `in STATE`, the state machine's state when it happened, at a third of the timer's size. | `OK` |
-| `AUD` | `FILE`, `REPEAT_MS` | Plays `audio/FILE` on loop from the start (even if it was already playing), with `REPEAT_MS` of silence between repeats. `0` means no gap. | `OK,LENGTH_MS`, the length of one play of the file without the gap. `ERR,NOFILE` or `ERR,AUDIO`. |
+| `CLR` | none | Fills the screen with black. This clears the image and any text. | `OK`, or `ERR,DRAW` |
+| `TMR` | `SECONDS` (whole seconds, 0 to 4294967295) | Draws the CPR timer in the bottom-right corner over the current image: `MM:SS`, or `H:MM:SS` past an hour. Black text about 1/8 of the screen's height, inset 1/30 of the height from the corner. The image is restored under the old text. | `OK`, or `ERR,DRAW` |
+| `VLT` | `VOLTS` (e.g. `24.3`, strictly between -1000 and 1000), or `-` | Draws `Battery: 24.3 V` in white in the middle of the black screen (`CLR`). `-` erases it. | `OK`, or `ERR,DRAW` |
+| `CODE` | `NAME` (e.g. `MOTOR_NO_REPLY`) and `STATE` (e.g. `ZEROING`), each 1 to 24 of `A-Z`, `0-9` and `_` | Draws the name of the error that caused an abort over `abort.jpg`, in black at half the timer's size, centered under the image's "DEVICE ERROR". Under it goes `in STATE`, the state machine's state when it happened, at a third of the timer's size. | `OK`, or `ERR,DRAW` |
+| `AUD` | `FILE`, `REPEAT_MS` (0 to 600000, 10 minutes) | Plays `audio/FILE` on loop from the start (even if it was already playing), with `REPEAT_MS` of silence between repeats. `0` means no gap. | `OK,LENGTH_MS`, the length of one play of the file without the gap. `ERR,NOFILE` or `ERR,AUDIO`. |
 | `AUDSTOP` | none | Stops the audio prompt. | `OK` |
 
-A reply comes once the command has finished: after `IMG` it comes once the image is on the screen. Anything else wrong gets the reply `ERR,BADCMD`.
+A reply comes once the command has finished: after `IMG` it comes once the image is on the screen. An unknown command, the wrong number of arguments, or an argument outside its limits above gets the reply `ERR,BADCMD`.
 
 ## Timing and errors (MCU side)
 

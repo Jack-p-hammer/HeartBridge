@@ -5,6 +5,7 @@
 // the lead screw checks
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
+#include <climits>
 #include "with_sensing.h"
 #include "measured_air_current.h"
 
@@ -197,6 +198,53 @@ void test_init_sensors_fails_when_an_imu_configuration_fails() {
         fake::imus[index].config_status = LSM6DSV16X_ERROR;
         TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_SETUP_FAILED, sensing::init_sensors());
         TEST_ASSERT_EQUAL(1, count_logs("ERROR", "configuration failed"));
+    }
+}
+
+// Each of begin(), the WHO_AM_I read and the WHO_AM_I itself is checked on its own: setup stops at the first that
+// fails, says which, and makes no more calls to the chip
+void test_init_sensors_stops_at_an_imus_first_failed_startup_call() {
+    for (int index = 0; index < sensing::IMU_COUNT; index++) {
+        for (int fault = 0; fault < 3; fault++) {
+            setUp();
+            init_motor_following();
+            const char* reason = nullptr;
+            if (fault == 0) {
+                fake::imus[index].begin_status = LSM6DSV16X_ERROR;
+                reason = "it didn't start";
+            } else if (fault == 1) {
+                fake::imus[index].id_status = LSM6DSV16X_ERROR;
+                reason = "WHO_AM_I read failed";
+            } else {
+                fake::imus[index].who_am_i = 0x6B;  // some other chip
+                reason = "WHO_AM_I 0x6B";
+            }
+            TEST_ASSERT_ERROR(sensing::IMU_NO_REPLY_ERRORS[index], sensing::init_sensors());
+            TEST_ASSERT_EQUAL(1, count_logs("ERROR", reason));
+            TEST_ASSERT_EQUAL(fault == 0 ? 0 : 1, fake::imus[index].id_reads);
+            TEST_ASSERT_EQUAL(0, fake::imus[index].config_calls);
+        }
+    }
+}
+
+// Each of the nine configuration calls is checked on its own: setup stops at the one that fails and names it
+void test_init_sensors_stops_at_an_imus_first_failed_configuration_call() {
+    const char* const steps[] = {"accelerometer enable", "gyro enable", "accelerometer full scale", "gyro full scale",
+                                 "accelerometer rate", "gyro rate", "game rotation vector rate",
+                                 "game rotation vector enable", "FIFO stream mode"};
+    constexpr int STEPS = sizeof(steps) / sizeof(steps[0]);
+    for (int index = 0; index < sensing::IMU_COUNT; index++) {
+        for (int step = 0; step < STEPS; step++) {
+            setUp();
+            init_motor_following();
+            fake::imus[index].config_fails_at = step + 1;
+            TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_SETUP_FAILED, sensing::init_sensors());
+            char expected[64];
+            snprintf(expected, sizeof(expected), "IMU %s configuration failed: %s", sensing::IMU_NAMES[index],
+                     steps[step]);
+            TEST_ASSERT_EQUAL_MESSAGE(1, count_logs("ERROR", expected), steps[step]);
+            TEST_ASSERT_EQUAL_MESSAGE(step + 1, fake::imus[index].config_calls, steps[step]);
+        }
     }
 }
 
@@ -486,12 +534,51 @@ void test_a_shove_on_a_leaning_mount_reads_as_on_an_upright_one() {
     // of it (0.1 m/s^2 short here), and part of it along device_y
     const Shove upright = shove_on_leaning_mount(0.0f);
     const Shove leaning = shove_on_leaning_mount(15.0f);
-    TEST_ASSERT_TRUE(upright[0] > sensing::compression_limits.shove_x_mps2);
+    TEST_ASSERT_TRUE(upright[0] > sensing::COMPRESSION_LIMITS.shove_x_mps2);
     TEST_ASSERT_FLOAT_WITHIN(0.02f, upright[0], leaning[0]);
     TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.0f, leaning[1]);
 }
 
 // --- IMU reads ---
+
+void test_an_imu_that_isnt_there_is_refused_by_every_imu_function() {
+    for (int index : {-1, sensing::IMU_COUNT, INT_MAX}) {
+        TEST_ASSERT_FALSE(sensing::_read_imu(index));
+        TEST_ASSERT_FALSE(sensing::_empty_fifo(index, 0));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::_configure_imu(index));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::_init_imu(index));
+        std::optional<float> tilt_deg;
+        std::optional<Shove> shove;
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, sensing::_read_imu_checks(index, 0, tilt_deg, shove));
+        TEST_ASSERT_FALSE(tilt_deg.has_value());
+        TEST_ASSERT_FALSE(shove.has_value());
+        sensing::_update_shove(index, 0);
+        sensing::_report_check(index, "tilt check", true, "reading");
+    }
+    TEST_ASSERT_EQUAL(3 * 7, count_logs("ERROR", "No IMU"));
+    TEST_ASSERT_EQUAL(0, fake::imus[0].config_calls + fake::imus[1].config_calls);  // no IMU was touched
+    TEST_ASSERT_EQUAL(0, count_logs("ERROR", "tilt check failed"));
+}
+
+void test_a_corrupted_shove_window_starts_over_from_the_latest_read() {
+    sensing::ImuState& state = sensing::_imu_states[0];
+    const size_t corrupted[][2] = {{sensing::SHOVE_WINDOW_CAPACITY, 0}, {0, sensing::SHOVE_WINDOW_CAPACITY + 1}};
+    for (const auto& oldest_count : corrupted) {
+        state.shove_oldest = oldest_count[0];
+        state.shove_count = oldest_count[1];
+        sensing::_update_shove(0, 1000);
+        TEST_ASSERT_EQUAL(0, state.shove_oldest);
+        TEST_ASSERT_EQUAL(1, state.shove_count);
+    }
+    TEST_ASSERT_EQUAL(2, count_logs("ERROR", "IMU U5 shove window corrupted"));
+}
+
+void test_checking_for_a_motor_restart_without_the_replies_does_nothing() {
+    sensing::_note_motor_restarts(nullptr, 3);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No moteus replies to check for a restart"));
+    sensing::_note_motor_restarts(nullptr, 0);  // none to check: fine
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No moteus replies"));
+}
 
 void test_read_imu_returns_the_acceleration_and_the_latest_quaternion() {
     fake::imus[0].accel_mg[0] = 100;
@@ -731,10 +818,10 @@ void test_a_nan_quaternion_reads_as_nan_tilt() {
 
 void test_tilt_exceeded() {
     const SensorLimits limits = {5.0f};
-    TEST_ASSERT_FALSE(sensing::tilt_exceeded(limits, 5.0f));  // at the limit passes
-    TEST_ASSERT_TRUE(sensing::tilt_exceeded(limits, 5.01f));
-    TEST_ASSERT_TRUE(sensing::tilt_exceeded(limits, NAN));
-    TEST_ASSERT_FALSE(sensing::tilt_exceeded(limits, std::nullopt));  // no baseline yet
+    TEST_ASSERT_FALSE(sensing::_tilt_exceeded(limits, 5.0f));  // at the limit passes
+    TEST_ASSERT_TRUE(sensing::_tilt_exceeded(limits, 5.01f));
+    TEST_ASSERT_TRUE(sensing::_tilt_exceeded(limits, NAN));
+    TEST_ASSERT_FALSE(sensing::_tilt_exceeded(limits, std::nullopt));  // no baseline yet
 }
 
 // --- read_sensors() ---
@@ -768,7 +855,7 @@ void test_read_sensors_detects_an_imu_failure_mid_operation() {
 }
 
 void test_tilt_limit_applies_in_every_direction_on_either_imu() {
-    const float limit = sensing::compression_limits.tilt_deg;
+    const float limit = sensing::COMPRESSION_LIMITS.tilt_deg;
     const float over = limit + CHECK_MARGIN_DEG;
     const float diagonal = (limit + CHECK_MARGIN_DEG) / sqrtf(2.0f);  // each under the limit, together over it
     const float leans[][2] = {{over, 0.0f}, {-over, 0.0f}, {0.0f, over}, {0.0f, -over}, {diagonal, diagonal},
@@ -792,9 +879,9 @@ void test_tilt_limits_follow_the_control_mode() {
     const struct {
         ControlMode mode;
         float limit;
-    } cases[] = {{ControlMode::ZEROING, sensing::zeroing_limits.tilt_deg},
-                 {ControlMode::COMPRESSIONS, sensing::compression_limits.tilt_deg},
-                 {ControlMode::PAUSE_RETRACT, sensing::compression_limits.tilt_deg}};
+    } cases[] = {{ControlMode::ZEROING, sensing::ZEROING_LIMITS.tilt_deg},
+                 {ControlMode::COMPRESSIONS, sensing::COMPRESSION_LIMITS.tilt_deg},
+                 {ControlMode::PAUSE_RETRACT, sensing::COMPRESSION_LIMITS.tilt_deg}};
     for (const auto& c : cases) {
         setUp();
         init_sensing();
@@ -812,7 +899,7 @@ void test_tilt_is_measured_from_where_the_frame_was_placed() {
     set_tilt(8.0f);
     take_tilt_baseline();
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, read_for_ms(ControlMode::COMPRESSIONS, 1000));
-    set_tilt(8.0f + sensing::compression_limits.tilt_deg + CHECK_MARGIN_DEG);
+    set_tilt(8.0f + sensing::COMPRESSION_LIMITS.tilt_deg + CHECK_MARGIN_DEG);
     TEST_ASSERT_ERROR(KNEEL, read_tick(ControlMode::COMPRESSIONS));
     // Back to where it was placed passes again
     set_tilt(8.0f);
@@ -874,12 +961,12 @@ void test_a_shove_reads_the_push_then_the_stop() {
     // Pushed toward end A for 0.2 s: positive along device_x, past the limit
     set_push(3.0f);
     read_for_ms(ControlMode::COMPRESSIONS, 200);
-    TEST_ASSERT_TRUE((*latest_shove())[0] > sensing::compression_limits.shove_x_mps2);
+    TEST_ASSERT_TRUE((*latest_shove())[0] > sensing::COMPRESSION_LIMITS.shove_x_mps2);
     TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.0f, (*latest_shove())[1]);
     // Its stop: negative, past it
     set_push(-3.0f);
     read_for_ms(ControlMode::COMPRESSIONS, 200);
-    TEST_ASSERT_TRUE((*latest_shove())[0] < -sensing::compression_limits.shove_x_mps2);
+    TEST_ASSERT_TRUE((*latest_shove())[0] < -sensing::COMPRESSION_LIMITS.shove_x_mps2);
     // Still again: back to nothing once the push is out of the window
     set_push(0.0f);
     read_for_ms(ControlMode::COMPRESSIONS, 2000);
@@ -891,7 +978,7 @@ void test_a_shove_across_the_body_reads_along_device_z() {
     take_tilt_baseline();
     set_push(0.0f, -3.0f);
     read_for_ms(ControlMode::COMPRESSIONS, 200);
-    TEST_ASSERT_TRUE((*latest_shove())[1] < -sensing::compression_limits.shove_z_mps2);
+    TEST_ASSERT_TRUE((*latest_shove())[1] < -sensing::COMPRESSION_LIMITS.shove_z_mps2);
     TEST_ASSERT_FLOAT_WITHIN(0.05f, 0.0f, (*latest_shove())[0]);
 }
 
@@ -935,13 +1022,13 @@ void test_shove_limits_apply_both_ways_along_both_axes() {
     const SensorLimits limits = {5.0f, 2.0f, 1.5f};
     for (const Shove shove : {Shove{2.1f, 0.0f}, Shove{-2.1f, 0.0f}, Shove{0.0f, 1.6f}, Shove{0.0f, -1.6f},
                               Shove{NAN, 0.0f}, Shove{0.0f, NAN}}) {
-        TEST_ASSERT_TRUE(sensing::shove_detected(limits, shove));
+        TEST_ASSERT_TRUE(sensing::_shove_detected(limits, shove));
     }
-    TEST_ASSERT_FALSE(sensing::shove_detected(limits, Shove{1.9f, -1.4f}));
-    TEST_ASSERT_FALSE(sensing::shove_detected(limits, Shove{2.0f, 1.5f}));  // at the limits passes
-    TEST_ASSERT_FALSE(sensing::shove_detected(limits, std::nullopt));
+    TEST_ASSERT_FALSE(sensing::_shove_detected(limits, Shove{1.9f, -1.4f}));
+    TEST_ASSERT_FALSE(sensing::_shove_detected(limits, Shove{2.0f, 1.5f}));  // at the limits passes
+    TEST_ASSERT_FALSE(sensing::_shove_detected(limits, std::nullopt));
     // Without shove limits the check is off
-    TEST_ASSERT_FALSE(sensing::shove_detected(SensorLimits{5.0f}, Shove{1000.0f, -1000.0f}));
+    TEST_ASSERT_FALSE(sensing::_shove_detected(SensorLimits{5.0f}, Shove{1000.0f, -1000.0f}));
 }
 
 void test_reset_kneel_failure_checks_starts_over() {
@@ -1227,7 +1314,7 @@ void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_f
     // Tipped past the limit too: an enforced kneel failure wins, so contact on the same read can't hide it. While the
     // checks only print, the contact goes through
     take_tilt_baseline(ControlMode::COMPRESSIONS);
-    set_tilt(sensing::zeroing_limits.tilt_deg + 5.0f);
+    set_tilt(sensing::ZEROING_LIMITS.tilt_deg + 5.0f);
     TEST_ASSERT_ERROR(sensing::KNEEL_FAILURE_ENFORCED ? KNEEL : ErrorCode::ZEROING_FINISHED,
                       sensing::read_sensors(ControlMode::ZEROING));
     TEST_ASSERT_TRUE(sensing::_imu_states[0].tilt_check_failing);
@@ -1237,7 +1324,7 @@ void test_read_sensors_reports_contact_only_while_zeroing_and_not_over_a_kneel_f
 
 void test_push_current_follows_the_gear_trains_direction() {
     TEST_ASSERT_EQUAL_FLOAT(1.2f, sensing::push_current_a(1.2f, 78.74f));
-    TEST_ASSERT_EQUAL_FLOAT(-1.2f, sensing::push_current_a(1.2f, -78.74f));  // a reversing gear train
+    TEST_ASSERT_EQUAL_FLOAT(-1.2f, sensing::push_current_a(1.2f, -78.74f));  // the motor reversed (motor.h)
     TEST_ASSERT_EQUAL_FLOAT(0.5f, sensing::push_current_a(-0.5f, -1.0f));
     TEST_ASSERT_EQUAL_FLOAT(sensing::push_current_a(0.3f, motor::BLDC_ROTATIONS_PER_M) * (motor::BLDC_ROTATIONS_PER_M < 0.0f ? -1.0f : 1.0f), 0.3f);
     for (const float bad : {NAN, INFINITY, -INFINITY}) {
@@ -1508,6 +1595,8 @@ int main() {
     RUN_TEST(test_each_imus_no_reply_error_names_it);
     RUN_TEST(test_init_sensors_fails_when_an_imu_is_missing);
     RUN_TEST(test_init_sensors_fails_when_an_imu_configuration_fails);
+    RUN_TEST(test_init_sensors_stops_at_an_imus_first_failed_startup_call);
+    RUN_TEST(test_init_sensors_stops_at_an_imus_first_failed_configuration_call);
     RUN_TEST(test_init_sensors_fails_when_the_first_imu_read_fails);
     RUN_TEST(test_init_sensors_fails_without_a_motor_reply);
     RUN_TEST(test_nominal_mount_has_device_y_along_the_imus_minus_y);
@@ -1523,6 +1612,9 @@ int main() {
     RUN_TEST(test_leveling_reads_for_leveling_sec_with_a_fresh_sample_each_read);
     RUN_TEST(test_leveling_fails_when_a_read_does_and_keeps_the_axes);
     RUN_TEST(test_a_shove_on_a_leaning_mount_reads_as_on_an_upright_one);
+    RUN_TEST(test_an_imu_that_isnt_there_is_refused_by_every_imu_function);
+    RUN_TEST(test_a_corrupted_shove_window_starts_over_from_the_latest_read);
+    RUN_TEST(test_checking_for_a_motor_restart_without_the_replies_does_nothing);
     RUN_TEST(test_read_imu_returns_the_acceleration_and_the_latest_quaternion);
     RUN_TEST(test_read_imu_fails_if_any_read_does);
     RUN_TEST(test_read_imu_empties_a_full_fifo_but_fails_on_a_level_past_it);

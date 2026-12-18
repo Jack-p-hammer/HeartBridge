@@ -188,6 +188,15 @@ void test_a_missing_image_is_nofile_and_leaves_the_screen_as_it_was() {
     TEST_ASSERT_TRUE(screen_shows_image(image));
 }
 
+void test_a_file_name_too_long_for_the_path_is_nofile_and_leaves_the_screen_as_it_was() {
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    const std::string name(100, 'a');
+    TEST_ASSERT_STATUS(Status::NOFILE, display::show_image(name.c_str()));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "File name too long"));
+    TEST_ASSERT_TRUE(screen_shows_image(image));
+}
+
 void test_without_an_sd_card_every_image_is_nofile() {
     init_display();
     sd_write_jpeg("a.jpg", WIDTH, HEIGHT);
@@ -335,6 +344,29 @@ void test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen() {
     TEST_ASSERT_STATUS(Status::DRAW, display::show_image("small.jpg"));
     TEST_ASSERT_EQUAL(1, count_logs('E', "No memory to decode a 512x300 image"));
     TEST_ASSERT_TRUE(screen_shows_image(image));
+}
+
+void test_an_image_too_big_for_32_bits_to_hold_is_draw_without_asking_for_memory() {
+    // A JPEG is at most 65535 x 65535 (16-bit sizes): 8 GB decoded, which wraps the P4's 32-bit size_t
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    const int alloc_calls = fake::jpeg.alloc_calls;
+    sd_write_jpeg("huge.jpg", 65535, 65535);
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("huge.jpg"));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Image 65535x65535 too big to decode"));
+    TEST_ASSERT_EQUAL(alloc_calls, fake::jpeg.alloc_calls);
+    TEST_ASSERT_TRUE(screen_shows_image(image));
+    // Decoded in 16-pixel blocks: 32768 x 65536 at 2 bytes is 4 GiB, one past UINT32_MAX. One block narrower fits, so
+    // its memory is asked for (and refused here, rather than allocated)
+    sd_write_jpeg("wide.jpg", 32768, 65535);
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("wide.jpg"));
+    TEST_ASSERT_EQUAL(2, count_logs('E', "too big to decode"));
+    TEST_ASSERT_EQUAL(alloc_calls, fake::jpeg.alloc_calls);
+    sd_write_jpeg("narrower.jpg", 32768 - 16, 65535);
+    fake::jpeg.fail_alloc_call = fake::jpeg.alloc_calls;
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("narrower.jpg"));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "No memory to decode a 32752x65535 image"));
+    TEST_ASSERT_EQUAL(2, count_logs('E', "too big to decode"));
 }
 
 void test_a_flush_failure_is_draw() {
@@ -568,7 +600,7 @@ void test_error_code_without_a_name_or_state_is_refused() {
 }
 
 void test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn() {
-    // "Battery: " and a float, in 32 bytes with its '\0', is the longest text drawn
+    // MAX_TEXT_CHARS: 31 characters and the '\0'
     init_display();
     TEST_ASSERT_STATUS(Status::OK, display::draw_error_code(std::string(31, 'A').c_str(), "ZEROING"));
     TEST_ASSERT_TRUE(display::_error_code.shown);
@@ -661,6 +693,37 @@ void test_blending_mixes_each_color_channel_by_coverage() {
     TEST_ASSERT_EQUAL_HEX16(0x07E0, display::_blend(0x07E0, 0x07E0, 200));
 }
 
+void test_a_voltage_or_state_too_long_to_draw_whole_isnt_drawn() {
+    // Not cut short into some other number or name. The bus refuses both first, so only a direct call gets here
+    init_display();
+    const float huge = 1e30f;
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_voltage(&huge));
+    TEST_ASSERT_FALSE(display::_voltage.shown);
+    TEST_ASSERT_EQUAL(1, count_logs('E', "too long to draw"));
+    const float longest = -999.9f;  // the most the bus takes
+    TEST_ASSERT_STATUS(Status::OK, display::draw_voltage(&longest));
+
+    const std::string state(display::ERROR_CODE_CHARS + 1, 'A');
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code("MOTOR_NO_REPLY", state.c_str()));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "State AAAA"));
+    const std::string longest_state(display::ERROR_CODE_CHARS, 'A');
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("MOTOR_NO_REPLY", longest_state.c_str()));
+}
+
+void test_text_and_glyphs_at_no_size_are_never_measured_or_drawn() {
+    // Without the check, a shrink of 0 divides by zero and its loops never end
+    init_display();
+    TEST_ASSERT_EQUAL(0, display::_text_width(nullptr));
+    TEST_ASSERT_EQUAL(0, display::_text_width("AB", 0));
+    const FontGlyph& glyph = display::_glyph('W');
+    TEST_ASSERT_EQUAL(0, display::_mean_coverage(glyph, 0, 0, 0));
+    for (int shrink : {0, -1}) {
+        display::_draw_glyph(glyph, 100, 100, 0xFFFF, shrink);
+    }
+    TEST_ASSERT_EQUAL(2, count_logs('E', "Glyph not drawn"));
+    TEST_ASSERT_TRUE(screen_is(0x0000));
+}
+
 void test_the_font_has_every_printable_ascii_glyph_packed_in_its_bitmap() {
     const int count = sizeof(FONT_GLYPHS) / sizeof(FONT_GLYPHS[0]);
     TEST_ASSERT_EQUAL(FONT_LAST_CHAR - FONT_FIRST_CHAR + 1, count);
@@ -737,6 +800,7 @@ int main() {
     RUN_TEST(test_the_picture_is_turned_180_degrees_in_the_frame_buffer);
     RUN_TEST(test_show_image_replaces_the_last_image);
     RUN_TEST(test_a_missing_image_is_nofile_and_leaves_the_screen_as_it_was);
+    RUN_TEST(test_a_file_name_too_long_for_the_path_is_nofile_and_leaves_the_screen_as_it_was);
     RUN_TEST(test_without_an_sd_card_every_image_is_nofile);
     RUN_TEST(test_an_empty_or_unreadable_file_is_draw);
     RUN_TEST(test_a_file_up_to_1_mb_is_read_and_a_bigger_one_is_draw);
@@ -746,6 +810,7 @@ int main() {
     RUN_TEST(test_other_sizes_are_scaled_to_the_screen_by_nearest_pixel);
     RUN_TEST(test_a_greyscale_image_draws_as_its_greys);
     RUN_TEST(test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen);
+    RUN_TEST(test_an_image_too_big_for_32_bits_to_hold_is_draw_without_asking_for_memory);
     RUN_TEST(test_a_flush_failure_is_draw);
     RUN_TEST(test_clear_fills_the_screen_with_black_and_removes_the_text);
     RUN_TEST(test_timer_is_mm_ss_then_h_mm_ss_past_an_hour);
@@ -758,6 +823,8 @@ int main() {
     RUN_TEST(test_error_code_and_state_are_black_and_stay_in_the_abort_images_blank_area);
     RUN_TEST(test_error_code_without_a_name_or_state_is_refused);
     RUN_TEST(test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn);
+    RUN_TEST(test_a_voltage_or_state_too_long_to_draw_whole_isnt_drawn);
+    RUN_TEST(test_text_and_glyphs_at_no_size_are_never_measured_or_drawn);
     RUN_TEST(test_redrawing_the_error_code_restores_the_image_under_the_old_one_and_an_image_removes_it);
     RUN_TEST(test_shrunk_text_is_each_block_of_the_full_size_texts_pixels_averaged);
     RUN_TEST(test_shrunk_text_is_its_share_of_the_full_size_rounded_up);

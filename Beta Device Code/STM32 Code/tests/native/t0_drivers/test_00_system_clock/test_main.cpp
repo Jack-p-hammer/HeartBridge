@@ -191,7 +191,8 @@ void test_a_crystal_that_doesnt_start_ends_in_error_handler() {
 }
 
 void test_each_failing_step_ends_in_error_handler_before_the_next() {
-    const char* const steps[] = {"HAL_RCC_OscConfig", "HAL_RCC_ClockConfig", "HAL_RCCEx_PeriphCLKConfig"};
+    const char* const steps[] = {"HAL_PWREx_ControlVoltageScaling", "HAL_RCC_OscConfig", "HAL_RCC_ClockConfig",
+                                 "HAL_RCCEx_PeriphCLKConfig"};
     for (size_t step = 0; step < sizeof(steps) / sizeof(steps[0]); step++) {
         reset_fakes();
         fake::rcc.errors[steps[step]] = HAL_ERROR;

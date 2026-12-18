@@ -19,6 +19,8 @@ constexpr uint32_t BOOT_POLLS = BOOT_TIMEOUT_MS * 1000 / BOOT_POLL_US + 1;  // m
 constexpr size_t QUEUE_LENGTH = 16;  // commands waiting to go out
 constexpr size_t BODY_CHARS = 48;  // longest command body, e.g. "AUD,kneelFailure.wav,1000"
 constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and "*CK\n"
+static_assert(sizeof(">255,255,") - 1 + (BODY_CHARS - 1) + sizeof("*FF\n") <= LINE_CHARS,
+              "_send_head()'s frame must fit, whatever the address, SEQ and body");
 // update() reads no more than the UART's receive buffer holds a call. The rest waits for the next call
 constexpr size_t RX_CHARS_PER_UPDATE = SERIAL_RX_BUFFER_SIZE;
 // Driver enable assertion and deassertion times around each frame, in 1/16ths of a bit (USART_CR1 DEAT/DEDT), so the
@@ -106,6 +108,11 @@ ErrorCode _reply_error(CommandKind kind, const char* reason) {
 
 // Queue one command. Returns false if the queue is full
 bool _enqueue(uint8_t address, CommandKind kind, const char* body) {
+    if (address < 1 || address > SCREEN_COUNT || body == nullptr) {
+        LOG_ERROR("No screen at address %u, or no command for it: not queued", (unsigned)address);
+        _fail(ErrorCode::INTERNAL_ERROR);  // latched, since the callers know the queue has room
+        return false;
+    }
     if (_queue_count == QUEUE_LENGTH) {
         return false;
     }
@@ -134,9 +141,10 @@ void _pop() {
 void _send_head() {
     const Command& command = _queue[_queue_head];
     char line[LINE_CHARS];
+    // Both always fit, see LINE_CHARS
     const int length = snprintf(line, sizeof(line), ">%u,%u,%s", command.address, _seq, command.body);
     const uint8_t checksum = _checksum(line + 1, line + length);
-    snprintf(line + length, sizeof(line) - length, "*%02X\n", checksum);
+    (void)snprintf(line + length, sizeof(line) - length, "*%02X\n", checksum);
     _serial.write(line);
     _attempts++;
     _sent_ms = millis();
@@ -244,14 +252,23 @@ ErrorCode init() {
             if (_screen_answered[index] || !_in_use[index]) {
                 index = last_pinged;
             }
-            _enqueue(index + 1, CommandKind::PING, "PING");
+            (void)_enqueue(index + 1, CommandKind::PING, "PING");  // the queue is empty
             last_pinged = index;
         }
         update();
+        // A ping that went unanswered while the screens booted isn't an error, so a timeout is dropped. Any other
+        // error (an ERR reply) is returned. An update() latches one error at most, so it's checked after each
+        bool timed_out = false;
+        for (ErrorCode no_reply : NO_REPLY_ERRORS) {
+            timed_out = timed_out || _last_error == no_reply;
+        }
+        if (timed_out) {
+            _last_error = ErrorCode::NORMAL_OPERATION;
+        } else if (_last_error != ErrorCode::NORMAL_OPERATION) {
+            return get_last_error();
+        }
         delayMicroseconds(BOOT_POLL_US);
     }
-    // Pings that went unanswered while the screens booted aren't errors
-    _last_error = ErrorCode::NORMAL_OPERATION;
 
     for (int index = 0; index < SCREEN_COUNT; index++) {
         if (_in_use[index] && !_screen_answered[index]) {
@@ -265,6 +282,10 @@ ErrorCode init() {
 
 
 ErrorCode send_to_all(CommandKind kind, const char* body) {
+    if (body == nullptr) {
+        LOG_ERROR("No screen command to send");
+        return ErrorCode::INTERNAL_ERROR;
+    }
     const int in_use_count = count_in_use();
     if (in_use_count == 0) {
         LOG_ERROR("No screen in use, \"%s\" not sent", body);  // use_only() never leaves none: memory corrupted
@@ -276,7 +297,7 @@ ErrorCode send_to_all(CommandKind kind, const char* body) {
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
         if (_in_use[index]) {
-            _enqueue(index + 1, kind, body);
+            (void)_enqueue(index + 1, kind, body);  // there's room, checked above
         }
     }
     return ErrorCode::NORMAL_OPERATION;
@@ -337,6 +358,10 @@ ErrorCode get_last_error() {
 
 
 AudioReply get_audio_reply(int index) {
+    if (index < 0 || index >= SCREEN_COUNT) {
+        LOG_ERROR("No screen at index %d, its audio not replied", index);
+        return AudioReply();
+    }
     return _audio_replies[index];
 }
 

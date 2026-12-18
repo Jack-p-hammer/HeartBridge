@@ -24,12 +24,13 @@ constexpr int WIDTH = board::LCD_WIDTH;
 constexpr int HEIGHT = board::LCD_HEIGHT;
 // The JPEG decoder writes whole 16x16 blocks, so its output buffers are padded to a multiple of 16 pixels each way
 constexpr int JPEG_BLOCK = 16;
-constexpr size_t JPEG_FILE_MAX_BYTES = 1024 * 1024;  // biggest .jpg it reads. The images are around 100 kB
+constexpr size_t JPEG_FILE_MAX_BYTES = 1024 * 1024;  // biggest .jpg it reads. The images are under 50 kB
 constexpr int JPEG_TIMEOUT_MS = 200;  // longest one decode may take. A 1024x600 image takes ~10 ms
 constexpr char IMAGE_FOLDER[] = "/images/";  // on the SD card
 
 constexpr int TEXT_MARGIN = HEIGHT / 30;  // the timer's inset from the bottom-right corner, as on the Pi
-constexpr size_t MAX_TEXT_CHARS = 31;  // longest text drawn, without its '\0': the voltage line's
+// The most _draw_text() takes, without its '\0'. The longest line drawn is the error's state line, below
+constexpr size_t MAX_TEXT_CHARS = 31;
 static_assert(ERROR_CODE_CHARS + 3 <= MAX_TEXT_CHARS, "the error's state line (\"in \" and the state) must fit");
 constexpr uint16_t TIMER_COLOR = 0x0000;  // black, to match the text in the images
 constexpr uint16_t VOLTAGE_COLOR = 0xFFFF;  // white, on the black screen
@@ -155,6 +156,9 @@ const FontGlyph& _glyph(char c) {
 
 // The width of text drawn at 1/shrink of the font's size, rounded up
 int _text_width(const char* text, int shrink = 1) {
+    if (text == nullptr || shrink < 1) {
+        return 0;
+    }
     int width = 0;
     for (size_t i = 0; i < MAX_TEXT_CHARS && text[i] != '\0'; i++) {
         width += _glyph(text[i]).advance;
@@ -184,6 +188,9 @@ Rect _union(Rect a, Rect b) {
 
 // The mean coverage of a glyph's shrink x shrink pixels from (column, row) of its inked box. Outside the box is empty
 uint8_t _mean_coverage(const FontGlyph& glyph, int column, int row, int shrink) {
+    if (shrink < 1) {
+        return 0;  // nothing drawn
+    }
     const uint8_t* coverage = FONT_BITMAP + glyph.offset;
     int sum = 0;
     for (int y = row; y < row + shrink; y++) {
@@ -199,6 +206,10 @@ uint8_t _mean_coverage(const FontGlyph& glyph, int column, int row, int shrink) 
 
 // Draw one glyph at 1/shrink of its size with its pen position at (pen_x, top), clipped to the screen
 void _draw_glyph(const FontGlyph& glyph, int pen_x, int top, uint16_t color, int shrink) {
+    if (shrink < 1) {
+        ESP_LOGE(TAG, "Glyph not drawn at 1/%d of its size", shrink);
+        return;
+    }
     // Each screen pixel covers shrink x shrink of the glyph's, counted from the pen position. A glyph's box may start
     // part way into one, so it starts up to shrink - 1 pixels before the box
     const int lead_x = ((glyph.x_offset % shrink) + shrink) % shrink;  // x_offset may be negative
@@ -295,7 +306,7 @@ Status _read_file(const char* path, size_t* size) {
         ESP_LOGE(TAG, "%s: read failed", path);
         status = Status::DRAW;
     }
-    fclose(file);
+    (void)fclose(file);  // read only: nothing to lose
     *size = status == Status::OK ? static_cast<size_t>(length) : 0;
     return status;
 }
@@ -320,7 +331,14 @@ Status _decode_scaled(size_t size, const jpeg_decode_picture_info_t& info, const
     ESP_LOGW(TAG, "Image is %lux%lu, scaling it to %dx%d", static_cast<unsigned long>(info.width),
              static_cast<unsigned long>(info.height), WIDTH, HEIGHT);
     const int stride = _round_up(info.width, JPEG_BLOCK);
-    const size_t bytes = static_cast<size_t>(stride) * _round_up(info.height, JPEG_BLOCK) * sizeof(uint16_t);
+    // In 64 bits: a JPEG up to 65535 x 65535 needs up to 8 GB, past the P4's 32-bit size_t
+    const uint64_t decoded_bytes = static_cast<uint64_t>(stride) * _round_up(info.height, JPEG_BLOCK) * sizeof(uint16_t);
+    if (decoded_bytes > UINT32_MAX) {
+        ESP_LOGE(TAG, "Image %lux%lu too big to decode", static_cast<unsigned long>(info.width),
+                 static_cast<unsigned long>(info.height));
+        return Status::DRAW;
+    }
+    const size_t bytes = static_cast<size_t>(decoded_bytes);
     const jpeg_decode_memory_alloc_cfg_t memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
     size_t allocated = 0;
     uint16_t* decoded = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(bytes, &memory, &allocated));
@@ -436,7 +454,11 @@ Status show_image(const char* file) {
         return Status::DRAW;
     }
     char path[sizeof(board::SD_MOUNT_POINT) + sizeof(IMAGE_FOLDER) + FILE_NAME_CHARS];
-    snprintf(path, sizeof(path), "%s%s%s", board::SD_MOUNT_POINT, IMAGE_FOLDER, file);
+    const int length = snprintf(path, sizeof(path), "%s%s%s", board::SD_MOUNT_POINT, IMAGE_FOLDER, file);
+    if (length < 0 || static_cast<size_t>(length) >= sizeof(path)) {
+        ESP_LOGE(TAG, "File name too long: %s", file);
+        return Status::NOFILE;
+    }
     size_t size = 0;
     Status status = _read_file(path, &size);
     if (status == Status::OK) {
@@ -462,12 +484,12 @@ Status draw_timer(uint32_t elapsed_sec) {
     const uint32_t hours = elapsed_sec / 3600;
     const uint32_t minutes = elapsed_sec / 60 % 60;
     const uint32_t seconds = elapsed_sec % 60;
-    char text[24];
+    char text[24];  // always fits: the most hours a uint32_t holds is 7 digits
     if (hours > 0) {
-        snprintf(text, sizeof(text), "%lu:%02lu:%02lu", static_cast<unsigned long>(hours),
+        (void)snprintf(text, sizeof(text), "%lu:%02lu:%02lu", static_cast<unsigned long>(hours),
                  static_cast<unsigned long>(minutes), static_cast<unsigned long>(seconds));
     } else {
-        snprintf(text, sizeof(text), "%02lu:%02lu", static_cast<unsigned long>(minutes),
+        (void)snprintf(text, sizeof(text), "%02lu:%02lu", static_cast<unsigned long>(minutes),
                  static_cast<unsigned long>(seconds));
     }
     return _draw_text(_timer, text, Anchor::BOTTOM_RIGHT, TIMER_COLOR);
@@ -479,7 +501,11 @@ Status draw_voltage(const float* volts) {
         return _draw_text(_voltage, nullptr, Anchor::CENTER, VOLTAGE_COLOR);
     }
     char text[MAX_TEXT_CHARS + 1];
-    snprintf(text, sizeof(text), "Battery: %.1f V", static_cast<double>(*volts));
+    const int length = snprintf(text, sizeof(text), "Battery: %.1f V", static_cast<double>(*volts));
+    if (length < 0 || static_cast<size_t>(length) > MAX_TEXT_CHARS) {
+        ESP_LOGE(TAG, "Voltage %f too long to draw", static_cast<double>(*volts));
+        return Status::DRAW;
+    }
     return _draw_text(_voltage, text, Anchor::CENTER, VOLTAGE_COLOR);
 }
 
@@ -489,7 +515,11 @@ Status draw_error_code(const char* name, const char* state) {
         return Status::DRAW;
     }
     char state_line[ERROR_CODE_CHARS + 4];
-    snprintf(state_line, sizeof(state_line), "in %s", state);
+    const int length = snprintf(state_line, sizeof(state_line), "in %s", state);
+    if (length < 0 || static_cast<size_t>(length) >= sizeof(state_line)) {
+        ESP_LOGE(TAG, "State %s too long to draw", state);
+        return Status::DRAW;
+    }
     const Status status = _draw_text(_error_code, name, Anchor::ERROR_CODE, ERROR_CODE_COLOR, ERROR_CODE_SHRINK);
     if (status != Status::OK) {
         return status;

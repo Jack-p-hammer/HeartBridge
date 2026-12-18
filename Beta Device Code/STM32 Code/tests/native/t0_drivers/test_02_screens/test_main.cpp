@@ -395,6 +395,32 @@ void test_an_aud_that_fails_never_counts_as_replied() {
 
 // --- init() ---
 
+void test_an_audio_reply_for_a_screen_that_isnt_there_is_never_replied() {
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::AUD, "AUD,startup.wav,0"));
+    run_screens_ms(20);
+    TEST_ASSERT_TRUE(screens::get_audio_reply(0).replied);
+    for (int index : {-1, screens::SCREEN_COUNT, INT_MAX}) {
+        TEST_ASSERT_FALSE(screens::get_audio_reply(index).replied);
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "No screen at index"));
+}
+
+void test_a_command_for_no_screen_or_with_no_body_isnt_queued_and_is_an_error() {
+    init_both();
+    for (uint8_t address : {uint8_t(0), uint8_t(screens::SCREEN_COUNT + 1), uint8_t(255)}) {
+        TEST_ASSERT_FALSE(screens::_enqueue(address, CommandKind::PING, "PING"));
+    }
+    TEST_ASSERT_FALSE(screens::_enqueue(1, CommandKind::PING, nullptr));
+    TEST_ASSERT_EQUAL(0, screens::_queue_count);
+    TEST_ASSERT_EQUAL(4, count_logs("ERROR", "not queued"));
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::get_last_error());
+
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::send_to_all(CommandKind::CLR, nullptr));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No screen command to send"));
+    TEST_ASSERT_EQUAL(0, screens::_queue_count);
+}
+
 void test_init_starts_usart2_with_hardware_de() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
 
@@ -487,6 +513,30 @@ void test_init_fails_when_a_screen_never_answers() {
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Screen 2 didn't answer within 10000 ms"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "Screen 1 didn't answer"));
     TEST_ASSERT_EQUAL(1, fake::smart_screens[0].received.size());  // only screen 2 pinged after the first round
+}
+
+void test_init_fails_when_a_screen_answers_its_ping_with_an_error() {
+    // A screen that answers counts as booted, but an ERR reply is still an error: init() returns it, not "initialized"
+    for (int index = 0; index < screens::SCREEN_COUNT; index++) {
+        setUp();
+        fake::smart_screens[index].status = [](const std::string&) { return std::string("ERR,BADCMD"); };
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_BAD_COMMAND, init_screens());
+        TEST_ASSERT_EQUAL(0, count_logs("INFO", "Screens initialized"));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::get_last_error());  // returned, not left latched
+    }
+}
+
+void test_an_error_reply_during_boot_isnt_hidden_by_earlier_ping_timeouts() {
+    // Screen 1's first pings go unanswered while it boots (dropped: a timeout), then it answers ERR
+    fake::smart_screens[0].answering = false;
+    fake::smart_screens[0].status = [](const std::string&) { return std::string("ERR,BADCMD"); };
+    fake::screen_bus.responder = [](const std::string& line) {
+        fake::smart_screens[0].answering = fake::now_ms >= 3000;
+        smart_screens_receive(line);
+    };
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_BAD_COMMAND, init_screens());
+    TEST_ASSERT_TRUE(fake::now_ms >= 3000);
+    TEST_ASSERT_TRUE(fake::smart_screens[0].received.size() > 1);
 }
 
 // --- One screen alone (use_only(), for run_bench.py --screen) ---
@@ -641,12 +691,16 @@ int main() {
     RUN_TEST(test_a_long_body_is_cut_to_fit);
     RUN_TEST(test_aud_replies_carry_the_prompt_length_and_when_it_started);
     RUN_TEST(test_an_aud_that_fails_never_counts_as_replied);
+    RUN_TEST(test_an_audio_reply_for_a_screen_that_isnt_there_is_never_replied);
+    RUN_TEST(test_a_command_for_no_screen_or_with_no_body_isnt_queued_and_is_an_error);
     RUN_TEST(test_init_starts_usart2_with_hardware_de);
     RUN_TEST(test_init_pings_each_screen_once_when_both_answer);
     RUN_TEST(test_init_gives_up_on_a_screen_even_if_the_clock_stops);
     RUN_TEST(test_init_waits_for_a_slow_booting_screen_taking_turns_with_pings);
     RUN_TEST(test_init_alternates_pings_between_screens_that_havent_answered);
     RUN_TEST(test_init_fails_when_a_screen_never_answers);
+    RUN_TEST(test_init_fails_when_a_screen_answers_its_ping_with_an_error);
+    RUN_TEST(test_an_error_reply_during_boot_isnt_hidden_by_earlier_ping_timeouts);
     RUN_TEST(test_both_screens_are_in_use_by_default);
     RUN_TEST(test_use_only_picks_one_screen_or_both);
     RUN_TEST(test_count_in_use_follows_use_only);

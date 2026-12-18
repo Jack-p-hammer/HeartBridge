@@ -576,6 +576,31 @@ void test_each_command_run_is_logged_with_its_reply() {
     TEST_ASSERT_EQUAL(1, count_logs('E', "bus: FOO,1: ERR,BADCMD"));
 }
 
+void test_a_reply_the_uart_doesnt_take_is_logged_and_the_mcu_asks_again() {
+    start_screen();
+    fake::uart.write_fails = true;
+    TEST_ASSERT_EQUAL_STRING("", run(5, "PING").c_str());
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Reply not sent: the MCU will time out and ask again"));
+    TEST_ASSERT_EQUAL_STRING("", run(5, "PING").c_str());  // the MCU's retry, resent from the last reply
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Reply not sent again"));
+    fake::uart.write_fails = false;
+    assert_reply(reply(5, "OK"), run(5, "PING"), "PING once the UART takes it");
+}
+
+void test_without_the_uarts_driver_nothing_is_read() {
+    bus_receive(command(1, "PING"));  // never started: bus::init() wasn't run, or failed
+    bus::update();
+    TEST_ASSERT_EQUAL(command(1, "PING").size(), fake::uart.rx.size());
+    TEST_ASSERT_EQUAL_STRING("", take_tx().c_str());
+}
+
+void test_no_argument_is_never_a_file_name_or_code() {
+    TEST_ASSERT_FALSE(bus::_valid_file_name(nullptr));
+    TEST_ASSERT_FALSE(bus::_valid_code_field(nullptr));
+    TEST_ASSERT_TRUE(bus::_valid_file_name("a.jpg"));
+    TEST_ASSERT_TRUE(bus::_valid_code_field("ZEROING"));
+}
+
 // --- RS485 echo (RS485_ECHO, the screen1_echo and screen2_echo builds) ---
 
 namespace {
@@ -757,6 +782,9 @@ int main() {
     RUN_TEST(test_frames_ignored_in_between_dont_forget_the_last_command);
     RUN_TEST(test_the_first_command_after_power_up_runs_whatever_its_seq);
     RUN_TEST(test_each_command_run_is_logged_with_its_reply);
+    RUN_TEST(test_a_reply_the_uart_doesnt_take_is_logged_and_the_mcu_asks_again);
+    RUN_TEST(test_without_the_uarts_driver_nothing_is_read);
+    RUN_TEST(test_no_argument_is_never_a_file_name_or_code);
     RUN_TEST(test_echo_is_off_unless_the_build_turns_it_on);
     RUN_TEST(test_echo_says_so_at_init);
     RUN_TEST(test_echo_prints_each_line_before_running_it_and_the_reply_is_unchanged);

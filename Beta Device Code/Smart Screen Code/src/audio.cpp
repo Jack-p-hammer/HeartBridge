@@ -127,7 +127,7 @@ Status _read_data_chunk(FILE* file, uint32_t size, WavFormat* format) {
 }
 
 
-// Read a .wav file's header, leaving the file at its samples. Returns OK, or AUDIO if it isn't 16-bit PCM the codec
+// Read a .wav file's header, finding its samples (data_start and data_bytes). Returns OK, or AUDIO if it isn't 16-bit PCM the codec
 // takes
 Status _read_wav_header(FILE* file, WavFormat* format) {
     uint8_t header[12];
@@ -221,10 +221,10 @@ size_t _fill_chunk() {
 // Stop the prompt, if any, and close its file. The I2S channel is left disabled
 void _stop_playing() {
     if (_tx != nullptr) {
-        i2s_channel_disable(_tx);  // fails harmlessly if it's already disabled
+        (void)i2s_channel_disable(_tx);  // fails harmlessly if it's already disabled
     }
     if (_file != nullptr) {
-        fclose(_file);
+        (void)fclose(_file);  // read only: nothing to lose
         _file = nullptr;
     }
     _playing = false;
@@ -234,8 +234,8 @@ void _stop_playing() {
 
 
 // Fill the whole (disabled) DMA buffer with silence, then start I2S, so the codec keeps its clocks and the stale
-// samples left in the buffer don't play
-void _start_silence() {
+// samples left in the buffer don't play. Returns false if I2S didn't start
+bool _start_silence() {
     memset(_chunk, 0, sizeof(_chunk));
     size_t loaded = sizeof(_chunk);
     for (uint32_t chunk = 0; chunk < DMA_FILL_CHUNKS && loaded == sizeof(_chunk); chunk++) {
@@ -243,7 +243,11 @@ void _start_silence() {
             break;
         }
     }
-    i2s_channel_enable(_tx);
+    if (i2s_channel_enable(_tx) != ESP_OK) {
+        ESP_LOGE(TAG, "I2S failed to start: the codec has no clock until the next prompt");
+        return false;
+    }
+    return true;
 }
 
 
@@ -349,7 +353,9 @@ Status init() {
     }
     _sample_rate = START_SAMPLE_RATE;
     _channels = 1;
-    _start_silence();  // the codec is set up with its clock running, as in the BSP
+    if (!_start_silence()) {  // the codec is set up with its clock running, as in the BSP
+        return Status::AUDIO;
+    }
     if (!_init_codec()) {
         return Status::AUDIO;
     }
@@ -366,10 +372,15 @@ Status play(const char* file, uint32_t repeat_ms, uint32_t* length_ms) {
     _stop_playing();
 
     char path[sizeof(board::SD_MOUNT_POINT) + sizeof(AUDIO_FOLDER) + display::FILE_NAME_CHARS];
-    snprintf(path, sizeof(path), "%s%s%s", board::SD_MOUNT_POINT, AUDIO_FOLDER, file);
+    const int length = snprintf(path, sizeof(path), "%s%s%s", board::SD_MOUNT_POINT, AUDIO_FOLDER, file);
+    if (length < 0 || static_cast<size_t>(length) >= sizeof(path)) {
+        ESP_LOGE(TAG, "File name too long: %s", file);
+        (void)_start_silence();  // logs its own failure, and NOFILE is the reply
+        return Status::NOFILE;
+    }
     _file = fopen(path, "rb");
     if (_file == nullptr) {
-        _start_silence();
+        (void)_start_silence();  // logs its own failure, and NOFILE is the reply
         return Status::NOFILE;
     }
     WavFormat format = {};
@@ -379,7 +390,7 @@ Status play(const char* file, uint32_t repeat_ms, uint32_t* length_ms) {
     }
     if (status != Status::OK) {
         _stop_playing();
-        _start_silence();
+        (void)_start_silence();  // logs its own failure, and status is the reply
         return status;
     }
 
@@ -395,7 +406,7 @@ Status play(const char* file, uint32_t repeat_ms, uint32_t* length_ms) {
     if (!_preload_prompt()) {
         ESP_LOGE(TAG, "%s: read failed", path);
         _stop_playing();
-        _start_silence();
+        (void)_start_silence();  // logs its own failure
         return Status::AUDIO;
     }
     if (i2s_channel_enable(_tx) != ESP_OK) {
@@ -410,7 +421,7 @@ Status play(const char* file, uint32_t repeat_ms, uint32_t* length_ms) {
 void stop() {
     if (_playing) {
         _stop_playing();
-        _start_silence();
+        (void)_start_silence();  // logs its own failure. The next prompt starts I2S again, checked
     }
 }
 
@@ -426,8 +437,14 @@ void update() {
                 return;
             }
         }
+        // Without waiting: a timeout is the DMA buffer being full, with what fitted written
         size_t written = 0;
-        i2s_channel_write(_tx, _chunk + _chunk_sent, _chunk_length - _chunk_sent, &written, 0);
+        const esp_err_t error = i2s_channel_write(_tx, _chunk + _chunk_sent, _chunk_length - _chunk_sent, &written, 0);
+        if (error != ESP_OK && error != ESP_ERR_TIMEOUT) {
+            ESP_LOGE(TAG, "I2S write failed: %s, stopped the prompt", esp_err_to_name(error));
+            stop();
+            return;
+        }
         _chunk_sent += written;
         if (_chunk_sent < _chunk_length) {
             return;  // the DMA buffer is full

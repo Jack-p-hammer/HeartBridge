@@ -129,6 +129,7 @@ void test_any_part_failing_to_start_is_audio_and_every_prompt_then_fails() {
     } failures[] = {
         {"I2S channel", [] { fake::i2s.new_channel_error = ESP_ERR_NOT_FOUND; }, "I2S failed to start"},
         {"I2S mode", [] { fake::i2s.init_std_error = ESP_ERR_INVALID_ARG; }, "I2S failed to start"},
+        {"I2S start", [] { fake::i2s.enable_error = ESP_FAIL; }, "I2S failed to start: the codec has no clock"},
         {"I2C", [] { fake::board.i2c_error = ESP_FAIL; }, "I2C failed to start: ESP_FAIL"},
         {"codec control", [] { fake::codec.ctrl_fails = true; }, "ES8311 codec failed to start"},
         {"codec GPIO", [] { fake::codec.gpio_fails = true; }, "ES8311 codec failed to start"},
@@ -525,6 +526,30 @@ void test_a_read_failing_while_playing_stops_the_prompt_for_silence() {
     TEST_ASSERT_TRUE(all_silent(std::vector<uint8_t>(after.end() - 8000, after.end())));
 }
 
+void test_an_i2s_write_failing_while_playing_stops_the_prompt() {
+    init_audio();
+    Wav wav;
+    wav.frames = 80000;  // 10 s at 8 kHz, more than the buffer
+    sd_write_wav("prompt.wav", wav);
+    uint32_t length_ms = 0;
+    TEST_ASSERT_STATUS(Status::OK, audio::play("prompt.wav", 0, &length_ms));
+    run_audio_ms(1000);
+    fake::i2s.write_error = ESP_ERR_INVALID_STATE;
+    run_audio_ms(1000);
+    TEST_ASSERT_EQUAL(1, count_logs('E', "I2S write failed: ESP_ERR_INVALID_STATE, stopped the prompt"));
+    TEST_ASSERT_FALSE(audio::_playing);
+    TEST_ASSERT_EQUAL(0, fake::sd.open_files);
+}
+
+void test_a_file_name_too_long_for_the_path_is_nofile() {
+    init_audio();
+    const std::string name(100, 'a');
+    uint32_t length_ms = 0;
+    TEST_ASSERT_STATUS(Status::NOFILE, audio::play(name.c_str(), 0, &length_ms));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "File name too long"));
+    TEST_ASSERT_EQUAL(0, fake::sd.open_files);
+}
+
 // --- AUDSTOP ---
 
 void test_stop_plays_silence_at_once_and_closes_the_prompt() {
@@ -635,6 +660,8 @@ int main() {
     RUN_TEST(test_i2s_not_starting_is_audio);
     RUN_TEST(test_a_read_failing_while_starting_is_audio_and_leaves_silence);
     RUN_TEST(test_a_read_failing_while_playing_stops_the_prompt_for_silence);
+    RUN_TEST(test_an_i2s_write_failing_while_playing_stops_the_prompt);
+    RUN_TEST(test_a_file_name_too_long_for_the_path_is_nofile);
     RUN_TEST(test_stop_plays_silence_at_once_and_closes_the_prompt);
     RUN_TEST(test_stop_with_nothing_playing_does_nothing);
     RUN_TEST(test_refilling_within_the_buffers_time_never_lets_it_run_dry);

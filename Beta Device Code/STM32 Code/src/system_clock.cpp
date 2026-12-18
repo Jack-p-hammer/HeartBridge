@@ -19,7 +19,9 @@ extern "C" void SystemClock_Config(void) {
     RCC_PeriphCLKInitTypeDef periph = {};
 
     // Boost mode, needed above 150 MHz
-    HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+    if (HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST) != HAL_OK) {
+        Error_Handler();
+    }
 
     osc.OscillatorType = RCC_OSCILLATORTYPE_HSE | RCC_OSCILLATORTYPE_HSI48;
     osc.HSEState = RCC_HSE_ON;

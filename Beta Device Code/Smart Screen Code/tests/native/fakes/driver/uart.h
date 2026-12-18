@@ -63,6 +63,7 @@ struct Uart {
     esp_err_t install_error = ESP_OK;
     esp_err_t config_error = ESP_OK;
     esp_err_t pin_error = ESP_OK;
+    bool write_fails = false;  // uart_write_bytes() returns -1, as for a bad argument
 
     std::deque<uint8_t> rx;  // received, not yet read
     std::string tx;          // everything written
@@ -109,7 +110,7 @@ inline esp_err_t uart_set_pin(uart_port_t uart_num, int tx_io_num, int rx_io_num
 // Like the real driver: -1 if the driver isn't installed, otherwise the bytes queued (all of them, with no TX buffer
 // the call returns once they're in the FIFO)
 inline int uart_write_bytes(uart_port_t uart_num, const void* src, size_t size) {
-    if (!fake::uart.installed || uart_num != fake::uart.port) {
+    if (!fake::uart.installed || uart_num != fake::uart.port || fake::uart.write_fails) {
         return -1;
     }
     fake::uart.tx.append(static_cast<const char*>(src), size);

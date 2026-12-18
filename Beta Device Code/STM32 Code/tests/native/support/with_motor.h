@@ -16,7 +16,7 @@ inline void reset_motor() {
     motor::_history_count = 0;
     motor::_last_following_ms = 0;
     motor::_longest_gap_ms = 0;
-    motor::_initialized = false;
+    motor::_hfdcan = {};  // FDCAN1 not started
     motor::_command_loop_started = false;
     motor::_last_send_ms = 0;
     motor::_awaiting_reply = false;

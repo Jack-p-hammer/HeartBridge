@@ -66,7 +66,7 @@ struct PowerStatus {
 // Returns NORMAL_OPERATION once both answer, ERROR_PMM_NO_REPLY or ERROR_BATTERY_NO_REPLY if one doesn't
 ErrorCode init(TwoWire& bus);
 
-// Do the next SMBus transaction if one is due. Non-blocking (one transaction, ~0.5 ms): call on every pass of the main
+// Do the next SMBus transaction if one is due. Non-blocking (one transaction, about 1 ms at 50 kHz): call on every pass of the main
 // loop. Does nothing before init() has found the PMM
 void update();
 

@@ -80,21 +80,6 @@ stateDiagram-v2
 
 The differences from the Pi's state machine are listed in the [STM32 README](Beta%20Device%20Code/STM32%20Code/README.md#differences-from-the-pi-code).
 
-### Code structure
-
-Both firmware projects follow [`CLAUDE.md`](CLAUDE.md):
-
-- **Three tiers:** `main` (the state machine) calls `actuation`, `sensing` and `HMI`. Those call the component libraries: `motor`, `pmm` and `screens`. `main` calls a component library directly only to service it each tick (`motor::update()`, `pmm::update()`) and to initialize it.
-- **No OOP or threads:** each module is a namespace of free functions. Its file-local state lives in an anonymous namespace. Timing goes to the hardware, and each driver has a non-blocking `update()` called every main-loop tick.
-- **Errors:** every function that can fail returns an `ErrorCode` (`src/Enums/error_codes.h`). Errors are passed up unchanged and are never overwritten or dropped.
-- **Safety-critical rules** (adapted from *The Power of 10*):
-  - every loop has a fixed upper bound
-  - functions stay under about 60 lines
-  - there are about two checks per function, and parameters used as indexes are range-checked
-  - every return value is checked, or cast to `(void)` when ignored on purpose
-  - no recursion and no function pointers
-- **Warnings:** both projects build with `-Wall -Wextra -Wpedantic` on their own code and must build with no warnings. `STM32 Code/scripts/quiet_libraries.py` turns off the warnings from the Arduino core and the libraries, so the strict flags apply only to the project's own files.
-
 ## Getting started
 
 - **Firmware tools:** both projects are PlatformIO projects. If `pio` isn't on PATH, run it as `~/.platformio/penv/Scripts/pio.exe`.

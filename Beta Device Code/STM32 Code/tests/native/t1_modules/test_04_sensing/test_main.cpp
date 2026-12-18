@@ -516,7 +516,8 @@ void test_read_imu_returns_the_acceleration_and_the_latest_quaternion() {
 
 void test_read_imu_fails_if_any_read_does() {
     fake::imus[1].rotation_samples_per_read = 0;
-    TEST_ASSERT_FALSE(sensing::_read_imu(1));  // no game rotation vector yet
+    TEST_ASSERT_TRUE(sensing::_read_imu(1));  // a good read, with no game rotation vector yet: the caller's to check
+    TEST_ASSERT_FALSE(sensing::_imu_states[1].quaternion.has_value());
     fake::imus[1].rotation_samples_per_read = 1;
     TEST_ASSERT_TRUE(sensing::_read_imu(1));
     fake::imus[1].accel_read_fails = true;
@@ -529,13 +530,84 @@ void test_read_imu_fails_if_any_read_does() {
 void test_read_imu_empties_a_full_fifo_but_fails_on_a_level_past_it() {
     // FIFO_STATUS1/2's DIFF_FIFO is 9 bits: the FIFO level reads 511 at most
     TEST_ASSERT_EQUAL(511, sensing::IMU_FIFO_MAX_SAMPLES);
-    fake::imus[0].other_samples_per_read = 510;
+    fake::imus[0].backlog_samples = 510;
     fake::imus[0].rotation_samples_per_read = 1;
     TEST_ASSERT_TRUE(sensing::_read_imu(0));
     TEST_ASSERT_TRUE(fake::imus[0].fifo_tags.empty());
+    TEST_ASSERT_EQUAL(0, fake::imus[0].fifo_tag_reads);  // a backlog, emptied unread
     fake::imus[0].other_samples_per_read = 511;
     TEST_ASSERT_FALSE(sensing::_read_imu(0));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "IMU U5 FIFO level 512 is past its 511 samples"));
+}
+
+void test_read_imu_drains_up_to_a_backlog_and_empties_a_bigger_one_unread() {
+    // What comes in over SHOVE_MAX_GAP_SEC is drained, about 2 ms a sample on I2C3. More means reads had stopped
+    TEST_ASSERT_TRUE(sensing::IMU_FIFO_BACKLOG_SAMPLES >= sensing::SFLP_ODR_HZ * sensing::SHOVE_MAX_GAP_SEC);
+    TEST_ASSERT_TRUE(sensing::_read_imu(0));  // a first game rotation vector
+    fake::imus[0].rotation_samples_per_read = 0;
+    fake::imus[0].backlog_samples = sensing::IMU_FIFO_BACKLOG_SAMPLES;
+    const int tag_reads = fake::imus[0].fifo_tag_reads;
+    TEST_ASSERT_TRUE(sensing::_read_imu(0));
+    TEST_ASSERT_EQUAL(sensing::IMU_FIFO_BACKLOG_SAMPLES, fake::imus[0].fifo_tag_reads - tag_reads);
+    TEST_ASSERT_TRUE(sensing::_imu_states[0].quaternion.has_value());
+    TEST_ASSERT_FALSE(sensing::_imu_states[0].emptied_ms.has_value());
+
+    fake::imus[0].fifo_modes.clear();
+    fake::imus[0].backlog_samples = sensing::IMU_FIFO_BACKLOG_SAMPLES + 1;
+    fake::now_ms = 5000;
+    TEST_ASSERT_TRUE(sensing::_read_imu(0));
+    TEST_ASSERT_EQUAL(tag_reads + sensing::IMU_FIFO_BACKLOG_SAMPLES, fake::imus[0].fifo_tag_reads);  // none read
+    TEST_ASSERT_EQUAL(2, fake::imus[0].fifo_modes.size());
+    TEST_ASSERT_EQUAL(LSM6DSV16X_BYPASS_MODE, fake::imus[0].fifo_modes[0]);  // empties it
+    TEST_ASSERT_EQUAL(LSM6DSV16X_STREAM_MODE, fake::imus[0].fifo_modes[1]);  // and starts it again
+    TEST_ASSERT_FALSE(sensing::_imu_states[0].quaternion.has_value());  // stale
+    TEST_ASSERT_EQUAL_UINT32(5000, *sensing::_imu_states[0].emptied_ms);
+    TEST_ASSERT_EQUAL(1, count_logs("DEBUG", "IMU U5 FIFO emptied"));
+}
+
+void test_read_imu_fails_if_emptying_a_backlog_does() {
+    TEST_ASSERT_TRUE(sensing::_read_imu(0));
+    fake::imus[0].backlog_samples = sensing::IMU_FIFO_MAX_SAMPLES;
+    fake::imus[0].config_status = LSM6DSV16X_ERROR;  // FIFO_Set_Mode() fails
+    TEST_ASSERT_FALSE(sensing::_read_imu(0));
+}
+
+void test_a_backlog_is_emptied_and_tilt_waits_for_a_fresh_game_rotation_vector() {
+    init_sensing();
+    sensing::reset_kneel_failure_checks();  // as zeroing starts, after the IMUs went unread since init
+    for (fake::Imu& imu : fake::imus) {
+        imu.backlog_samples = sensing::IMU_FIFO_MAX_SAMPLES;
+        imu.rotation_samples_per_read = 0;  // none newer yet
+        imu.fifo_modes.clear();
+    }
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, read_tick(ControlMode::COMPRESSIONS));
+    for (int index = 0; index < 2; index++) {
+        TEST_ASSERT_EQUAL(2, fake::imus[index].fifo_modes.size());  // bypass, then stream
+        TEST_ASSERT_FALSE(sensing::_imu_states[index].quaternion.has_value());
+        // The stale game rotation vector isn't in the tilt baseline
+        TEST_ASSERT_FALSE(sensing::_imu_states[index].tilt_baseline_start_ms.has_value());
+    }
+    // The next read's fresh one starts it
+    for (fake::Imu& imu : fake::imus) {
+        imu.rotation_samples_per_read = 1;
+    }
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, read_tick(ControlMode::COMPRESSIONS));
+    for (int index = 0; index < 2; index++) {
+        TEST_ASSERT_TRUE(sensing::_imu_states[index].quaternion.has_value());
+        TEST_ASSERT_TRUE(sensing::_imu_states[index].tilt_baseline_start_ms.has_value());
+    }
+}
+
+void test_no_game_rotation_vector_within_the_timeout_after_a_backlog_is_the_imus_no_reply_error() {
+    init_sensing();
+    fake::imus[1].backlog_samples = sensing::IMU_FIFO_MAX_SAMPLES;
+    fake::imus[1].rotation_samples_per_read = 0;
+    // Emptied on the first tick, then IMU_FIRST_READ_TIMEOUT_MS without one: no tilt, but no error yet
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
+                      read_for_ms(ControlMode::COMPRESSIONS, sensing::IMU_FIRST_READ_TIMEOUT_MS + TICK_MS));
+    TEST_ASSERT_EQUAL(0, count_logs("ERROR", "gave no game rotation vector"));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U6_NO_REPLY, read_tick(ControlMode::COMPRESSIONS));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "IMU U6 gave no game rotation vector within 200 ms of its FIFO being emptied"));
 }
 
 // --- Tilt detection ---
@@ -1454,6 +1526,10 @@ int main() {
     RUN_TEST(test_read_imu_returns_the_acceleration_and_the_latest_quaternion);
     RUN_TEST(test_read_imu_fails_if_any_read_does);
     RUN_TEST(test_read_imu_empties_a_full_fifo_but_fails_on_a_level_past_it);
+    RUN_TEST(test_read_imu_drains_up_to_a_backlog_and_empties_a_bigger_one_unread);
+    RUN_TEST(test_read_imu_fails_if_emptying_a_backlog_does);
+    RUN_TEST(test_a_backlog_is_emptied_and_tilt_waits_for_a_fresh_game_rotation_vector);
+    RUN_TEST(test_no_game_rotation_vector_within_the_timeout_after_a_backlog_is_the_imus_no_reply_error);
     RUN_TEST(test_up_is_the_worlds_z_in_the_imus_axes);
     RUN_TEST(test_up_ignores_the_heading_and_the_quaternions_sign);
     RUN_TEST(test_angle_between_two_vectors);

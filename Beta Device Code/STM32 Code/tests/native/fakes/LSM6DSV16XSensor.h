@@ -18,6 +18,7 @@ typedef enum {
 #define LSM6DSV16X_I2C_ADD_H 0xD7U
 
 enum {
+    LSM6DSV16X_BYPASS_MODE = 0,  // the FIFO off and empty
     LSM6DSV16X_STREAM_MODE = 6,
 };
 
@@ -59,6 +60,8 @@ struct Imu {
     std::optional<std::array<float, 4>> quaternion;  // none: follows accel_mg
     int rotation_samples_per_read = 1;  // game rotation vectors in the FIFO at each read. 0: none has come in
     int other_samples_per_read = 0;     // other samples in the FIFO at each read, ahead of the rotation vectors
+    // Game rotation vectors that built up while the FIFO wasn't read, ahead of the next read's. Bypass mode empties them
+    int backlog_samples = 0;
 
     // How sensing.cpp set it up
     bool begun = false;
@@ -71,6 +74,8 @@ struct Imu {
     float gyro_odr_hz = 0.0f;
     float sflp_odr_hz = 0.0f;
     int fifo_mode = -1;
+    std::vector<int> fifo_modes;  // every FIFO_Set_Mode(), in order
+    int fifo_tag_reads = 0;
     int accel_reads = 0;
 
     // The FIFO's samples still to be read, oldest first
@@ -146,8 +151,17 @@ public:
     }
 
     LSM6DSV16XStatusTypeDef FIFO_Set_Mode(uint8_t mode) {
-        _imu().fifo_mode = mode;
-        return _imu().config_status;
+        fake::Imu& imu = _imu();
+        if (imu.config_status != LSM6DSV16X_OK) {
+            return imu.config_status;
+        }
+        imu.fifo_mode = mode;
+        imu.fifo_modes.push_back(mode);
+        if (mode == LSM6DSV16X_BYPASS_MODE) {
+            imu.fifo_tags.clear();
+            imu.backlog_samples = 0;
+        }
+        return LSM6DSV16X_OK;
     }
 
     LSM6DSV16XStatusTypeDef Get_X_Axes(int32_t* acceleration) {
@@ -170,6 +184,14 @@ public:
             return LSM6DSV16X_ERROR;
         }
         imu.fifo_tags.clear();
+        if (imu.fifo_mode == LSM6DSV16X_BYPASS_MODE) {
+            *samples = 0;
+            return LSM6DSV16X_OK;
+        }
+        for (int i = 0; i < imu.backlog_samples; i++) {
+            imu.fifo_tags.push_back(fake::IMU_GAME_ROTATION_TAG);
+        }
+        imu.backlog_samples = 0;
         for (int i = 0; i < imu.other_samples_per_read; i++) {
             imu.fifo_tags.push_back(fake::IMU_OTHER_TAG);
         }
@@ -185,6 +207,7 @@ public:
         if (imu.fifo_read_fails || imu.fifo_tags.empty()) {
             return LSM6DSV16X_ERROR;
         }
+        imu.fifo_tag_reads++;
         imu.current_tag = imu.fifo_tags.front();
         imu.fifo_tags.pop_front();
         *tag = imu.current_tag;

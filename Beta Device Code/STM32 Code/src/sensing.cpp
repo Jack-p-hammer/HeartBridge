@@ -88,7 +88,9 @@ static_assert(I2C3_WIRE_TIMEOUT_MS > SMBUS_CLOCK_STRETCH_MS + I2C3_LONGEST_CALL_
               "I2C_TIMEOUT_TICK (platformio.ini) would cut short a call a slave is allowed to stretch");
 static_assert(2 * I2C3_WIRE_TIMEOUT_MS + motor::COMMAND_PERIOD_MS < motor::MOTOR_WATCHDOG_MS,
               "I2C_TIMEOUT_TICK (platformio.ini) lets one SMBus transaction block past the moteus's watchdog");
-constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits this long for each IMU's first game rotation vector
+// How long a game rotation vector may take to come in: init_sensors()'s wait for each IMU's first, and read_sensors()'s
+// after _read_imu() empties a FIFO
+constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;
 constexpr uint32_t IMU_FIRST_READ_POLL_MS = 5;  // its wait between tries
 // More tries than the timeout allows, since each waits IMU_FIRST_READ_POLL_MS
 constexpr uint32_t IMU_FIRST_READ_TRIES = IMU_FIRST_READ_TIMEOUT_MS / IMU_FIRST_READ_POLL_MS + 2;
@@ -141,6 +143,10 @@ constexpr float SHOVE_MAX_GAP_SEC = 0.25f;
 // Reads kept for the shove's averages: SHOVE_GRAVITY_WINDOW_SEC at the 20 Hz main loop is about 22, with room to spare
 constexpr size_t SHOVE_WINDOW_CAPACITY = 128;
 
+// More samples in an IMU's FIFO than come in over SHOVE_MAX_GAP_SEC built up while it wasn't read (a state that doesn't
+// read the IMUs). Draining them would hold the main loop about 2 ms a sample, so _read_imu() empties them unread
+constexpr uint16_t IMU_FIFO_BACKLOG_SAMPLES = static_cast<uint16_t>(SFLP_ODR_HZ * SHOVE_MAX_GAP_SEC) + 1;
+
 // One read in the shove's window
 struct ShoveSample {
     float clock;  // shove clock time of the read, seconds
@@ -150,7 +156,8 @@ struct ShoveSample {
 // Each IMU's latest reading and check state
 struct ImuState {
     Vec3 accel = {0.0f, 0.0f, 0.0f};  // m/s^2, in IMU axes
-    std::optional<Quaternion> quaternion;  // latest game rotation vector, none before the first one
+    std::optional<Quaternion> quaternion;  // latest game rotation vector, none before the first one or after a backlog
+    std::optional<uint32_t> emptied_ms;  // millis() _read_imu() last emptied the FIFO of a backlog, none before
     // Verdicts of the last tilt and shove checks, so only changes are printed, see check_sensor_error()
     bool tilt_check_failing = false;
     bool shove_check_failing = false;
@@ -188,9 +195,29 @@ uint32_t _contact_settled_ms = 0;  // millis() until which the motor is settling
 
 // --- IMU reads ----------------------------------------------------------------------------------------------------
 
+// Empty an IMU's FIFO unread, a backlog of samples (see IMU_FIFO_BACKLOG_SAMPLES): bypass mode clears it, then stream
+// mode starts it again. Its game rotation vector is dropped as stale until a fresh one comes in. Returns false if a
+// mode change failed
+bool _empty_fifo(int index, uint16_t samples) {
+    LSM6DSV16XSensor& imu = *_imus[index];
+    if (imu.FIFO_Set_Mode(LSM6DSV16X_BYPASS_MODE) != LSM6DSV16X_OK) {
+        return false;
+    }
+    if (imu.FIFO_Set_Mode(LSM6DSV16X_STREAM_MODE) != LSM6DSV16X_OK) {
+        return false;
+    }
+    ImuState& state = _imu_states[index];
+    state.quaternion.reset();
+    state.emptied_ms = millis();
+    LOG_DEBUG("IMU %s FIFO emptied: %u samples had built up while it wasn't read", IMU_NAMES[index],
+              (unsigned)samples);
+    return true;
+}
+
+
 // Read an IMU's accelerometer, and empty its FIFO of game rotation vectors (the accelerometer and gyro fused on the
-// chip into an orientation), keeping the latest. Returns false if a read failed, or no game rotation vector has
-// come in yet
+// chip into an orientation), keeping the latest. A backlog is emptied unread instead (_empty_fifo()), leaving no game
+// rotation vector. Returns false if a read failed. Whether a game rotation vector has come in is the caller's to check
 bool _read_imu(int index) {
     LSM6DSV16XSensor& imu = *_imus[index];
     ImuState& state = _imu_states[index];
@@ -209,6 +236,9 @@ bool _read_imu(int index) {
         LOG_ERROR("IMU %s FIFO level %u is past its %u samples", IMU_NAMES[index], (unsigned)samples,
                   (unsigned)IMU_FIFO_MAX_SAMPLES);
         return false;
+    }
+    if (samples > IMU_FIFO_BACKLOG_SAMPLES) {
+        return _empty_fifo(index, samples);
     }
     for (uint16_t i = 0; i < samples; i++) {
         uint8_t tag = 0;
@@ -229,7 +259,7 @@ bool _read_imu(int index) {
             }
         }
     }
-    return state.quaternion.has_value();
+    return true;
 }
 
 
@@ -262,7 +292,7 @@ ErrorCode _init_imu(int index) {
     // The first read doesn't need the frame still
     const uint32_t start_ms = millis();
     for (uint32_t attempt = 0; attempt < IMU_FIRST_READ_TRIES; attempt++) {
-        if (_read_imu(index)) {
+        if (_read_imu(index) && _imu_states[index].quaternion) {
             return ErrorCode::NORMAL_OPERATION;
         }
         if (millis() - start_ms > IMU_FIRST_READ_TIMEOUT_MS) {
@@ -616,6 +646,28 @@ void _report_check(int index, const char* check, bool failed, const char* readin
 }
 
 
+// Read an IMU for read_sensors(): its tilt and shove, each left none while unknown. Without a game rotation vector (its
+// FIFO was just emptied of a backlog) there's no tilt this read. Returns the IMU's no-reply error if the read failed, or
+// no game rotation vector came in within IMU_FIRST_READ_TIMEOUT_MS of the FIFO being emptied
+ErrorCode _read_imu_checks(int index, uint32_t now_ms, std::optional<float>& tilt_deg, std::optional<Shove>& shove) {
+    if (!_read_imu(index)) {
+        LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
+        return IMU_NO_REPLY_ERRORS[index];
+    }
+    ImuState& state = _imu_states[index];
+    if (state.quaternion) {
+        tilt_deg = _update_tilt(state, *state.quaternion, now_ms);
+    } else if (!state.emptied_ms || millis() - *state.emptied_ms > IMU_FIRST_READ_TIMEOUT_MS) {
+        LOG_ERROR("IMU %s gave no game rotation vector within %lu ms of its FIFO being emptied", IMU_NAMES[index],
+                  (unsigned long)IMU_FIRST_READ_TIMEOUT_MS);
+        return IMU_NO_REPLY_ERRORS[index];
+    }
+    _update_shove(index, now_ms);
+    shove = _shove_mps2(state);
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
 // Whether any sensor readings are out of intended range: the tilt check and the shove check, on each IMU. Prints each
 // check's verdict when it changes, so failing reads don't flood the console. Each reading is none while the tilt
 // baseline is taken, which passes.
@@ -898,14 +950,10 @@ ErrorCode read_sensors(ControlMode control_mode) {
     std::optional<float> tilt_deg[IMU_COUNT];
     std::optional<Shove> shove[IMU_COUNT];
     for (int index = 0; IMUS_ENABLED && index < IMU_COUNT; index++) {
-        if (!_read_imu(index)) {
-            LOG_ERROR("IMU %s read failed", IMU_NAMES[index]);
-            return IMU_NO_REPLY_ERRORS[index];
+        const ErrorCode imu_error = _read_imu_checks(index, now_ms, tilt_deg[index], shove[index]);
+        if (imu_error != ErrorCode::NORMAL_OPERATION) {
+            return imu_error;
         }
-        ImuState& state = _imu_states[index];
-        tilt_deg[index] = _update_tilt(state, *state.quaternion, now_ms);
-        _update_shove(index, now_ms);
-        shove[index] = _shove_mps2(state);
     }
 
     // Check readings against limits for the current control mode. A failed check is passed on as it is, and wins:

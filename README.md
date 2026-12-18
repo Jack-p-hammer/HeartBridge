@@ -80,21 +80,6 @@ stateDiagram-v2
 
 The differences from the Pi's state machine are listed in the [STM32 README](Beta%20Device%20Code/STM32%20Code/README.md#differences-from-the-pi-code).
 
-### Code structure
-
-Both firmware projects follow [`CLAUDE.md`](CLAUDE.md):
-
-- **Three tiers:** `main` (the state machine) calls `actuation`, `sensing` and `HMI`. Those call the component libraries: `motor`, `pmm` and `screens`. `main` calls a component library directly only to service it each tick (`motor::update()`, `pmm::update()`) and to initialize it.
-- **No OOP or threads:** each module is a namespace of free functions. Its file-local state lives in an anonymous namespace. Timing goes to the hardware, and each driver has a non-blocking `update()` called every main-loop tick.
-- **Errors:** every function that can fail returns an `ErrorCode` (`src/Enums/error_codes.h`). Errors are passed up unchanged and are never overwritten or dropped.
-- **Safety-critical rules** (adapted from *The Power of 10*):
-  - every loop has a fixed upper bound
-  - functions stay under about 60 lines
-  - there are about two checks per function, and parameters used as indexes are range-checked
-  - every return value is checked, or cast to `(void)` when ignored on purpose
-  - no recursion and no function pointers
-- **Warnings:** both projects build with `-Wall -Wextra -Wpedantic` on their own code and must build with no warnings. `STM32 Code/scripts/quiet_libraries.py` turns off the warnings from the Arduino core and the libraries, so the strict flags apply only to the project's own files.
-
 ## Getting started
 
 - **Firmware tools:** both projects are PlatformIO projects. If `pio` isn't on PATH, run it as `~/.platformio/penv/Scripts/pio.exe`.
@@ -112,25 +97,6 @@ Both firmware projects follow [`CLAUDE.md`](CLAUDE.md):
 - **Pi controller (reference only):** [`Raspberry Pi code/README.md`](Raspberry%20Pi%20code/README.md).
 - **PCBs:** open the `.kicad_pro` file in a board's folder with KiCad. Each board folder holds its own symbol and footprint libraries, referenced by paths relative to that folder. DRC follows JLCPCB's recommendations. JLC assembles the MCU board, and the main boards are assembled in-house.
 - **Simulation:** in MATLAB, run `simulinkSetup.m` then open `Heartbridge.slx`.
-
-## Before the device is used on anyone
-
-The firmware is currently set up for the bench. These settings and placeholders must change first:
-
-- **IMUs off:** `platformio.ini`'s `SKIP_IMUS=1` leaves both IMUs out (no leveling, tilt or shove check), while their traffic gets in the PMM's way on I2C3 and U6 doesn't answer. Set it to 0.
-- **Kneel failure off:** `sensing.cpp`'s `KNEEL_FAILURE_ENFORCED = false` lets the tilt and shove checks run and print, but a failure doesn't stop compressions. The firmware prints a warning at startup while it's off. Set it to `true`, then check the limits carried over from the Pi's BNO085 with these IMUs.
-- **Placeholders and calibration:**
-
-  | Setting | Where | What it needs |
-  |---|---|---|
-  | Ball screw constants, including `BALL_SCREW_TRAVEL_M` | `motor.h` | The long ball screw's real values |
-  | Chest contact threshold, `CONTACT_THRESHOLD_A` | `sensing.h` | Tuning against real contact current |
-  | Battery threshold, `BATTERY_THRESHOLD_V` | `sensing.cpp` | Calibrating against the battery |
-  | Charging current cap, `CUSTOM_CHARGING_CURRENT_MA` | `pmm.h` | The battery's real value |
-  | IMU heading axes | `sensing.cpp` | Checking against how the board is mounted |
-  | Hinge limit switches, `sensing::check_hinges()` | `sensing.cpp` | The switches, once they're fitted |
-
-The full list is in the STM32 README's [Not done yet](Beta%20Device%20Code/STM32%20Code/README.md#not-done-yet-todos-in-the-code). Some hardware tests haven't run yet, and some failed on their last run. Each project's testing README lists the status of each tier.
 
 ## Hardware notes
 

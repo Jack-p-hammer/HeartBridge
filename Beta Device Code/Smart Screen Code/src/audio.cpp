@@ -25,6 +25,16 @@ constexpr float VOLUME_DB = 0.0f;
 constexpr uint32_t DMA_DESCRIPTORS = 8;
 constexpr uint32_t DMA_FRAMES = 1023;
 constexpr size_t CHUNK_BYTES = 4096;  // read from the file at a time. A multiple of every frame size (2 or 4 bytes)
+constexpr uint32_t MIN_FRAME_BYTES = 2;  // 16-bit mono
+constexpr uint32_t MAX_FRAME_BYTES = 4;  // 16-bit stereo
+constexpr uint32_t DMA_BUFFER_BYTES = DMA_DESCRIPTORS * DMA_FRAMES * MAX_FRAME_BYTES;  // the most it holds
+// The most chunks that fill the DMA buffer: every chunk holds at least a frame. Filling it stops there, and update()
+// writes the rest
+constexpr uint32_t DMA_FILL_CHUNKS = DMA_BUFFER_BYTES / MIN_FRAME_BYTES + 1;
+// The most chunks before a .wav's samples: "fmt ", then a few of metadata (LIST, fact and the like) in a usual file
+constexpr int MAX_WAV_CHUNKS = 16;
+// The biggest chunk fseek() can skip, with its padding: its offset is a long, 32 bits on the ESP32-P4
+constexpr uint32_t MAX_WAV_CHUNK_BYTES = INT32_MAX - 1;
 constexpr uint32_t MIN_SAMPLE_RATE = 8000;
 constexpr uint32_t MAX_SAMPLE_RATE = 48000;
 constexpr uint32_t START_SAMPLE_RATE = 22050;  // what the I2S clock starts at, the prompts' rate
@@ -80,13 +90,17 @@ Status _read_wav_header(FILE* file, WavFormat* format) {
     }
     bool have_format = false;
     uint16_t bits = 0;
-    while (true) {
+    for (int chunk = 0; chunk < MAX_WAV_CHUNKS; chunk++) {
         uint8_t chunk_header[8];
         if (fread(chunk_header, 1, sizeof(chunk_header), file) != sizeof(chunk_header)) {
             ESP_LOGE(TAG, "No samples in the .wav");
             return Status::AUDIO;
         }
         const uint32_t size = _le32(chunk_header + 4);
+        if (size > MAX_WAV_CHUNK_BYTES) {
+            ESP_LOGE(TAG, "Corrupt .wav: a chunk of %lu bytes", static_cast<unsigned long>(size));
+            return Status::AUDIO;
+        }
         if (memcmp(chunk_header, "fmt ", 4) == 0 && size >= 16) {
             uint8_t fmt[16];
             if (fread(fmt, 1, sizeof(fmt), file) != sizeof(fmt)) {
@@ -133,6 +147,8 @@ Status _read_wav_header(FILE* file, WavFormat* format) {
             return Status::AUDIO;
         }
     }
+    ESP_LOGE(TAG, "No samples in the .wav's first %d chunks", MAX_WAV_CHUNKS);
+    return Status::AUDIO;
 }
 
 
@@ -205,7 +221,7 @@ void _stop_playing() {
 void _start_silence() {
     memset(_chunk, 0, sizeof(_chunk));
     size_t loaded = sizeof(_chunk);
-    while (loaded == sizeof(_chunk)) {
+    for (uint32_t chunk = 0; chunk < DMA_FILL_CHUNKS && loaded == sizeof(_chunk); chunk++) {
         if (i2s_channel_preload_data(_tx, _chunk, sizeof(_chunk), &loaded) != ESP_OK) {
             break;
         }
@@ -319,7 +335,7 @@ Status play(const char* file, uint32_t repeat_ms, uint32_t* length_ms) {
 
     // Fill the whole DMA buffer before starting I2S, so the prompt starts now (as the reply goes out) and none of the
     // last one is left in the buffer
-    while (true) {
+    for (uint32_t chunk = 0; chunk < DMA_FILL_CHUNKS; chunk++) {
         if (_chunk_sent == _chunk_length) {
             _chunk_length = _fill_chunk();
             _chunk_sent = 0;
@@ -357,7 +373,7 @@ void stop() {
 
 
 void update() {
-    while (_playing) {
+    for (uint32_t chunk = 0; chunk < DMA_FILL_CHUNKS && _playing; chunk++) {
         if (_chunk_sent == _chunk_length) {
             _chunk_length = _fill_chunk();
             _chunk_sent = 0;

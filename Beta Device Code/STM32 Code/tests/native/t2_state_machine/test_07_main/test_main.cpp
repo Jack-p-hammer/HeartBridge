@@ -1206,6 +1206,26 @@ void test_main_doesnt_wait_after_a_tick_that_overran() {
     }
 }
 
+void test_main_tick_ends_after_its_most_services_if_the_clock_stops() {
+    cascade(true, true, ErrorCode::NORMAL_OPERATION);  // stays zeroing
+    std::vector<uint32_t> zeroing_services;
+    fake::modules.zeroing = [&zeroing_services] {
+        zeroing_services.push_back(fake::modules.services);
+        fake::modules.ms_per_service = 0;  // millis() stuck from the first zeroing tick on
+        if (zeroing_services.size() == 4) {
+            fake::modules.stop_at_services = fake::modules.services + 1;
+        }
+        return ErrorCode::NORMAL_OPERATION;
+    };
+    run_ticks(30);
+    TEST_ASSERT_EQUAL(4, zeroing_services.size());
+    for (size_t i = 1; i < zeroing_services.size(); i++) {
+        // The pass at the top of the tick, then SERVICE_POLLS waits of SERVICE_POLL_US: at least a tick in all
+        TEST_ASSERT_EQUAL_UINT32(SERVICE_POLLS + 1, zeroing_services[i] - zeroing_services[i - 1]);
+    }
+    TEST_ASSERT_TRUE(SERVICE_POLLS * SERVICE_POLL_US >= TICK_MS * 1000);
+}
+
 void test_main_status_led_blinks_while_the_loop_runs() {
     run_main_ms(740);  // last pass at 739 ms
     TEST_ASSERT_EQUAL(HIGH, fake::pin_levels[STATUS_LED_PIN]);
@@ -1292,6 +1312,7 @@ int main() {
     RUN_TEST(test_main_reset_device_zeroes_cpr_timer);
     RUN_TEST(test_main_waits_out_the_rest_of_each_tick);
     RUN_TEST(test_main_doesnt_wait_after_a_tick_that_overran);
+    RUN_TEST(test_main_tick_ends_after_its_most_services_if_the_clock_stops);
     RUN_TEST(test_main_status_led_blinks_while_the_loop_runs);
     RUN_TEST(test_main_motor_screens_and_pmm_are_serviced_on_every_pass);
     return UNITY_END();

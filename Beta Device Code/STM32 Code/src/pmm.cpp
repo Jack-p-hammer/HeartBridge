@@ -25,6 +25,7 @@ constexpr uint8_t CMD_ERROR = 0x64;
 constexpr uint8_t CMD_BATTERY_VOLTAGE = 0x09;  // mV
 constexpr uint8_t CMD_BATTERY_CURRENT = 0x0A;  // mA, signed: positive charging
 constexpr uint8_t CMD_BATTERY_RSOC = 0x0D;     // percent of full charge capacity
+constexpr uint8_t WORD_BYTES = 2;  // an SMBus word
 constexpr float V_PER_MV = 1e-3f;  // the battery's Voltage() reads in mV
 
 constexpr uint16_t CHARGER_SPEC_INFO_PMM35 = 0x0003;
@@ -157,8 +158,9 @@ std::optional<uint16_t> _read_word(uint8_t address, uint8_t command) {
         _last_bus_status = status;
         return std::nullopt;
     }
-    if (_bus->requestFrom(address, static_cast<uint8_t>(2)) != 2) {
-        while (_bus->available()) {
+    if (_bus->requestFrom(address, WORD_BYTES) != WORD_BYTES) {
+        // requestFrom() reads no more than it asks for
+        for (uint8_t i = 0; i < WORD_BYTES && _bus->available(); i++) {
             _bus->read();
         }
         _last_bus_status = 4;

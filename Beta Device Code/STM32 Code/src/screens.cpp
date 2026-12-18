@@ -14,9 +14,13 @@ constexpr uint32_t BAUD = 115200;
 constexpr uint32_t REPLY_TIMEOUT_MS = 500;  // from sending a command to giving up on its reply. IMG replies once drawn
 constexpr int SEND_ATTEMPTS = 3;  // tries at each command before it fails
 constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for the screens in use to answer a ping. TODO: Measure the screens' boot time
+constexpr uint32_t BOOT_POLL_US = 100;  // init()'s wait between updates while it pings
+constexpr uint32_t BOOT_POLLS = BOOT_TIMEOUT_MS * 1000 / BOOT_POLL_US + 1;  // more than BOOT_TIMEOUT_MS allows
 constexpr size_t QUEUE_LENGTH = 16;  // commands waiting to go out
 constexpr size_t BODY_CHARS = 48;  // longest command body, e.g. "AUD,kneelFailure.wav,1000"
 constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and "*CK\n"
+// update() reads no more than the UART's receive buffer holds a call. The rest waits for the next call
+constexpr size_t RX_CHARS_PER_UPDATE = SERIAL_RX_BUFFER_SIZE;
 // Driver enable assertion and deassertion times around each frame, in 1/16ths of a bit (USART_CR1 DEAT/DEDT), so the
 // transceiver is driving before the first bit and until after the last
 constexpr uint32_t DE_GUARD_SIXTEENTHS = 8;
@@ -233,7 +237,7 @@ ErrorCode init() {
     // doesn't hold up the other
     const uint32_t start_ms = millis();
     int last_pinged = SCREEN_COUNT - 1;
-    while (!_all_answered() && millis() - start_ms < BOOT_TIMEOUT_MS) {
+    for (uint32_t poll = 0; poll < BOOT_POLLS && !_all_answered() && millis() - start_ms < BOOT_TIMEOUT_MS; poll++) {
         if (_queue_count == 0) {
             int index = (last_pinged + 1) % SCREEN_COUNT;
             if (_screen_answered[index] || !_in_use[index]) {
@@ -243,6 +247,7 @@ ErrorCode init() {
             last_pinged = index;
         }
         update();
+        delayMicroseconds(BOOT_POLL_US);
     }
     // Pings that went unanswered while the screens booted aren't errors
     _last_error = ErrorCode::NORMAL_OPERATION;
@@ -279,7 +284,7 @@ ErrorCode send_to_all(CommandKind kind, const char* body) {
 
 void update() {
     // Read whatever has come in, a line at a time
-    while (_serial.available() > 0) {
+    for (size_t i = 0; i < RX_CHARS_PER_UPDATE && _serial.available() > 0; i++) {
         const char c = static_cast<char>(_serial.read());
         if (c == '\r') {
             continue;

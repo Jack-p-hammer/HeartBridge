@@ -437,6 +437,17 @@ void test_frames_arriving_together_each_get_a_reply_in_order() {
     TEST_ASSERT_TRUE(fake::uart.rx.empty());
 }
 
+void test_one_pass_reads_no_more_than_the_uarts_buffers_hold_and_the_rest_waits() {
+    start_screen();
+    // The driver's 2048-byte buffer and the UART's 128-byte FIFO: past them, more came in while the pass ran
+    const size_t buffers = 2048 + 128;
+    const std::string ping = command(1, "PING");
+    assert_reply("", send(std::string(buffers + 100, 'a') + "\n" + ping), "first pass");
+    TEST_ASSERT_EQUAL(100 + 1 + ping.size(), fake::uart.rx.size());
+    assert_reply(reply(1, "OK"), send(""), "next pass");
+    TEST_ASSERT_TRUE(fake::uart.rx.empty());
+}
+
 void test_a_line_up_to_96_characters_is_read_and_a_longer_one_is_dropped() {
     start_screen();
     // ">1,1,TMR," and "*CK" around the seconds, with leading zeros
@@ -711,6 +722,7 @@ int main() {
     RUN_TEST(test_carriage_returns_are_ignored_anywhere);
     RUN_TEST(test_a_frame_split_across_passes_runs_once_it_has_its_newline);
     RUN_TEST(test_frames_arriving_together_each_get_a_reply_in_order);
+    RUN_TEST(test_one_pass_reads_no_more_than_the_uarts_buffers_hold_and_the_rest_waits);
     RUN_TEST(test_a_line_up_to_96_characters_is_read_and_a_longer_one_is_dropped);
     RUN_TEST(test_the_same_seq_and_command_again_gets_the_reply_again_without_running_it);
     RUN_TEST(test_an_err_reply_is_sent_again_too);

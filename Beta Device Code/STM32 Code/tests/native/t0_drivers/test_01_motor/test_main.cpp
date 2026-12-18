@@ -440,6 +440,19 @@ void test_poll_skips_other_controllers_frames() {
     TEST_ASSERT_EQUAL_UINT32(before.timestamp_ms, motor::get_state().timestamp_ms);
 }
 
+void test_update_reads_no_more_than_the_rx_fifos_3_frames_a_call() {
+    // The G431's FDCAN RX FIFO 0 holds 3 frames: a busy bus can't hold update() past them
+    init_motor_following();
+    run_motor_ms(1);
+    fake::moteus.replying = false;
+    fake::moteus.foreign_frames = 5;
+    fake::now_ms++;
+    motor::update();
+    TEST_ASSERT_EQUAL(2, fake::moteus.foreign_frames);
+    motor::update();
+    TEST_ASSERT_EQUAL(0, fake::moteus.foreign_frames);
+}
+
 void test_lost_reply_is_tolerated_and_the_next_command_still_goes() {
     init_motor_following();
     run_motor_ms(1);  // the last reply in
@@ -734,6 +747,7 @@ int main() {
     RUN_TEST(test_request_during_a_reset_stop_gets_its_own_stop);
     RUN_TEST(test_state_is_stale_until_the_first_reply_then_mirrors_replies);
     RUN_TEST(test_poll_skips_other_controllers_frames);
+    RUN_TEST(test_update_reads_no_more_than_the_rx_fifos_3_frames_a_call);
     RUN_TEST(test_lost_reply_is_tolerated_and_the_next_command_still_goes);
     RUN_TEST(test_lost_replies_are_a_motor_failure_only_after_the_tolerance);
     RUN_TEST(test_fault_is_reported_straight_away);

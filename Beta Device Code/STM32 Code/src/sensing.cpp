@@ -89,6 +89,10 @@ static_assert(I2C3_WIRE_TIMEOUT_MS > SMBUS_CLOCK_STRETCH_MS + I2C3_LONGEST_CALL_
 static_assert(2 * I2C3_WIRE_TIMEOUT_MS + motor::COMMAND_PERIOD_MS < motor::MOTOR_WATCHDOG_MS,
               "I2C_TIMEOUT_TICK (platformio.ini) lets one SMBus transaction block past the moteus's watchdog");
 constexpr uint32_t IMU_FIRST_READ_TIMEOUT_MS = 200;  // init_sensors() waits this long for each IMU's first game rotation vector
+constexpr uint32_t IMU_FIRST_READ_POLL_MS = 5;  // its wait between tries
+// More tries than the timeout allows, since each waits IMU_FIRST_READ_POLL_MS
+constexpr uint32_t IMU_FIRST_READ_TRIES = IMU_FIRST_READ_TIMEOUT_MS / IMU_FIRST_READ_POLL_MS + 2;
+constexpr uint16_t IMU_FIFO_MAX_SAMPLES = 511;  // the most the FIFO level (FIFO_STATUS1/2's DIFF_FIFO, 9 bits) can read
 constexpr uint8_t IMU_WHO_AM_I = 0x70;  // LSM6DSV16X's WHO_AM_I register value
 constexpr uint8_t SFLP_GAME_ROTATION_TAG = 0x13;  // FIFO tag of a game rotation vector sample
 constexpr float MPS2_PER_MG = 9.80665e-3f;  // the accelerometer reads in mg
@@ -112,6 +116,8 @@ constexpr float IMU_MOUNT_TOLERANCE = 0.02f;  // most the axes may be off unit l
 // Startup leveling, see Startup Leveling. The device stands vertical and at rest while it powers up (on the wall)
 constexpr float LEVELING_SEC = 0.5f;  // seconds of accelerometer reads averaged into gravity at init
 constexpr uint32_t LEVELING_READ_MS = static_cast<uint32_t>(1000.0f / IMU_ODR_HZ) + 1;  // a fresh sample each read
+// The most reads LEVELING_SEC allows, since each waits LEVELING_READ_MS
+constexpr int LEVELING_MAX_READS = static_cast<int>(LEVELING_SEC * 1000.0f / LEVELING_READ_MS) + 1;
 // Most the measured up may be off the nominal mount's up, in degrees. Past it the device wasn't standing vertical at
 // power-up, or the nominal mount is wrong. TODO: Tune to how far the frame can lean on its wall mount
 constexpr float LEVELING_MAX_TILT_DEG = 20.0f;
@@ -199,6 +205,11 @@ bool _read_imu(int index) {
     if (imu.FIFO_Get_Num_Samples(&samples) != LSM6DSV16X_OK) {
         return false;
     }
+    if (samples > IMU_FIFO_MAX_SAMPLES) {
+        LOG_ERROR("IMU %s FIFO level %u is past its %u samples", IMU_NAMES[index], (unsigned)samples,
+                  (unsigned)IMU_FIFO_MAX_SAMPLES);
+        return false;
+    }
     for (uint16_t i = 0; i < samples; i++) {
         uint8_t tag = 0;
         if (imu.FIFO_Get_Tag(&tag) != LSM6DSV16X_OK) {
@@ -250,15 +261,18 @@ ErrorCode _init_imu(int index) {
 
     // The first read doesn't need the frame still
     const uint32_t start_ms = millis();
-    while (!_read_imu(index)) {
-        if (millis() - start_ms > IMU_FIRST_READ_TIMEOUT_MS) {
-            LOG_ERROR("IMU %s gave no game rotation vector within %lu ms", IMU_NAMES[index],
-                      (unsigned long)IMU_FIRST_READ_TIMEOUT_MS);
-            return ErrorCode::ERROR_IMU_SETUP_FAILED;
+    for (uint32_t attempt = 0; attempt < IMU_FIRST_READ_TRIES; attempt++) {
+        if (_read_imu(index)) {
+            return ErrorCode::NORMAL_OPERATION;
         }
-        delay(5);
+        if (millis() - start_ms > IMU_FIRST_READ_TIMEOUT_MS) {
+            break;
+        }
+        delay(IMU_FIRST_READ_POLL_MS);
     }
-    return ErrorCode::NORMAL_OPERATION;
+    LOG_ERROR("IMU %s gave no game rotation vector within %lu ms", IMU_NAMES[index],
+              (unsigned long)IMU_FIRST_READ_TIMEOUT_MS);
+    return ErrorCode::ERROR_IMU_SETUP_FAILED;
 }
 
 
@@ -368,7 +382,7 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
     }
     int reads = 0;
     const uint32_t start_ms = millis();
-    while ((millis() - start_ms) * SEC_PER_MS < LEVELING_SEC) {
+    for (; reads < LEVELING_MAX_READS && (millis() - start_ms) * SEC_PER_MS < LEVELING_SEC; reads++) {
         delay(LEVELING_READ_MS);
         for (int index = 0; index < IMU_COUNT; index++) {
             if (!_read_imu(index)) {
@@ -382,7 +396,6 @@ ErrorCode _measure_gravity(Vec3 (&average)[IMU_COUNT]) {
                 high[index][axis] = max(high[index][axis], reading);
             }
         }
-        reads++;
     }
     if (reads == 0) {  // LEVELING_SEC is positive, so the loop always reads
         LOG_ERROR("No IMU reads while leveling");
@@ -527,7 +540,10 @@ void _update_shove(int index, uint32_t now_ms) {
         ShoveSample{state.shove_clock, _to_device_axes(state.accel)};
     state.shove_count++;
 
-    while (state.shove_window[state.shove_oldest].clock < state.shove_clock - SHOVE_GRAVITY_WINDOW_SEC) {
+    // The newest read always stays
+    for (size_t i = 0; i < SHOVE_WINDOW_CAPACITY && state.shove_count > 1 &&
+                       state.shove_window[state.shove_oldest].clock < state.shove_clock - SHOVE_GRAVITY_WINDOW_SEC;
+         i++) {
         state.shove_oldest = (state.shove_oldest + 1) % SHOVE_WINDOW_CAPACITY;
         state.shove_count--;
     }

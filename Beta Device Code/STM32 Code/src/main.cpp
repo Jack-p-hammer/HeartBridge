@@ -19,6 +19,8 @@
 namespace {
 
 constexpr uint32_t LOOP_TICK_MS = 50;  // 50 ms per tick, 20 Hz
+constexpr uint32_t SERVICE_POLL_US = 100;  // the wait between services while a tick is waited out
+constexpr uint32_t SERVICE_POLLS = LOOP_TICK_MS * 1000 / SERVICE_POLL_US + 1;  // more than a tick allows
 
 // Unfold animation frames, cycled every UNFOLD_FRAME_MS
 const HMI::Image UNFOLD_FRAMES[] = {HMI::Image::UNFOLD_1, HMI::Image::UNFOLD_2, HMI::Image::UNFOLD_3,
@@ -583,8 +585,9 @@ ErrorCode run_state_machine() {
 
         // Wait out the rest of the LOOP_TICK_MS tick, servicing the motor and screens meanwhile
         prev_state = current_state;
-        while (millis() - loop_start_ms < LOOP_TICK_MS) {
+        for (uint32_t poll = 0; poll < SERVICE_POLLS && millis() - loop_start_ms < LOOP_TICK_MS; poll++) {
             _service();
+            delayMicroseconds(SERVICE_POLL_US);
         }
     }
     return error;

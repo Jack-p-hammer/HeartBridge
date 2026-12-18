@@ -526,6 +526,18 @@ void test_read_imu_fails_if_any_read_does() {
     TEST_ASSERT_FALSE(sensing::_read_imu(1));
 }
 
+void test_read_imu_empties_a_full_fifo_but_fails_on_a_level_past_it() {
+    // FIFO_STATUS1/2's DIFF_FIFO is 9 bits: the FIFO level reads 511 at most
+    TEST_ASSERT_EQUAL(511, sensing::IMU_FIFO_MAX_SAMPLES);
+    fake::imus[0].other_samples_per_read = 510;
+    fake::imus[0].rotation_samples_per_read = 1;
+    TEST_ASSERT_TRUE(sensing::_read_imu(0));
+    TEST_ASSERT_TRUE(fake::imus[0].fifo_tags.empty());
+    fake::imus[0].other_samples_per_read = 511;
+    TEST_ASSERT_FALSE(sensing::_read_imu(0));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "IMU U5 FIFO level 512 is past its 511 samples"));
+}
+
 // --- Tilt detection ---
 
 void test_up_is_the_worlds_z_in_the_imus_axes() {
@@ -1441,6 +1453,7 @@ int main() {
     RUN_TEST(test_a_shove_on_a_leaning_mount_reads_as_on_an_upright_one);
     RUN_TEST(test_read_imu_returns_the_acceleration_and_the_latest_quaternion);
     RUN_TEST(test_read_imu_fails_if_any_read_does);
+    RUN_TEST(test_read_imu_empties_a_full_fifo_but_fails_on_a_level_past_it);
     RUN_TEST(test_up_is_the_worlds_z_in_the_imus_axes);
     RUN_TEST(test_up_ignores_the_heading_and_the_quaternions_sign);
     RUN_TEST(test_angle_between_two_vectors);

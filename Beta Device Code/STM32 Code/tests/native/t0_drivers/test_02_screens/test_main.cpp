@@ -236,6 +236,22 @@ void test_an_overlong_line_is_dropped_whole() {
     TEST_ASSERT_EQUAL(1, screens::_queue_count);
 }
 
+void test_update_reads_no_more_than_the_uarts_256_character_buffer_a_call() {
+    // SERIAL_RX_BUFFER_SIZE (platformio.ini): what's left waits for the next call
+    init_both();
+    fake::screen_bus.responder = nullptr;
+    screens::send_to_all(CommandKind::CLR, "CLR");
+    screens::update();
+    const std::string reply = screen_frame('<', "1," + std::to_string(screens::_seq) + ",OK");
+    screen_bus_receive(std::string(300, 'x') + "\n" + reply + "\n");
+    screens::update();
+    TEST_ASSERT_EQUAL(300 - 256 + 1 + reply.size() + 1, fake::screen_bus.rx.size());
+    TEST_ASSERT_EQUAL(2, screens::_queue_count);
+    screens::update();
+    TEST_ASSERT_TRUE(fake::screen_bus.rx.empty());
+    TEST_ASSERT_EQUAL(1, screens::_queue_count);
+}
+
 void test_err_replies_map_to_error_codes() {
     const struct {
         CommandKind kind;
@@ -400,6 +416,15 @@ void test_init_pings_each_screen_once_when_both_answer() {
     TEST_ASSERT_EQUAL(1, fake::smart_screens[1].received.size());
     TEST_ASSERT_EQUAL_STRING("PING", fake::smart_screens[0].received[0].c_str());
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Screens initialized"));
+}
+
+void test_init_gives_up_on_a_screen_even_if_the_clock_stops() {
+    // millis() stuck: init() still stops after BOOT_POLLS waits of BOOT_POLL_US, at least BOOT_TIMEOUT_MS in all
+    fake::smart_screens[0].answering = false;
+    const uint32_t start_us = fake::extra_us;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, screens::init());
+    TEST_ASSERT_EQUAL_UINT32(screens::BOOT_POLLS * screens::BOOT_POLL_US, fake::extra_us - start_us);
+    TEST_ASSERT_TRUE(screens::BOOT_POLLS * screens::BOOT_POLL_US >= screens::BOOT_TIMEOUT_MS * 1000);
 }
 
 void test_init_waits_for_a_slow_booting_screen_taking_turns_with_pings() {
@@ -592,6 +617,7 @@ int main() {
     RUN_TEST(test_a_reply_with_nothing_in_flight_is_ignored);
     RUN_TEST(test_carriage_returns_are_ignored_and_a_reply_can_arrive_in_pieces);
     RUN_TEST(test_an_overlong_line_is_dropped_whole);
+    RUN_TEST(test_update_reads_no_more_than_the_uarts_256_character_buffer_a_call);
     RUN_TEST(test_err_replies_map_to_error_codes);
     RUN_TEST(test_the_first_error_is_kept_until_read_then_cleared);
     RUN_TEST(test_a_missing_image_isnt_hidden_by_an_earlier_screen_failure);
@@ -602,6 +628,7 @@ int main() {
     RUN_TEST(test_an_aud_that_fails_never_counts_as_replied);
     RUN_TEST(test_init_starts_usart2_with_hardware_de);
     RUN_TEST(test_init_pings_each_screen_once_when_both_answer);
+    RUN_TEST(test_init_gives_up_on_a_screen_even_if_the_clock_stops);
     RUN_TEST(test_init_waits_for_a_slow_booting_screen_taking_turns_with_pings);
     RUN_TEST(test_init_alternates_pings_between_screens_that_havent_answered);
     RUN_TEST(test_init_fails_when_a_screen_never_answers);

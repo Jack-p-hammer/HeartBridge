@@ -29,6 +29,9 @@ constexpr uint32_t DATA_PRESCALER = 2;      // 170 MHz / 2 / 17 = 5 Mbps
 constexpr uint32_t TIME_SEG1 = 12;
 constexpr uint32_t TIME_SEG2 = 4;
 constexpr uint32_t SYNC_JUMP_WIDTH = 4;
+// The G431's FDCAN RX FIFO 0 holds 3 frames (its message RAM is fixed, RM0440), so update() reads no more than
+// that a call. Frames that come in meanwhile wait for the next call
+constexpr int CAN_RX_FIFO_FRAMES = 3;
 
 // Every value sent to the moteus in a position command, in motor units. update() resends the latest target every
 // cycle until it's replaced
@@ -315,7 +318,7 @@ void update() {
     }
 
     // Collect replies. Poll() reads one frame per call, and only returns true for this controller's replies
-    while (_can.available()) {
+    for (int frame = 0; frame < CAN_RX_FIFO_FRAMES && _can.available(); frame++) {
         if (_moteus.Poll()) {
             _record_reply();
         }

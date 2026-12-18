@@ -395,6 +395,65 @@ void test_files_that_arent_wav_are_audio() {
     TEST_ASSERT_EQUAL(0, fake::sd.open_files);
 }
 
+// A plain .wav with junk_chunks 2-byte JUNK chunks between its RIFF header and its "fmt "
+std::vector<uint8_t> wav_after_junk(int junk_chunks) {
+    std::vector<uint8_t> bytes = wav_bytes(Wav());
+    std::vector<uint8_t> junk;
+    for (int i = 0; i < junk_chunks; i++) {
+        put_tag(junk, "JUNK");
+        put_le32(junk, 2);
+        junk.push_back(0);
+        junk.push_back(0);
+    }
+    bytes.insert(bytes.begin() + 12, junk.begin(), junk.end());
+    return bytes;
+}
+
+void test_a_wav_is_read_up_to_its_16th_chunk_for_its_samples() {
+    init_audio();
+    uint32_t length_ms = 0;
+    sd_write("audio/fourteen.wav", wav_after_junk(14));  // "fmt " and "data" are its 15th and 16th
+    TEST_ASSERT_STATUS(Status::OK, audio::play("fourteen.wav", 0, &length_ms));
+    TEST_ASSERT_EQUAL(100, length_ms);
+    sd_write("audio/fifteen.wav", wav_after_junk(15));
+    TEST_ASSERT_STATUS(Status::AUDIO, audio::play("fifteen.wav", 0, &length_ms));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "No samples in the .wav's first 16 chunks"));
+    TEST_ASSERT_EQUAL(0, fake::sd.open_files);
+}
+
+void test_a_chunk_size_fseek_cant_skip_is_audio() {
+    // fseek()'s offset is a 32-bit long on the ESP32-P4: a size (plus its pad byte) past INT32_MAX would wrap round
+    // to a seek backwards, and the chunks would be read over and over
+    const uint32_t corrupt_sizes[] = {0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu};
+    for (const uint32_t size : corrupt_sizes) {
+        setUp();
+        init_audio();
+        std::vector<uint8_t> bytes = wav_after_junk(1);
+        bytes[16] = static_cast<uint8_t>(size);
+        bytes[17] = static_cast<uint8_t>(size >> 8);
+        bytes[18] = static_cast<uint8_t>(size >> 16);
+        bytes[19] = static_cast<uint8_t>(size >> 24);
+        sd_write("audio/corrupt.wav", bytes);
+        uint32_t length_ms = 0;
+        TEST_ASSERT_STATUS(Status::AUDIO, audio::play("corrupt.wav", 0, &length_ms));
+        TEST_ASSERT_EQUAL(1, count_logs('E', "Corrupt .wav"));
+        TEST_ASSERT_EQUAL(0, fake::sd.open_files);
+    }
+    // The biggest it can skip is skipped (past the file's end, so it has no samples)
+    setUp();
+    init_audio();
+    std::vector<uint8_t> bytes = wav_after_junk(1);
+    bytes[16] = 0xFE;
+    bytes[17] = 0xFF;
+    bytes[18] = 0xFF;
+    bytes[19] = 0x7F;
+    sd_write("audio/huge.wav", bytes);
+    uint32_t length_ms = 0;
+    TEST_ASSERT_STATUS(Status::AUDIO, audio::play("huge.wav", 0, &length_ms));
+    TEST_ASSERT_EQUAL(0, count_logs('E', "Corrupt .wav"));
+    TEST_ASSERT_EQUAL(0, fake::sd.open_files);
+}
+
 // --- Failures while playing ---
 
 void test_a_rate_the_codec_or_i2s_refuses_is_audio_and_is_set_again_next_time() {
@@ -570,6 +629,8 @@ int main() {
     RUN_TEST(test_chunks_after_the_samples_arent_played);
     RUN_TEST(test_wav_files_the_codec_cant_play_are_audio_and_leave_silence);
     RUN_TEST(test_files_that_arent_wav_are_audio);
+    RUN_TEST(test_a_wav_is_read_up_to_its_16th_chunk_for_its_samples);
+    RUN_TEST(test_a_chunk_size_fseek_cant_skip_is_audio);
     RUN_TEST(test_a_rate_the_codec_or_i2s_refuses_is_audio_and_is_set_again_next_time);
     RUN_TEST(test_i2s_not_starting_is_audio);
     RUN_TEST(test_a_read_failing_while_starting_is_audio_and_leaves_silence);

@@ -18,6 +18,10 @@ namespace {
 const char* const TAG = "bus";
 
 constexpr size_t RX_BUFFER_BYTES = 2048;  // UART driver's receive buffer: holds what comes in while a command runs
+constexpr size_t RX_CHUNK_BYTES = 128;  // update() reads at a time
+// The most reads update() makes a call: the driver's buffer, and the UART's own 128-byte FIFO. The rest waits for the
+// next call
+constexpr size_t RX_READS_PER_UPDATE = RX_BUFFER_BYTES / RX_CHUNK_BYTES + 1;
 constexpr size_t LINE_CHARS = 96;  // longest frame, without its "\n". The MCU's are at most 72
 constexpr size_t MAX_ARGS = 4;  // most arguments after CMD (AUD has 2)
 constexpr size_t ECHO_BYTES = 128;  // most bytes on one echo line: a longer run without "\n" is printed in pieces
@@ -316,13 +320,13 @@ esp_err_t init() {
 
 
 void update() {
-    uint8_t chunk[128];
+    uint8_t chunk[RX_CHUNK_BYTES];
     size_t buffered = 0;
     uart_get_buffered_data_len(UART_PORT, &buffered);
     if (buffered == 0) {
         _echo_flush(false);  // RS485_ECHO: the end of a burst, so bytes with no line end are printed now
     }
-    while (buffered > 0) {
+    for (size_t chunk_read = 0; chunk_read < RX_READS_PER_UPDATE && buffered > 0; chunk_read++) {
         const int read = uart_read_bytes(UART_PORT, chunk, buffered < sizeof(chunk) ? buffered : sizeof(chunk), 0);
         if (read <= 0) {
             return;

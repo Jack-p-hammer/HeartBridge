@@ -7,8 +7,9 @@
 // starts straight away), the battery reads 27.0 V, zeroing never finishes and the plunger never gets home.
 //
 // The fake motor::update() is the clock: main.cpp calls it on every pass of its loop (_service()), and each call moves
-// the fake clock on 1 ms, so a 50 ms tick is 50 passes. Once the clock reaches fake::modules.stop_at_ms it throws
-// StopMainLoop, which is how run_main_ms() gets out of the loop that never returns
+// the fake clock on fake::modules.ms_per_service (1 ms), so a 50 ms tick is 50 passes. Once the clock reaches
+// fake::modules.stop_at_ms (or the passes reach stop_at_services) it throws StopMainLoop, which is how run_main_ms()
+// gets out of the loop that never returns
 #pragma once
 
 #include <algorithm>
@@ -82,6 +83,9 @@ struct MainModules {
 
     std::vector<std::string> calls;  // every fake call, in order, e.g. "HMI::set_image_audio(COMPRESSION)"
     uint32_t stop_at_ms = UINT32_MAX;
+    uint32_t ms_per_service = 1;  // what each motor::update() moves the clock on. 0 stops the clock
+    uint32_t services = 0;  // motor::update() calls
+    uint32_t stop_at_services = UINT32_MAX;  // throws StopMainLoop once services reaches it, for a stopped clock
 };
 inline MainModules modules;
 
@@ -108,8 +112,9 @@ inline void reset_main_fakes() {
 
 namespace motor {
 void update() {
-    fake::now_ms++;
-    if (fake::now_ms >= fake::modules.stop_at_ms) {
+    fake::now_ms += fake::modules.ms_per_service;
+    fake::modules.services++;
+    if (fake::now_ms >= fake::modules.stop_at_ms || fake::modules.services >= fake::modules.stop_at_services) {
         throw StopMainLoop();
     }
 }

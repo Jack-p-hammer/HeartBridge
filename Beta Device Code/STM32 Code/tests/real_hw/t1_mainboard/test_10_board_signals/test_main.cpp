@@ -6,6 +6,8 @@
 // The STM32's own pulls are about 40 kOhm (25 to 55), so against them:
 // - Go_Enable, Stop_Enable and Laser_PWM read low with the internal pull-up on: the main board's 10k pull-downs
 //   (R26, R17, R30) win, so the MOSFETs stay off while the MCU boots
+// - Screen_Data_Dir (PD4) likewise reads low against R19 (10k), so the RS485 transceiver (U7) listens while the MCU
+//   boots. With R20 (its DNP 10k pull-up) fitted as well, the line sits mid-rail and may read either way
 // - Go_Button and Stop_Button charge their 0.1 uF filter capacitors (C14, C10) through the internal pull-up: about
 //   3 ms, where a pin with no capacitor rises in microseconds
 // - the 12 hinge switch inputs and PMM_RST have nothing on them: high with the pull-up, low with the pull-down
@@ -30,11 +32,13 @@ struct Signal {
     const char* name;
 };
 
-const Signal ENABLE_OUTPUTS[] = {
+const Signal PULLED_DOWN_OUTPUTS[] = {
     {NEXT_ENABLE_PIN, "Go_Enable (PB12, R26)"},
     {PAUSE_ENABLE_PIN, "Stop_Enable (PB13, R17)"},
     {LASER_PIN, "Laser_PWM (PB14, R30)"},
+    {SCREEN_DE_PIN, "Screen_Data_Dir (PD4, R19)"},
 };
+constexpr int PULLED_DOWN_COUNT = sizeof(PULLED_DOWN_OUTPUTS) / sizeof(PULLED_DOWN_OUTPUTS[0]);
 
 const Signal HINGE_INPUTS[] = {
     {HINGE_SWITCH_PINS[0], "Knee 1 (PA3, Knee port pin 8)"},   {HINGE_SWITCH_PINS[1], "Knee 2 (PD13, Knee port pin 6)"},
@@ -83,7 +87,7 @@ void test_pgood_high() {
 // Low against the internal pull-up: each output's 10k pull-down is there and connected
 void test_output_pull_downs() {
     int ok = 0;
-    for (const Signal& s : ENABLE_OUTPUTS) {
+    for (const Signal& s : PULLED_DOWN_OUTPUTS) {
         if (_read_with(s.pin, INPUT_PULLUP) == LOW) {
             ok++;
         } else {
@@ -93,7 +97,7 @@ void test_output_pull_downs() {
         _read_with(s.pin, INPUT);
     }
     bench::metric("output_pull_downs_ok", ok, "count");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(3, ok, "an output's pull-down is missing (see the INFO lines)");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(PULLED_DOWN_COUNT, ok, "an output's pull-down is missing (see the INFO lines)");
 }
 
 

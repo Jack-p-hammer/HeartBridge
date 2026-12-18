@@ -6,22 +6,30 @@ Run from `Beta Device Code/STM32 Code/`:
     python tests/host/run_bench.py --tier 0                   # every tier 0 test
     python tests/host/run_bench.py --only test_00_identity    # one test (or several, comma-separated)
     python tests/host/run_bench.py --tier 0 --port /dev/cu.usbmodem14203
+    python tests/host/run_bench.py --only test_23_screens --screen 1   # talk to smart screen 1 only, both plugged in
 
 For each test it opens the ST-LINK's virtual COM port, then builds and flashes the test (`pio test --without-testing`).
 When the board prints BENCH,READY it sends the start byte, then reads the board's lines until BENCH,DONE: Unity's
-results, METRIC lines (judged against limits.csv) and PROMPT lines (asked here, answered y or n). See
+results, METRIC lines (judged against limits.csv), PROMPT lines (asked here, answered y or n) and TRACE lines (a
+test's trace, saved to its own CSV). See
 lib/bench/bench.h for the lines. A test can run over several boots (test_04_faults resets the board on purpose): every
 BENCH,READY gets a start byte, and a fault announced with BENCH,EXPECT_FAULT is recorded rather than failed. Two
 METRICs are checked here rather than against limits.csv: flash_crc32 against the firmware that was flashed, and
 test_08_usb_cdc's echo over the board's USB serial port, which this script runs when the board prints BENCH,USB_WAIT.
 
-Everything goes into results/<board uid>_<date>-<time>.csv, and each test's build output and serial log into
-results/logs/. Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
+Everything goes into results/<board uid>_<date>-<time>.csv, a test's TRACE lines into
+results/<board uid>_<date>-<time>_<test>_trace.csv, and each test's build output and serial log into results/logs/.
+Exits 0 if every test passed, 1 if any failed, 2 if the run couldn't start.
 
 From tier 1 on, each test lists what must be plugged in for it, in a "// Needs:" paragraph at the top of its
 test_main.cpp, as do the tier 0 tests that need something extra (test_08_usb_cdc's USB cable). Before each of those
 tests the script shows that list and waits for Enter, so the hardware can be swapped between tests: only what a test
 needs is plugged in while it runs.
+
+--screen 1 or 2 runs the screen tests (test_23_screens, test_25_full_startup) talking to that smart screen only, for
+when the other can't answer yet: every test is built with -D BENCH_SCREEN=<n>, and they call screens::use_only(n).
+Both screens stay plugged in either way: each carries one of the bus's two terminators. Without it, both screens are
+tested. The run's results record which screen it was.
 
 Needs pyserial. PlatformIO's own Python has it: ~/.platformio/penv/bin/python tests/host/run_bench.py ...
 """
@@ -60,6 +68,7 @@ PAUSE_FROM_TIER = 1           # from this tier on, pause before each test for it
 NEEDS_TAG = "Needs:"
 TEST_ENVS = {"test_08_usb_cdc": "real_hw_t0_usb"}
 BAUD = 115200                 # bench::CONSOLE_BAUD
+SCREEN_DEFINE = "BENCH_SCREEN"  # --screen's build flag, see test_23_screens
 START_BYTE = b"S"             # bench::HOST_START_BYTE
 STLINK_USB_VENDOR_ID = 0x0483  # STMicroelectronics, the ST-LINK's virtual COM port
 # The board's own USB serial port (stm32duino's CDC, test_08_usb_cdc) has the same vendor ID: told apart by product ID
@@ -138,7 +147,7 @@ class Test:
 @dataclass
 class Row:
     test: str
-    kind: str    # unity, metric, fault, error
+    kind: str    # unity, metric, fault, error, setting
     name: str
     value: str = ""
     unit: str = ""
@@ -247,12 +256,28 @@ class LineReader:
         self.buffer = b""
 
 
-def flash(pio: str, test: Test, log) -> bool:
+def build_env(screen: Optional[int]) -> dict:
+    """The environment for PlatformIO: this one, plus --screen's define in PLATFORMIO_BUILD_FLAGS, which PlatformIO
+    adds to every environment's build_flags"""
+    if screen not in (None, 1, 2):
+        raise ValueError(f"--screen is 1 or 2, not {screen!r}")
+    env = dict(os.environ)
+    if screen is not None:
+        env["PLATFORMIO_BUILD_FLAGS"] = " ".join(
+            flag for flag in (env.get("PLATFORMIO_BUILD_FLAGS", ""), f"-D {SCREEN_DEFINE}={screen}") if flag)
+    return env
+
+
+def flash(pio: str, test: Test, log, screen: Optional[int] = None) -> bool:
     print(f"  building and flashing over the ST-LINK...", flush=True)
     command = [pio, "test", "-e", test.env, "-f", test.pio_name, "--without-testing"]
+    env = build_env(screen)
     log.write("$ " + " ".join(command) + "\n")
+    if screen is not None:
+        log.write(f"PLATFORMIO_BUILD_FLAGS={env['PLATFORMIO_BUILD_FLAGS']}\n")
     try:
-        result = subprocess.run(command, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=FLASH_TIMEOUT_SEC)
+        result = subprocess.run(command, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=FLASH_TIMEOUT_SEC,
+                                env=env)
     except subprocess.TimeoutExpired:
         print(f"  build/flash timed out after {FLASH_TIMEOUT_SEC:.0f} s")
         return False
@@ -400,15 +425,16 @@ def usb_echo(test: Test, limits: dict) -> list:
     return rows
 
 
-def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, timeout_sec: float) -> bool:
-    """Flash and run one test, adding its rows to run. Returns whether it passed"""
+def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, timeout_sec: float,
+             screen: Optional[int] = None) -> bool:
+    """Flash and run one test, adding its rows to run. Returns whether it passed. screen: --screen, or None"""
     print(f"\n[{test.name}]  tier {test.tier}, env {test.env}")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     log_path = LOGS_DIR / f"{run.started:%Y%m%d-%H%M%S}_{test.name}.log"
     rows_before = len(run.rows)
 
     with log_path.open("w") as log:
-        if not flash(pio, test, log):
+        if not flash(pio, test, log, screen):
             run.rows.append(Row(test.name, "error", "build_flash", result="ERROR", detail=f"see {log_path.name}"))
             return False
 
@@ -422,6 +448,7 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
         fault_expected = False      # the board announced it's about to fault on purpose (BENCH,EXPECT_FAULT)
         lastfault_expected = False  # so the next boot's BENCH,LASTFAULT is expected too
         flash_image_bytes = None    # test_03_memory's image size, for its flash CRC check
+        trace_rows = []             # TRACE lines' fields, the first one the header
         deadline = time.monotonic() + timeout_sec
         last_line_at = time.monotonic()
 
@@ -454,6 +481,12 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
             if not line:
                 continue
             fields = line.split(",")
+            # Until this test's own BENCH,READY or BENCH,BOOT, a line is the previous firmware's: the ST-LINK can hand
+            # over the end of its output after reader.clear(), e.g. its BENCH,DONE. Faults still count (a crash before
+            # bench::begin())
+            if not (started or booted) and not line.startswith(("BENCH,READY,", "BENCH,BOOT,", "BENCH,FAULT,",
+                                                                  "BENCH,HAL_ERROR,")):
+                continue
 
             if line.startswith("BENCH,READY,") and len(fields) >= 3:
                 if fields[2] == test.name:  # every boot of a multi-boot test asks again
@@ -515,6 +548,8 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
                 if answer is not None:
                     port.write(b"y" if answer else b"n")
                 last_line_at = time.monotonic()  # time spent answering isn't the board going quiet
+            elif line.startswith("TRACE,") and len(fields) >= 3 and fields[1] == test.name:
+                trace_rows.append(fields[2:])
             elif line.startswith("INFO,"):
                 print(f"  info: {','.join(fields[2:])}")
             elif line.startswith("BENCH,DONE,"):
@@ -539,6 +574,10 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
         if unity_summary is None and done:
             run.rows.append(Row(test.name, "error", "unity_summary", result="ERROR", detail="no Unity summary line"))
 
+    if trace_rows:
+        trace_path = write_trace(run, test, trace_rows)
+        print(f"  trace: {len(trace_rows) - 1} rows in results/{trace_path.name}")
+
     test_rows = run.rows[rows_before:]
     passed = bool(test_rows) and all(r.result in ("PASS", "IGNORE", "RECORDED") for r in test_rows)
     counts = {status: sum(1 for r in test_rows if r.result == status) for status in ("PASS", "FAIL", "ERROR")}
@@ -548,10 +587,13 @@ def run_test(port: serial.Serial, pio: str, test: Test, run: Run, limits: dict, 
     return passed
 
 
-def pause_for_hardware(test: Test) -> None:
+def pause_for_hardware(test: Test, screen: Optional[int] = None) -> None:
     """Show what the test needs plugged in, and wait for the operator to plug it in"""
     needs = test.needs or "(the test doesn't say: see its test_main.cpp)"
     print(f"\n[{test.name}] needs: {needs}")
+    if screen is not None and "screen" in needs.lower():
+        print(f"  --screen {screen}: only smart screen {screen} (address {screen}) is tested, but keep BOTH screens "
+              "plugged in: each carries one of the bus's two terminators.")
     print("  Plug in only that. Unplug the rest.")
     if not sys.stdin.isatty():
         print("  (no keyboard: not waiting)")
@@ -598,6 +640,16 @@ def ask_operator(question: str) -> Optional[bool]:
 
 # --- The run ---
 
+def write_trace(run: Run, test: Test, rows: list) -> Path:
+    """A test's TRACE lines as a CSV, next to the run's results. Returns its path"""
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    board = run.board_uid or "unknown-board"
+    path = RESULTS_DIR / f"{board}_{run.started:%Y%m%d-%H%M%S}_{test.name}_trace.csv"
+    with path.open("w", newline="") as f:
+        csv.writer(f).writerows(rows)
+    return path
+
+
 def write_results(run: Run, commit: str) -> Path:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     board = run.board_uid or "unknown-board"
@@ -619,6 +671,9 @@ def main() -> int:
     parser.add_argument("--port", help="the ST-LINK's serial port (found automatically if there's one)")
     parser.add_argument("--timeout", type=float, default=300.0, help="seconds each test may take (default 300)")
     parser.add_argument("--list", action="store_true", help="list the tests and exit")
+    parser.add_argument("--screen", type=int, choices=(1, 2),
+                        help="run the screen tests talking to this smart screen only (1 or 2). Keep both plugged in: "
+                             "each carries one of the bus's two terminators. Default: both tested")
     args = parser.parse_args()
 
     tests = discover_tests()
@@ -651,14 +706,19 @@ def main() -> int:
     limits = load_limits()
     run = Run()
     print(f"{len(tests)} test(s), ST-LINK port {port_name}, commit {commit}")
+    if args.screen is not None:
+        print(f"Testing smart screen {args.screen} only (--screen {args.screen}), both still plugged in: every test is "
+              f"built with -D {SCREEN_DEFINE}={args.screen}")
+        run.rows.append(Row("-", "setting", "screen", value=str(args.screen), result="RECORDED",
+                            detail=f"--screen {args.screen}: the screen tests used smart screen {args.screen} alone"))
 
     passed = []
     try:
         with serial.Serial(port_name, BAUD, timeout=0.25) as port:
             for test in tests:
                 if test.tier >= PAUSE_FROM_TIER or test.needs:
-                    pause_for_hardware(test)
-                passed.append(run_test(port, pio, test, run, limits, args.timeout))
+                    pause_for_hardware(test, args.screen)
+                passed.append(run_test(port, pio, test, run, limits, args.timeout, args.screen))
     except serial.SerialException as error:
         print(f"Serial port error: {error}")
         run.rows.append(Row("-", "error", "serial", result="ERROR", detail=str(error)))

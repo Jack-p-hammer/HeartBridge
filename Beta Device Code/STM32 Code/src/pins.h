@@ -12,7 +12,8 @@ constexpr uint32_t CAN_STANDBY_PIN = PD3;  // low = normal, high = standby
 // --- Smart screens, RS485 (main board U7 THVD1439), see screens.cpp ---
 constexpr uint32_t SCREEN_RX_PIN = PD6;  // USART2_RX
 constexpr uint32_t SCREEN_TX_PIN = PD5;  // USART2_TX
-constexpr uint32_t SCREEN_DE_PIN = PD4;  // USART2_DE (AF7), driven by the UART itself: high = transmit
+constexpr uint32_t SCREEN_DE_PIN = PD4;  // USART2_DE (AF7), driven by the UART itself: high = transmit. The main
+                                         // board's R19 pulls it low (receive) until then
 
 // --- IMUs, I2C3 (main board U5 and U6, LSM6DSV16X), see sensing.cpp ---
 constexpr uint32_t IMU_SDA_PIN = PC9;
@@ -36,7 +37,7 @@ constexpr uint32_t FAULT_LED_PIN = PB1;   // red, high = on
 
 // --- RRC PMM35 battery module on the main board's J11 (PMM Port), see pmm.cpp ---
 // J11's SMBus is the IMUs' I2C3 above: J11 pin 2 is SDA and pin 3 SCL, each through a 33 ohm resistor (R21, R18) with
-// the main board's 2.2k pull-ups to 3.3 V (R22, R16). J11 pin 5 drives the main board's LED5, not the MCU
+// the main board's 22k pull-ups to 3.3 V (R22, R16). J11 pin 5 drives the main board's LED5, not the MCU
 constexpr uint32_t PMM_RST_PIN = PC11;  // J2 pin 24 to J11 pin 4, the PMM's NRST. No pull on either board. Leave
                                         // high-impedance: low resets the PMM
 

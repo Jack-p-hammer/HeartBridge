@@ -69,9 +69,17 @@ struct FDCAN_InitTypeDef {
     uint32_t TxFifoQueueMode;
 };
 
+typedef enum {
+    HAL_FDCAN_STATE_RESET = 0x00U,
+    HAL_FDCAN_STATE_READY = 0x01U,
+    HAL_FDCAN_STATE_BUSY = 0x02U,
+    HAL_FDCAN_STATE_ERROR = 0x03U
+} HAL_FDCAN_StateTypeDef;
+
 struct FDCAN_HandleTypeDef {
     FDCAN_GlobalTypeDef* Instance;
     FDCAN_InitTypeDef Init;
+    HAL_FDCAN_StateTypeDef State;  // as the HAL: READY once initialized, BUSY once started
 };
 
 #define FDCAN_CLOCK_DIV1 0x0u
@@ -109,6 +117,7 @@ inline void HAL_GPIO_Init(GPIO_TypeDef* port, GPIO_InitTypeDef* init) {
 inline HAL_StatusTypeDef HAL_FDCAN_Init(FDCAN_HandleTypeDef* handle) {
     fake::fdcan.init = handle->Init;
     fake::fdcan.initialized = fake::fdcan.init_status == HAL_OK;
+    handle->State = fake::fdcan.initialized ? HAL_FDCAN_STATE_READY : HAL_FDCAN_STATE_ERROR;
     return fake::fdcan.init_status;
 }
 
@@ -138,9 +147,18 @@ inline HAL_StatusTypeDef HAL_FDCAN_EnableTxDelayCompensation(FDCAN_HandleTypeDef
 }
 
 inline HAL_StatusTypeDef HAL_FDCAN_Start(FDCAN_HandleTypeDef* handle) {
-    (void)handle;
+    if (handle->State != HAL_FDCAN_STATE_READY) {
+        return HAL_ERROR;  // as the HAL: only an initialized, stopped FDCAN starts
+    }
     fake::fdcan.started = fake::fdcan.start_status == HAL_OK;
+    if (fake::fdcan.started) {
+        handle->State = HAL_FDCAN_STATE_BUSY;
+    }
     return fake::fdcan.start_status;
+}
+
+inline HAL_FDCAN_StateTypeDef HAL_FDCAN_GetState(const FDCAN_HandleTypeDef* handle) {
+    return handle->State;
 }
 
 // --- USART2's control registers, for the hardware DE setup ---

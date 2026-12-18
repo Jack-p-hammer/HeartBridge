@@ -1,7 +1,7 @@
 // test_01_display
-// Tier 0 (the module on the fake hardware): display.cpp, the LCD's images and the timer and voltage text, on the fake
+// Tier 0 (the module on the fake hardware): display.cpp, the LCD's images and the text over them, on the fake
 // LCD, cache and JPEG decoder, with its images on the fake SD card. The fake decoder fills each image with a known
-// pattern, so every pixel on the screen can be checked. Covers the IMG, CLR, TMR and VLT commands' drawing, and that
+// pattern, so every pixel on the screen can be checked. Covers the IMG, CLR, TMR, VLT and CODE commands' drawing, and that
 // every image of both sides (src/images/ for the screen facing the buttons, src/images/noButtonSide/ for the other) is
 // one the screen draws unscaled
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
@@ -66,6 +66,7 @@ void test_every_command_fails_with_draw_before_init() {
     TEST_ASSERT_STATUS(Status::DRAW, display::draw_timer(5));
     TEST_ASSERT_STATUS(Status::DRAW, display::draw_voltage(&volts));
     TEST_ASSERT_STATUS(Status::DRAW, display::draw_voltage(nullptr));
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code("MOTOR_NO_REPLY", "ZEROING"));
     TEST_ASSERT_EQUAL(0, fake::cache.syncs.size());
 }
 
@@ -147,6 +148,32 @@ void test_show_image_draws_a_screen_sized_image_pixel_for_pixel() {
     TEST_ASSERT_EQUAL(0, count_logs('W', "scaling"));
 }
 
+// The screen is mounted upside down and the panel ignores the EK79007's scan direction bits, so display.cpp turns the
+// picture: the image's top-left pixel is the frame buffer's last, and the timer in the bottom-right corner is drawn at
+// its start
+void test_the_picture_is_turned_180_degrees_in_the_frame_buffer() {
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, 0, 0), fake::lcd.frame.back());
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, WIDTH - 1, HEIGHT - 1), fake::lcd.frame.front());
+    TEST_ASSERT_EQUAL_HEX16(image_pixel(image, WIDTH - 1, 0), fake::lcd.frame[(HEIGHT - 1) * WIDTH]);
+    // The timer changes only the frame buffer's top-left quarter
+    TEST_ASSERT_STATUS(Status::OK, display::draw_timer(5));
+    int changed_top_left = 0;
+    int changed_elsewhere = 0;
+    for (int frame_y = 0; frame_y < HEIGHT; frame_y++) {
+        for (int frame_x = 0; frame_x < WIDTH; frame_x++) {
+            const bool changed = fake::lcd.frame[frame_y * WIDTH + frame_x] !=
+                                 image_pixel(image, WIDTH - 1 - frame_x, HEIGHT - 1 - frame_y);
+            const bool top_left = frame_y < HEIGHT / 2 && frame_x < WIDTH / 2;
+            changed_top_left += changed && top_left ? 1 : 0;
+            changed_elsewhere += changed && !top_left ? 1 : 0;
+        }
+    }
+    TEST_ASSERT_TRUE(changed_top_left > 0);
+    TEST_ASSERT_EQUAL(0, changed_elsewhere);
+}
+
 void test_show_image_replaces_the_last_image() {
     init_display();
     show("a.jpg");
@@ -158,6 +185,15 @@ void test_a_missing_image_is_nofile_and_leaves_the_screen_as_it_was() {
     init_display();
     const std::vector<uint8_t> image = show("a.jpg");
     TEST_ASSERT_STATUS(Status::NOFILE, display::show_image("missing.jpg"));
+    TEST_ASSERT_TRUE(screen_shows_image(image));
+}
+
+void test_a_file_name_too_long_for_the_path_is_nofile_and_leaves_the_screen_as_it_was() {
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    const std::string name(100, 'a');
+    TEST_ASSERT_STATUS(Status::NOFILE, display::show_image(name.c_str()));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "File name too long"));
     TEST_ASSERT_TRUE(screen_shows_image(image));
 }
 
@@ -310,6 +346,29 @@ void test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen() {
     TEST_ASSERT_TRUE(screen_shows_image(image));
 }
 
+void test_an_image_too_big_for_32_bits_to_hold_is_draw_without_asking_for_memory() {
+    // A JPEG is at most 65535 x 65535 (16-bit sizes): 8 GB decoded, which wraps the P4's 32-bit size_t
+    init_display();
+    const std::vector<uint8_t> image = show("a.jpg");
+    const int alloc_calls = fake::jpeg.alloc_calls;
+    sd_write_jpeg("huge.jpg", 65535, 65535);
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("huge.jpg"));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Image 65535x65535 too big to decode"));
+    TEST_ASSERT_EQUAL(alloc_calls, fake::jpeg.alloc_calls);
+    TEST_ASSERT_TRUE(screen_shows_image(image));
+    // Decoded in 16-pixel blocks: 32768 x 65536 at 2 bytes is 4 GiB, one past UINT32_MAX. One block narrower fits, so
+    // its memory is asked for (and refused here, rather than allocated)
+    sd_write_jpeg("wide.jpg", 32768, 65535);
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("wide.jpg"));
+    TEST_ASSERT_EQUAL(2, count_logs('E', "too big to decode"));
+    TEST_ASSERT_EQUAL(alloc_calls, fake::jpeg.alloc_calls);
+    sd_write_jpeg("narrower.jpg", 32768 - 16, 65535);
+    fake::jpeg.fail_alloc_call = fake::jpeg.alloc_calls;
+    TEST_ASSERT_STATUS(Status::DRAW, display::show_image("narrower.jpg"));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "No memory to decode a 32752x65535 image"));
+    TEST_ASSERT_EQUAL(2, count_logs('E', "too big to decode"));
+}
+
 void test_a_flush_failure_is_draw() {
     init_display();
     sd_write_jpeg("a.jpg", WIDTH, HEIGHT);
@@ -329,11 +388,14 @@ void test_clear_fills_the_screen_with_black_and_removes_the_text() {
     const float volts = 24.0f;
     TEST_ASSERT_STATUS(Status::OK, display::draw_timer(65));
     TEST_ASSERT_STATUS(Status::OK, display::draw_voltage(&volts));
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("MOTOR_NO_REPLY", "ZEROING"));
     TEST_ASSERT_STATUS(Status::OK, display::clear());
     TEST_ASSERT_TRUE(screen_is(0x0000));
     TEST_ASSERT_TRUE(everything_flushed());
     TEST_ASSERT_FALSE(display::_timer.shown);
     TEST_ASSERT_FALSE(display::_voltage.shown);
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_FALSE(display::_error_state.shown);
 }
 
 // --- TMR ---
@@ -389,9 +451,10 @@ void test_redrawing_the_timer_restores_the_image_under_the_old_text_and_flushes_
     fake::cache.syncs.clear();
     TEST_ASSERT_STATUS(Status::OK, display::draw_timer(5));
     TEST_ASSERT_TRUE(fake::lcd.shown == expected);
-    // One flush of the rows both texts cover
+    // One flush of the rows both texts cover: the screen is mounted upside down, so they're the frame buffer's
+    // rows from its last row up
     TEST_ASSERT_EQUAL(1, fake::cache.syncs.size());
-    TEST_ASSERT_EQUAL_PTR(fake::lcd.frame.data() + wide.y * WIDTH, fake::cache.syncs[0].addr);
+    TEST_ASSERT_EQUAL_PTR(fake::lcd.frame.data() + (HEIGHT - wide.y - wide.height) * WIDTH, fake::cache.syncs[0].addr);
     TEST_ASSERT_EQUAL(static_cast<size_t>(wide.height) * WIDTH * sizeof(uint16_t), fake::cache.syncs[0].size);
 }
 
@@ -452,16 +515,154 @@ void test_timer_and_voltage_each_keep_to_their_own_place() {
     TEST_ASSERT_STATUS(Status::OK, display::draw_timer(2));
     for (int y = voltage.y; y < voltage.y + voltage.height; y++) {
         for (int x = voltage.x; x < voltage.x + voltage.width; x++) {
-            TEST_ASSERT_EQUAL_HEX16(with_voltage[y * WIDTH + x], shown(x, y));
+            TEST_ASSERT_EQUAL_HEX16(with_voltage[screen_index(x, y)], shown(x, y));
         }
     }
 }
 
+// --- CODE ---
+
+// The MCU's error names (its error_codes.h, without "ERROR_") and states (its states.h) that can share the screen
+const char* const ERROR_CODES[] = {
+    "INTERNAL_ERROR",     "CAN_INIT_FAILED",      "MOTOR_NO_REPLY",     "MOTOR_NOT_ENABLED", "LOOP_STALLED",
+    "MOTOR_UNDERVOLTAGE", "MOTOR_OVERVOLTAGE",    "MOTOR_OVERTEMP",     "MOTOR_FAULT_OTHER", "MOTOR_BAD_TARGET",
+    "SCREEN1_NO_REPLY",   "SCREEN2_NO_REPLY",     "SCREEN_DRAW_FAILED", "SCREEN_AUDIO_FAILED", "SCREEN_BAD_COMMAND",
+    "SCREEN_QUEUE_FULL",  "PMM_NO_REPLY",         "BATTERY_NO_REPLY",   "BATTERY_LOW",       "IMU_U5_NO_REPLY",
+    "IMU_U6_NO_REPLY",    "IMU_SETUP_FAILED",     "IMU_MOVED",          "IMU_NOT_VERTICAL",  "IMU_DISAGREE",
+    "ZEROING_NO_CONTACT", "ZEROING_TIMEOUT",      "ZEROING_FINISHED"};
+const char* const ERROR_STATES[] = {"INIT_STARTUP", "WAIT",    "STARTUP",     "UNFOLD_CUT_CLOTHES", "ALIGNMENT",
+                                    "KNEELING",     "ZEROING", "COMPRESSION", "PAUSE",              "KNEEL_FAILURE",
+                                    "RESET_DEVICE"};
+
+// The blank rows of both sides' abort.jpg, between "DEVICE ERROR" and the drawing, and the title's middle, measured on
+// the images (2026-12-15; the fake decoder doesn't decode them). Measure again if they change
+constexpr display::Rect ABORT_IMAGE_BLANK = {0, 96, WIDTH, 178 - 96};
+constexpr int ABORT_IMAGE_TITLE_CENTER_X = 540;
+
+// Draw name and state over abort.jpg (image), and check that they're black, centered, one above the other, and change
+// nothing outside the blank rows
+void check_error_code(const std::vector<uint8_t>& image, const char* name, const char* state) {
+    const std::string both = std::string(name) + " " + state;
+    TEST_ASSERT_STATUS(Status::OK, display::show_image("abort.jpg"));
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code(name, state));
+    TEST_ASSERT_TRUE(everything_flushed());
+    const display::Rect rects[] = {display::_error_code.rect, display::_error_state.rect};
+    TEST_ASSERT_TRUE_MESSAGE(rects[0].y + rects[0].height <= rects[1].y, both.c_str());
+    int black[2] = {0, 0};
+    for (int y = 0; y < HEIGHT; y++) {
+        for (int x = 0; x < WIDTH; x++) {
+            const bool changed = shown(x, y) != image_pixel(image, x, y);
+            if (changed && !(inside(ABORT_IMAGE_BLANK, x, y) && (inside(rects[0], x, y) || inside(rects[1], x, y)))) {
+                TEST_FAIL_MESSAGE((both + " drew outside its place").c_str());
+            }
+            for (int line = 0; line < 2; line++) {
+                black[line] += changed && inside(rects[line], x, y) && shown(x, y) == 0x0000 ? 1 : 0;
+            }
+        }
+    }
+    for (int line = 0; line < 2; line++) {
+        TEST_ASSERT_INT_WITHIN_MESSAGE(1, ABORT_IMAGE_TITLE_CENTER_X, rects[line].x + rects[line].width / 2,
+                                       both.c_str());
+        TEST_ASSERT_TRUE_MESSAGE(black[line] > 100, both.c_str());
+    }
+}
+
+void test_error_code_and_state_are_black_and_stay_in_the_abort_images_blank_area() {
+    init_display();
+    const std::vector<uint8_t> image = show("abort.jpg");
+    for (const char* name : ERROR_CODES) {
+        check_error_code(image, name, "COMPRESSION");
+    }
+    for (const char* state : ERROR_STATES) {
+        check_error_code(image, "MOTOR_NO_REPLY", state);
+    }
+}
+
+void test_redrawing_the_error_code_restores_the_image_under_the_old_one_and_an_image_removes_it() {
+    init_display();
+    const std::vector<uint8_t> image = show("abort.jpg");
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("IMU_MOVED", "WAIT"));
+    const std::vector<uint16_t> expected = fake::lcd.shown;
+    TEST_ASSERT_STATUS(Status::OK, display::show_image("abort.jpg"));
+    TEST_ASSERT_TRUE(screen_shows_image(image));
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_FALSE(display::_error_state.shown);
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("SCREEN_AUDIO_FAILED", "UNFOLD_CUT_CLOTHES"));  // wider
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("IMU_MOVED", "WAIT"));
+    TEST_ASSERT_TRUE(fake::lcd.shown == expected);
+}
+
+void test_error_code_without_a_name_or_state_is_refused() {
+    init_display();
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code(nullptr, "ZEROING"));
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code("MOTOR_NO_REPLY", nullptr));
+    TEST_ASSERT_TRUE(screen_is(0x0000));
+}
+
+void test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn() {
+    // MAX_TEXT_CHARS: 31 characters and the '\0'
+    init_display();
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code(std::string(31, 'A').c_str(), "ZEROING"));
+    TEST_ASSERT_TRUE(display::_error_code.shown);
+    TEST_ASSERT_EQUAL(0, count_logs('E', "Text longer"));
+
+    setUp();
+    init_display();
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code(std::string(32, 'A').c_str(), "ZEROING"));
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Text longer than 31 characters not drawn"));
+    TEST_ASSERT_TRUE(screen_is(0x0000));
+}
+
 // --- Text drawing ---
+
+void test_shrunk_text_is_each_block_of_the_full_size_texts_pixels_averaged() {
+    init_display();
+    // White on black, one character at a time, so the pen positions line up at every size. J starts left of its pen
+    for (int shrink : {1, 2, 3, 4}) {
+        for (char c : std::string("MJ_g0")) {
+            const char text[] = {c, '\0'};
+            const FontGlyph& glyph = display::_glyph(c);
+            std::vector<int> sums(static_cast<size_t>(WIDTH) * HEIGHT, 0);
+            const int pen_x = 400;
+            const int top = 200;
+            for (int row = 0; row < glyph.height; row++) {
+                for (int column = 0; column < glyph.width; column++) {
+                    // Offset by a multiple of every shrink, so the division rounds down left of the pen too
+                    const int x = pen_x + (glyph.x_offset + column + 120) / shrink - 120 / shrink;
+                    const int y = top + (glyph.y_offset + row) / shrink;
+                    sums[static_cast<size_t>(y) * WIDTH + x] += FONT_BITMAP[glyph.offset + row * glyph.width + column];
+                }
+            }
+            TEST_ASSERT_STATUS(Status::OK, display::clear());
+            display::_draw_glyph(glyph, pen_x, top, 0xFFFF, shrink);
+            for (int y = 0; y < HEIGHT; y++) {
+                for (int x = 0; x < WIDTH; x++) {
+                    const uint8_t mean = static_cast<uint8_t>(sums[static_cast<size_t>(y) * WIDTH + x] / (shrink * shrink));
+                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(display::_blend(0x0000, 0xFFFF, mean),
+                                                    fake::lcd.frame[screen_index(x, y)], text);
+                }
+            }
+        }
+    }
+}
+
+void test_shrunk_text_is_its_share_of_the_full_size_rounded_up() {
+    const char* const text = "MOTOR_NO_REPLY";
+    const int full = display::_text_width(text);
+    for (int shrink : {1, 2, 3, 5}) {
+        TEST_ASSERT_EQUAL((full + shrink - 1) / shrink, display::_text_width(text, shrink));
+    }
+    init_display();
+    for (int shrink : {0, -1}) {  // not a size
+        TEST_ASSERT_STATUS(Status::DRAW, display::_draw_text(display::_voltage, text, Anchor::CENTER, 0xFFFF, shrink));
+    }
+    TEST_ASSERT_TRUE(screen_is(0x0000));
+}
 
 void test_text_is_clipped_to_the_screen() {
     init_display();
-    std::string long_text(80, 'W');
+    std::string long_text(31, 'W');  // the longest text drawn, about twice the screen's width
     TEST_ASSERT_STATUS(Status::OK, display::_draw_text(display::_voltage, long_text.c_str(), Anchor::CENTER, 0xFFFF));
     const display::Rect rect = display::_voltage.rect;
     TEST_ASSERT_EQUAL(0, rect.x);
@@ -490,6 +691,37 @@ void test_blending_mixes_each_color_channel_by_coverage() {
     // The channels don't bleed into each other
     TEST_ASSERT_EQUAL_HEX16(0xF800, display::_blend(0xF800, 0xF800, 77));
     TEST_ASSERT_EQUAL_HEX16(0x07E0, display::_blend(0x07E0, 0x07E0, 200));
+}
+
+void test_a_voltage_or_state_too_long_to_draw_whole_isnt_drawn() {
+    // Not cut short into some other number or name. The bus refuses both first, so only a direct call gets here
+    init_display();
+    const float huge = 1e30f;
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_voltage(&huge));
+    TEST_ASSERT_FALSE(display::_voltage.shown);
+    TEST_ASSERT_EQUAL(1, count_logs('E', "too long to draw"));
+    const float longest = -999.9f;  // the most the bus takes
+    TEST_ASSERT_STATUS(Status::OK, display::draw_voltage(&longest));
+
+    const std::string state(display::ERROR_CODE_CHARS + 1, 'A');
+    TEST_ASSERT_STATUS(Status::DRAW, display::draw_error_code("MOTOR_NO_REPLY", state.c_str()));
+    TEST_ASSERT_EQUAL(1, count_logs('E', "State AAAA"));
+    const std::string longest_state(display::ERROR_CODE_CHARS, 'A');
+    TEST_ASSERT_STATUS(Status::OK, display::draw_error_code("MOTOR_NO_REPLY", longest_state.c_str()));
+}
+
+void test_text_and_glyphs_at_no_size_are_never_measured_or_drawn() {
+    // Without the check, a shrink of 0 divides by zero and its loops never end
+    init_display();
+    TEST_ASSERT_EQUAL(0, display::_text_width(nullptr));
+    TEST_ASSERT_EQUAL(0, display::_text_width("AB", 0));
+    const FontGlyph& glyph = display::_glyph('W');
+    TEST_ASSERT_EQUAL(0, display::_mean_coverage(glyph, 0, 0, 0));
+    for (int shrink : {0, -1}) {
+        display::_draw_glyph(glyph, 100, 100, 0xFFFF, shrink);
+    }
+    TEST_ASSERT_EQUAL(2, count_logs('E', "Glyph not drawn"));
+    TEST_ASSERT_TRUE(screen_is(0x0000));
 }
 
 void test_the_font_has_every_printable_ascii_glyph_packed_in_its_bitmap() {
@@ -565,8 +797,10 @@ int main() {
     RUN_TEST(test_init_carries_on_when_the_backlight_fails);
     RUN_TEST(test_buffers_hold_a_decoded_screen_and_a_1_mb_file);
     RUN_TEST(test_show_image_draws_a_screen_sized_image_pixel_for_pixel);
+    RUN_TEST(test_the_picture_is_turned_180_degrees_in_the_frame_buffer);
     RUN_TEST(test_show_image_replaces_the_last_image);
     RUN_TEST(test_a_missing_image_is_nofile_and_leaves_the_screen_as_it_was);
+    RUN_TEST(test_a_file_name_too_long_for_the_path_is_nofile_and_leaves_the_screen_as_it_was);
     RUN_TEST(test_without_an_sd_card_every_image_is_nofile);
     RUN_TEST(test_an_empty_or_unreadable_file_is_draw);
     RUN_TEST(test_a_file_up_to_1_mb_is_read_and_a_bigger_one_is_draw);
@@ -576,6 +810,7 @@ int main() {
     RUN_TEST(test_other_sizes_are_scaled_to_the_screen_by_nearest_pixel);
     RUN_TEST(test_a_greyscale_image_draws_as_its_greys);
     RUN_TEST(test_scaling_without_the_memory_for_it_is_draw_and_leaves_the_screen);
+    RUN_TEST(test_an_image_too_big_for_32_bits_to_hold_is_draw_without_asking_for_memory);
     RUN_TEST(test_a_flush_failure_is_draw);
     RUN_TEST(test_clear_fills_the_screen_with_black_and_removes_the_text);
     RUN_TEST(test_timer_is_mm_ss_then_h_mm_ss_past_an_hour);
@@ -585,6 +820,14 @@ int main() {
     RUN_TEST(test_voltage_is_battery_volts_to_a_tenth_in_white_in_the_middle);
     RUN_TEST(test_voltage_dash_erases_it_and_erasing_nothing_draws_nothing);
     RUN_TEST(test_timer_and_voltage_each_keep_to_their_own_place);
+    RUN_TEST(test_error_code_and_state_are_black_and_stay_in_the_abort_images_blank_area);
+    RUN_TEST(test_error_code_without_a_name_or_state_is_refused);
+    RUN_TEST(test_text_longer_than_the_voltage_lines_31_characters_isnt_drawn);
+    RUN_TEST(test_a_voltage_or_state_too_long_to_draw_whole_isnt_drawn);
+    RUN_TEST(test_text_and_glyphs_at_no_size_are_never_measured_or_drawn);
+    RUN_TEST(test_redrawing_the_error_code_restores_the_image_under_the_old_one_and_an_image_removes_it);
+    RUN_TEST(test_shrunk_text_is_each_block_of_the_full_size_texts_pixels_averaged);
+    RUN_TEST(test_shrunk_text_is_its_share_of_the_full_size_rounded_up);
     RUN_TEST(test_text_is_clipped_to_the_screen);
     RUN_TEST(test_characters_outside_the_font_draw_as_a_question_mark);
     RUN_TEST(test_blending_mixes_each_color_channel_by_coverage);

@@ -4,10 +4,10 @@ The main board's STM32 (`STM32 Code/src/screens.cpp`) commands the two Waveshare
 
 ## Link
 
-- **Bus:** one half-duplex RS485 pair. The main board's THVD1439 is Y-split to both screens (J15, J16). The MCU drives its DE from USART2's hardware DE (PD4). The screens' transceivers switch direction by themselves.
+- **Bus:** one half-duplex RS485 pair. The main board's THVD1439 is Y-split to both screens (J15, J16). The MCU drives its DE from USART2's hardware DE (PD4). Until then the main board's R19 holds DE low, so it listens. The screens' transceivers switch direction by themselves.
 - **UART:** 115200 baud, 8N1.
 - **Who talks:** the MCU is the only master. A screen only transmits to reply to a command addressed to it, so the two screens never talk over each other. The MCU waits for each reply (or its timeout) before sending the next command.
-- **Termination:** each screen has its own 120 Ohm terminator, and the screens are the two ends of the bus. So the main board's R27 (120 Ohm across A-B, at the Y-split) should be DNP. See `STM32 Code/PINOUT.md`.
+- **Termination:** each screen has its own 120 Ohm terminator, and the screens are the two ends of the bus. So the main board's R27 (120 Ohm across A-B, at the Y-split) should be DNP. See `STM32 Code/PINOUT.md`. Both screens must be plugged in whenever the bus is used, in tests too: with one unplugged, the bus has only one terminator.
 
 ## Frames
 
@@ -28,23 +28,26 @@ reply:    <A,SEQ,STATUS[,VALUE...]*CK\n
 | `CK` | Two uppercase hex digits: the XOR of every byte after the `>`/`<` and before the `*`. |
 
 - Lines end in `\n`. A screen ignores `\r`.
+- A frame is at most 96 characters before its `\n` (`LINE_CHARS`, `Smart Screen Code/src/bus.cpp`). A screen ignores a longer line whole. The MCU's frames are at most 72.
 - A screen ignores any line that isn't for its address, has a bad checksum, or doesn't parse. It sends no reply to these. The MCU then times out and retries.
-- If a screen gets the same `SEQ` twice in a row, the MCU missed the first reply. The screen sends the same reply again, without running the command again.
-- File names are relative to the SD card's `images/` and `audio/` folders. They have no commas, `*` or spaces.
+- If a screen gets the same `SEQ` and the same command twice in a row, the MCU missed the first reply. The screen sends the same reply again, without running the command again. The command must match too, so a restarted MCU counting `SEQ` up from the start doesn't get an old reply.
+- File names are relative to the SD card's `images/` and `audio/` folders. They have no commas, `*` or spaces. A screen takes a name of 1 to 63 characters that doesn't start with `.` and has no `/` or `\`, so it can't leave its folder. Anything else is `ERR,BADCMD`.
+- A command has at most 4 arguments. More is `ERR,BADCMD`.
 
 ## Commands
 
 | Command | Arguments | What the screen does | Reply |
 |---|---|---|---|
 | `PING` | none | Nothing. Used at startup to find each screen. | `OK` |
-| `IMG` | `FILE` (e.g. `StartUp.jpg`) | Draws `images/FILE` fullscreen, scaled to the screen. This clears any timer or voltage drawn over the last image. | `OK` once drawn. `ERR,NOFILE` if the file isn't there. `ERR,DRAW` if it won't decode or draw. |
-| `CLR` | none | Fills the screen with black. This clears the image and any timer or voltage. | `OK` |
-| `TMR` | `SECONDS` (whole seconds) | Draws the CPR timer in the bottom-right corner over the current image: `MM:SS`, or `H:MM:SS` past an hour. Black text about 1/8 of the screen's height, inset 1/30 of the height from the corner. The image is restored under the old text. | `OK` |
-| `VLT` | `VOLTS` (e.g. `24.3`), or `-` | Draws `Battery: 24.3 V` in white in the middle of the black screen (`CLR`). `-` erases it. | `OK` |
-| `AUD` | `FILE`, `REPEAT_MS` | Plays `audio/FILE` on loop from the start (even if it was already playing), with `REPEAT_MS` of silence between repeats. `0` means no gap. | `OK,LENGTH_MS`, the length of one play of the file without the gap. `ERR,NOFILE` or `ERR,AUDIO`. |
+| `IMG` | `FILE` (e.g. `StartUp.jpg`) | Draws `images/FILE` fullscreen, scaled to the screen. This clears any text drawn over the last image. | `OK` once drawn. `ERR,NOFILE` if the file isn't there. `ERR,DRAW` if it won't decode or draw. |
+| `CLR` | none | Fills the screen with black. This clears the image and any text. | `OK`, or `ERR,DRAW` |
+| `TMR` | `SECONDS` (whole seconds, 0 to 4294967295) | Draws the CPR timer in the bottom-right corner over the current image: `MM:SS`, or `H:MM:SS` past an hour. Black text about 1/8 of the screen's height, inset 1/30 of the height from the corner. The image is restored under the old text. | `OK`, or `ERR,DRAW` |
+| `VLT` | `VOLTS` (e.g. `24.3`, strictly between -1000 and 1000), or `-` | Draws `Battery: 24.3 V` in white in the middle of the black screen (`CLR`). `-` erases it. | `OK`, or `ERR,DRAW` |
+| `CODE` | `NAME` (e.g. `MOTOR_NO_REPLY`) and `STATE` (e.g. `ZEROING`), each 1 to 24 of `A-Z`, `0-9` and `_` | Draws the name of the error that caused an abort over `abort.jpg`, in black at half the timer's size, centered under the image's "DEVICE ERROR". Under it goes `in STATE`, the state machine's state when it happened, at a third of the timer's size. | `OK`, or `ERR,DRAW` |
+| `AUD` | `FILE`, `REPEAT_MS` (0 to 600000, 10 minutes) | Plays `audio/FILE` on loop from the start (even if it was already playing), with `REPEAT_MS` of silence between repeats. `0` means no gap. | `OK,LENGTH_MS`, the length of one play of the file without the gap. `ERR,NOFILE` or `ERR,AUDIO`. |
 | `AUDSTOP` | none | Stops the audio prompt. | `OK` |
 
-A reply comes once the command has finished: after `IMG` it comes once the image is on the screen. Anything else wrong gets the reply `ERR,BADCMD`.
+A reply comes once the command has finished: after `IMG` it comes once the image is on the screen. An unknown command, the wrong number of arguments, or an argument outside its limits above gets the reply `ERR,BADCMD`.
 
 ## Timing and errors (MCU side)
 
@@ -52,7 +55,11 @@ A reply comes once the command has finished: after `IMG` it comes once the image
 - `audio_finished()` times each prompt from the `LENGTH_MS` the screens reply with, the same way the Pi timed it from the `.wav` file's length.
 - What the state machine sees (`HMI::check_screens()`, every tick):
   - `ERR,NOFILE` to `IMG` is `ERROR_UNKNOWN_IMAGE`, which is fatal, as on the Pi.
-  - Every other failure is `ERROR_SCREEN_FAILURE`, which aborts: any other `ERR`, no valid reply after every attempt, or the command queue overflowing.
+  - Every other failure aborts:
+    - No valid reply after every attempt: `ERROR_SCREEN1_NO_REPLY` or `ERROR_SCREEN2_NO_REPLY`.
+    - `ERR,BADCMD`: `ERROR_SCREEN_BAD_COMMAND`.
+    - Any other `ERR` to `AUD` or `AUDSTOP`: `ERROR_SCREEN_AUDIO_FAILED`. To anything else: `ERROR_SCREEN_DRAW_FAILED`.
+    - The command queue overflowing: `ERROR_SCREEN_QUEUE_FULL`.
 - At startup, `HMI::init_HMI()` pings both screens until they answer or `BOOT_TIMEOUT_MS` passes, since the screens take longer to boot than the MCU.
 
 ## Example

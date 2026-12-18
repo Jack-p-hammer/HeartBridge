@@ -13,13 +13,21 @@ namespace {
 constexpr uint32_t BAUD = 115200;
 constexpr uint32_t REPLY_TIMEOUT_MS = 500;  // from sending a command to giving up on its reply. IMG replies once drawn
 constexpr int SEND_ATTEMPTS = 3;  // tries at each command before it fails
-constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for both screens to answer a ping. TODO: Measure the screens' boot time
+constexpr uint32_t BOOT_TIMEOUT_MS = 10000;  // init()'s wait for the screens in use to answer a ping. TODO: Measure the screens' boot time
+constexpr uint32_t BOOT_POLL_US = 100;  // init()'s wait between updates while it pings
+constexpr uint32_t BOOT_POLLS = BOOT_TIMEOUT_MS * 1000 / BOOT_POLL_US + 1;  // more than BOOT_TIMEOUT_MS allows
 constexpr size_t QUEUE_LENGTH = 16;  // commands waiting to go out
 constexpr size_t BODY_CHARS = 48;  // longest command body, e.g. "AUD,kneelFailure.wav,1000"
 constexpr size_t LINE_CHARS = 72;  // longest frame, the body plus ">A,SEQ," and "*CK\n"
+static_assert(sizeof(">255,255,") - 1 + (BODY_CHARS - 1) + sizeof("*FF\n") <= LINE_CHARS,
+              "_send_head()'s frame must fit, whatever the address, SEQ and body");
+// update() reads no more than the UART's receive buffer holds a call. The rest waits for the next call
+constexpr size_t RX_CHARS_PER_UPDATE = SERIAL_RX_BUFFER_SIZE;
 // Driver enable assertion and deassertion times around each frame, in 1/16ths of a bit (USART_CR1 DEAT/DEDT), so the
 // transceiver is driving before the first bit and until after the last
 constexpr uint32_t DE_GUARD_SIXTEENTHS = 8;
+constexpr ErrorCode NO_REPLY_ERRORS[SCREEN_COUNT] = {ErrorCode::ERROR_SCREEN1_NO_REPLY,
+                                                     ErrorCode::ERROR_SCREEN2_NO_REPLY};  // by address - 1
 
 struct Command {
     uint8_t address;  // 1 or 2
@@ -46,22 +54,35 @@ size_t _rx_length = 0;
 bool _rx_overflow = false;  // the line ran past LINE_CHARS, so it's dropped when it ends
 
 ErrorCode _last_error = ErrorCode::NORMAL_OPERATION;  // first error since get_last_error(), see there
+bool _in_use[SCREEN_COUNT] = {true, true};  // the screens init() and send_to_all() use, see use_only()
 bool _screen_answered[SCREEN_COUNT] = {false, false};  // any valid reply since init(), for init()'s pings
 AudioReply _audio_replies[SCREEN_COUNT];
 
 
-// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md
+// Whether every screen in use has answered since init()
+bool _all_answered() {
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        if (_in_use[index] && !_screen_answered[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+
+// The XOR of every byte from start up to end, see SCREEN_PROTOCOL.md. A frame is no longer than LINE_CHARS, so
+// nothing past that is counted
 uint8_t _checksum(const char* start, const char* end) {
     uint8_t checksum = 0;
-    for (const char* c = start; c < end; c++) {
-        checksum ^= static_cast<uint8_t>(*c);
+    for (size_t i = 0; i < LINE_CHARS && start + i < end; i++) {
+        checksum ^= static_cast<uint8_t>(start[i]);
     }
     return checksum;
 }
 
 
 // Latch an error for get_last_error(), keeping the first since it was last read, unless a fatal
-// ERROR_UNKNOWN_IMAGE comes after an ERROR_SCREEN_FAILURE: then the fatal one, so it isn't hidden
+// ERROR_UNKNOWN_IMAGE comes after another: then the fatal one, so it isn't hidden
 void _fail(ErrorCode error) {
     if (_last_error == ErrorCode::NORMAL_OPERATION || error == ErrorCode::ERROR_UNKNOWN_IMAGE) {
         _last_error = error;
@@ -69,8 +90,29 @@ void _fail(ErrorCode error) {
 }
 
 
+// The error for a command a screen replied ERR to, from the reply's reason (SCREEN_PROTOCOL.md)
+ErrorCode _reply_error(CommandKind kind, const char* reason) {
+    if (strcmp(reason, "BADCMD") == 0) {
+        return ErrorCode::ERROR_SCREEN_BAD_COMMAND;
+    }
+    if (kind == CommandKind::AUD || kind == CommandKind::AUDSTOP) {
+        return ErrorCode::ERROR_SCREEN_AUDIO_FAILED;
+    }
+    // An image the screen doesn't have is fatal, like an image file missing on the Pi. Anything else aborts
+    if (kind == CommandKind::IMG && strcmp(reason, "NOFILE") == 0) {
+        return ErrorCode::ERROR_UNKNOWN_IMAGE;
+    }
+    return ErrorCode::ERROR_SCREEN_DRAW_FAILED;
+}
+
+
 // Queue one command. Returns false if the queue is full
 bool _enqueue(uint8_t address, CommandKind kind, const char* body) {
+    if (address < 1 || address > SCREEN_COUNT || body == nullptr) {
+        LOG_ERROR("No screen at address %u, or no command for it: not queued", (unsigned)address);
+        _fail(ErrorCode::INTERNAL_ERROR);  // latched, since the callers know the queue has room
+        return false;
+    }
     if (_queue_count == QUEUE_LENGTH) {
         return false;
     }
@@ -99,9 +141,10 @@ void _pop() {
 void _send_head() {
     const Command& command = _queue[_queue_head];
     char line[LINE_CHARS];
+    // Both always fit, see LINE_CHARS
     const int length = snprintf(line, sizeof(line), ">%u,%u,%s", command.address, _seq, command.body);
     const uint8_t checksum = _checksum(line + 1, line + length);
-    snprintf(line + length, sizeof(line) - length, "*%02X\n", checksum);
+    (void)snprintf(line + length, sizeof(line) - length, "*%02X\n", checksum);
     _serial.write(line);
     _attempts++;
     _sent_ms = millis();
@@ -141,9 +184,7 @@ void _handle_line(char* line) {
     } else {
         const char* reason = fields != nullptr ? fields : "";
         LOG_ERROR("Screen %ld failed \"%s\": %s", address, command.body, reason);
-        // An image the screen doesn't have is fatal, like an image file missing on the Pi. Anything else aborts
-        const bool unknown_image = command.kind == CommandKind::IMG && strcmp(reason, "NOFILE") == 0;
-        _fail(unknown_image ? ErrorCode::ERROR_UNKNOWN_IMAGE : ErrorCode::ERROR_SCREEN_FAILURE);
+        _fail(_reply_error(command.kind, reason));
     }
     _pop();
 }
@@ -162,32 +203,77 @@ void _init_serial() {
 }  // namespace
 
 
+ErrorCode use_only(int address) {
+    if (address < 0 || address > SCREEN_COUNT) {
+        LOG_ERROR("No screen %d: use_only() takes 1, 2, or 0 for both", address);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        _in_use[index] = address == 0 || index == address - 1;
+    }
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+bool in_use(int index) {
+    return index >= 0 && index < SCREEN_COUNT && _in_use[index];
+}
+
+
+int count_in_use() {
+    int count = 0;
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        count += _in_use[index] ? 1 : 0;
+    }
+    return count;
+}
+
+
 ErrorCode init() {
     LOG_DEBUG("Initializing screens...");
+    if (count_in_use() == 0) {
+        LOG_ERROR("No screen in use");  // use_only() never leaves none: memory corrupted
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    for (int index = 0; index < SCREEN_COUNT; index++) {
+        if (!_in_use[index]) {
+            LOG_WARNING("Screen %d not in use (screens::use_only())", index + 1);
+        }
+    }
     _init_serial();
 
-    // One ping at a time, taking turns between the screens that haven't answered, so one that's still booting doesn't
-    // hold up the other
+    // One ping at a time, taking turns between the screens in use that haven't answered, so one that's still booting
+    // doesn't hold up the other
     const uint32_t start_ms = millis();
     int last_pinged = SCREEN_COUNT - 1;
-    while (!(_screen_answered[0] && _screen_answered[1]) && millis() - start_ms < BOOT_TIMEOUT_MS) {
+    for (uint32_t poll = 0; poll < BOOT_POLLS && !_all_answered() && millis() - start_ms < BOOT_TIMEOUT_MS; poll++) {
         if (_queue_count == 0) {
             int index = (last_pinged + 1) % SCREEN_COUNT;
-            if (_screen_answered[index]) {
+            if (_screen_answered[index] || !_in_use[index]) {
                 index = last_pinged;
             }
-            _enqueue(index + 1, CommandKind::PING, "PING");
+            (void)_enqueue(index + 1, CommandKind::PING, "PING");  // the queue is empty
             last_pinged = index;
         }
         update();
+        // A ping that went unanswered while the screens booted isn't an error, so a timeout is dropped. Any other
+        // error (an ERR reply) is returned. An update() latches one error at most, so it's checked after each
+        bool timed_out = false;
+        for (ErrorCode no_reply : NO_REPLY_ERRORS) {
+            timed_out = timed_out || _last_error == no_reply;
+        }
+        if (timed_out) {
+            _last_error = ErrorCode::NORMAL_OPERATION;
+        } else if (_last_error != ErrorCode::NORMAL_OPERATION) {
+            return get_last_error();
+        }
+        delayMicroseconds(BOOT_POLL_US);
     }
-    // Pings that went unanswered while the screens booted aren't errors
-    _last_error = ErrorCode::NORMAL_OPERATION;
 
     for (int index = 0; index < SCREEN_COUNT; index++) {
-        if (!_screen_answered[index]) {
+        if (_in_use[index] && !_screen_answered[index]) {
             LOG_ERROR("Screen %d didn't answer within %lu ms", index + 1, (unsigned long)BOOT_TIMEOUT_MS);
-            return ErrorCode::ERROR_INIT_FAILURE;
+            return NO_REPLY_ERRORS[index];
         }
     }
     LOG_INFO("Screens initialized");
@@ -196,12 +282,23 @@ ErrorCode init() {
 
 
 ErrorCode send_to_all(CommandKind kind, const char* body) {
-    if (_queue_count + SCREEN_COUNT > QUEUE_LENGTH) {
+    if (body == nullptr) {
+        LOG_ERROR("No screen command to send");
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    const int in_use_count = count_in_use();
+    if (in_use_count == 0) {
+        LOG_ERROR("No screen in use, \"%s\" not sent", body);  // use_only() never leaves none: memory corrupted
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    if (_queue_count + in_use_count > QUEUE_LENGTH) {
         LOG_ERROR("Screen command queue full, \"%s\" not sent", body);
-        return ErrorCode::ERROR_SCREEN_FAILURE;
+        return ErrorCode::ERROR_SCREEN_QUEUE_FULL;
     }
     for (int index = 0; index < SCREEN_COUNT; index++) {
-        _enqueue(index + 1, kind, body);
+        if (_in_use[index]) {
+            (void)_enqueue(index + 1, kind, body);  // there's room, checked above
+        }
     }
     return ErrorCode::NORMAL_OPERATION;
 }
@@ -209,7 +306,7 @@ ErrorCode send_to_all(CommandKind kind, const char* body) {
 
 void update() {
     // Read whatever has come in, a line at a time
-    while (_serial.available() > 0) {
+    for (size_t i = 0; i < RX_CHARS_PER_UPDATE && _serial.available() > 0; i++) {
         const char c = static_cast<char>(_serial.read());
         if (c == '\r') {
             continue;
@@ -238,7 +335,7 @@ void update() {
         } else {
             LOG_ERROR("Screen %u didn't reply to \"%s\" after %d attempts", command.address, command.body,
                       SEND_ATTEMPTS);
-            _fail(ErrorCode::ERROR_SCREEN_FAILURE);
+            _fail(NO_REPLY_ERRORS[command.address - 1]);
             _pop();
         }
     }
@@ -261,6 +358,10 @@ ErrorCode get_last_error() {
 
 
 AudioReply get_audio_reply(int index) {
+    if (index < 0 || index >= SCREEN_COUNT) {
+        LOG_ERROR("No screen at index %d, its audio not replied", index);
+        return AudioReply();
+    }
     return _audio_replies[index];
 }
 

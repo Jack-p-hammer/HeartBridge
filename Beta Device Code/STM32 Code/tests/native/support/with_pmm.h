@@ -118,8 +118,16 @@ inline ErrorCode init_pmm() {
     return pmm::init(i2c3_bus);
 }
 
-// pmm::init() at power-up, finding the PMM, so it's polling
+// Run the PMM's polling until its flash settings are checked (written if WRITE_CONFIG), so it's polling
+inline void run_pmm_until_ready() {
+    for (int ms = 0; ms < 60000 && !pmm::ready(); ms++) {
+        run_pmm_ms(1);
+    }
+    TEST_ASSERT_TRUE(pmm::ready());
+}
+
+// pmm::init() at power-up, finding the PMM, then its flash settings checked, so it's polling
 inline void init_pmm_ready() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_pmm());
-    TEST_ASSERT_TRUE(pmm::ready());
+    run_pmm_until_ready();
 }

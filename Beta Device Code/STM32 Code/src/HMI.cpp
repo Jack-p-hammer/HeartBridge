@@ -2,6 +2,7 @@
 #include "HMI.h"
 
 #include <math.h>
+#include <string.h>
 #include "debug_print.h"
 #include "pins.h"
 #include "screens.h"
@@ -18,10 +19,11 @@ constexpr uint32_t LASER_TIMER_CHANNEL = 1;
 constexpr uint32_t BUTTON_LOCKOUT_MS = 1000;
 
 // The prompt .wav files end in silence, so audio_finished() reports a prompt finished this long before its file ends.
-// Measured below -50 dBFS (2026-11-18): 0.85 to 0.89 s for most prompts, so this is the shortest waited-on one
-// (unfoldExpose.wav, 0.846 s) rounded down. Exceptions: kneelFailure.wav has only 0.32 s (not waited on, so it'd be
-// reported ~0.53 s early). Re-measure if the audio files change
-constexpr uint32_t AUDIO_TRAILING_SILENCE_MS = 840;
+// Measured below -50 dBFS (2026-12-16): 0.10 to 0.26 s. This is the shortest waited-on one (kneelFailure.wav, 0.100 s)
+// rounded down, so the others are reported up to 0.16 s late. test_06_hmi re-measures the files
+constexpr uint32_t AUDIO_TRAILING_SILENCE_MS = 100;
+// The longest repeat delay set_audio() sends: the most the screens take (their audio.h's MAX_REPEAT_MS)
+constexpr float AUDIO_MAX_REPEAT_DELAY_SEC = 600.0f;
 
 const char* const IMAGE_FILES[] = {
 #define X(name, file) file,
@@ -34,6 +36,13 @@ const char* const AUDIO_PROMPT_FILES[] = {
     AUDIO_PROMPT_LIST(X)
 #undef X
 };
+constexpr int IMAGE_COUNT = sizeof(IMAGE_FILES) / sizeof(IMAGE_FILES[0]);
+constexpr int AUDIO_PROMPT_COUNT = sizeof(AUDIO_PROMPT_FILES) / sizeof(AUDIO_PROMPT_FILES[0]);
+constexpr size_t BODY_CHARS = 48;  // a command body's buffer, as screens.cpp's: at most 47 characters and the '\0'
+// draw_timer()'s body always fits: the most seconds a uint32_t holds
+static_assert(sizeof("TMR,4294967295") <= BODY_CHARS, "draw_timer()'s body must fit");
+
+constexpr char ERROR_NAME_PREFIX[] = "ERROR_";  // left out on the screens, where "DEVICE ERROR" already says it
 
 HardwareTimer _laser_timer(TIM15);
 
@@ -73,6 +82,16 @@ std::pair<bool, bool> _button_released(uint32_t pin, bool was_held) {
     return {held, released};
 }
 
+// Send a command body that snprintf() returned length for to the screens in use. Refused whole if snprintf() failed or
+// cut it short, so no screen gets a wrong value
+ErrorCode _send(screens::CommandKind kind, const char* body, int length) {
+    if (length < 0 || static_cast<size_t>(length) >= BODY_CHARS) {
+        LOG_ERROR("Screen command too long or unformattable, not sent: \"%s\"", body);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    return screens::send_to_all(kind, body);
+}
+
 }  // namespace
 
 
@@ -108,9 +127,14 @@ ErrorCode check_screens() {
 
 
 ErrorCode set_image(Image image) {
-    char body[48];
-    snprintf(body, sizeof(body), "IMG,%s", IMAGE_FILES[static_cast<int>(image)]);
-    return screens::send_to_all(screens::CommandKind::IMG, body);
+    const int index = static_cast<int>(image);
+    if (index < 0 || index >= IMAGE_COUNT) {
+        LOG_ERROR("No image %d", index);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    char body[BODY_CHARS];
+    const int length = snprintf(body, sizeof(body), "IMG,%s", IMAGE_FILES[index]);
+    return _send(screens::CommandKind::IMG, body, length);
 }
 
 
@@ -120,13 +144,16 @@ ErrorCode clear_screen() {
 
 
 ErrorCode draw_voltage(std::optional<float> voltage_v) {
-    char body[24];
-    if (voltage_v) {
-        snprintf(body, sizeof(body), "VLT,%.1f", *voltage_v);
-    } else {
-        snprintf(body, sizeof(body), "VLT,-");
+    if (!voltage_v) {
+        return screens::send_to_all(screens::CommandKind::VLT, "VLT,-");
     }
-    return screens::send_to_all(screens::CommandKind::VLT, body);
+    if (!isfinite(*voltage_v)) {
+        LOG_ERROR("Voltage %f not drawn: not a number", static_cast<double>(*voltage_v));
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    char body[BODY_CHARS];
+    const int length = snprintf(body, sizeof(body), "VLT,%.1f", static_cast<double>(*voltage_v));
+    return _send(screens::CommandKind::VLT, body, length);
 }
 
 
@@ -137,19 +164,40 @@ ErrorCode stop_audio() {
 
 
 ErrorCode draw_timer(uint32_t elapsed_sec) {
-    char body[24];
-    snprintf(body, sizeof(body), "TMR,%lu", (unsigned long)elapsed_sec);
+    char body[BODY_CHARS];
+    (void)snprintf(body, sizeof(body), "TMR,%lu", (unsigned long)elapsed_sec);  // always fits, see BODY_CHARS
     return screens::send_to_all(screens::CommandKind::TMR, body);
 }
 
 
+ErrorCode draw_error_code(ErrorCode error, CPRState state) {
+    const char* name = error_name(error);
+    if (strncmp(name, ERROR_NAME_PREFIX, strlen(ERROR_NAME_PREFIX)) == 0) {
+        name += strlen(ERROR_NAME_PREFIX);
+    }
+    char body[BODY_CHARS];
+    const int length = snprintf(body, sizeof(body), "CODE,%s,%s", name, state_name(state));
+    return _send(screens::CommandKind::CODE, body, length);
+}
+
+
 ErrorCode set_audio(AudioPrompt prompt, float repeat_delay_sec) {
+    if (repeat_delay_sec > AUDIO_MAX_REPEAT_DELAY_SEC) {
+        LOG_ERROR("Audio prompt repeat delay %f s is past the screens' %f s", static_cast<double>(repeat_delay_sec),
+                  static_cast<double>(AUDIO_MAX_REPEAT_DELAY_SEC));
+        return ErrorCode::INTERNAL_ERROR;
+    }
     // Written so NaN counts as no delay
     const uint32_t repeat_delay_ms = repeat_delay_sec > 0.0f ? static_cast<uint32_t>(lroundf(repeat_delay_sec * 1000.0f)) : 0;
-    char body[48];
-    snprintf(body, sizeof(body), "AUD,%s,%lu", AUDIO_PROMPT_FILES[static_cast<int>(prompt)],
-             (unsigned long)repeat_delay_ms);
-    const ErrorCode error = screens::send_to_all(screens::CommandKind::AUD, body);
+    const int index = static_cast<int>(prompt);
+    if (index < 0 || index >= AUDIO_PROMPT_COUNT) {
+        LOG_ERROR("No audio prompt %d", index);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    char body[BODY_CHARS];
+    const int length = snprintf(body, sizeof(body), "AUD,%s,%lu", AUDIO_PROMPT_FILES[index],
+                                (unsigned long)repeat_delay_ms);
+    const ErrorCode error = _send(screens::CommandKind::AUD, body, length);
     if (error == ErrorCode::NORMAL_OPERATION) {
         _audio_playing = true;
     }
@@ -174,6 +222,9 @@ ErrorCode enable_lasers() {
 
 ErrorCode disable_lasers() {
     _laser_timer.pause();
+    // The core's setPWM() only hands the pin back to the timer when the channel isn't already in PWM mode, so mark it
+    // disabled (NC leaves the pin alone). Without this, enable_lasers() restarts the timer with the pin still a GPIO
+    _laser_timer.setMode(LASER_TIMER_CHANNEL, TIMER_OUTPUT_DISABLED, NC);
     // Hold the pin low rather than rely on how the timer leaves it once PWM stops. enable_lasers() restarts PWM
     pinMode(LASER_PIN, OUTPUT);
     digitalWrite(LASER_PIN, LOW);
@@ -185,8 +236,11 @@ bool audio_finished() {
     if (!_audio_playing) {
         return true;
     }
-    // Finished once the speech has played on every screen. A screen that hasn't replied yet hasn't started
+    // Finished once the speech has played on every screen in use. A screen that hasn't replied yet hasn't started
     for (int index = 0; index < screens::SCREEN_COUNT; index++) {
+        if (!screens::in_use(index)) {
+            continue;
+        }
         const screens::AudioReply reply = screens::get_audio_reply(index);
         if (!reply.replied) {
             return false;

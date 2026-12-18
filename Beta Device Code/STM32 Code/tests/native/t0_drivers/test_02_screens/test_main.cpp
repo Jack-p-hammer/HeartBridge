@@ -4,6 +4,8 @@
 // pygame, so there's no Pi test to port. What the Pi's display tests checked from HMI.py's side is in test_06_hmi
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
+#include <climits>
+
 #include "with_screens.h"
 
 using screens::CommandKind;
@@ -139,7 +141,7 @@ void test_an_unanswered_command_is_retried_then_fails() {
     run_screens_ms((screens::SEND_ATTEMPTS - 1) * (screens::REPLY_TIMEOUT_MS + 1));
     TEST_ASSERT_EQUAL(screens::SEND_ATTEMPTS, fake::smart_screens[0].received.size());
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, screens::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, screens::get_last_error());
     TEST_ASSERT_EQUAL(screens::SEND_ATTEMPTS - 1, count_logs("WARNING", "Screen 1 didn't reply to \"IMG,paused.jpg\""));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Screen 1 didn't reply to \"IMG,paused.jpg\" after 3 attempts"));
     // Then on to screen 2's
@@ -234,6 +236,22 @@ void test_an_overlong_line_is_dropped_whole() {
     TEST_ASSERT_EQUAL(1, screens::_queue_count);
 }
 
+void test_update_reads_no_more_than_the_uarts_256_character_buffer_a_call() {
+    // SERIAL_RX_BUFFER_SIZE (platformio.ini): what's left waits for the next call
+    init_both();
+    fake::screen_bus.responder = nullptr;
+    screens::send_to_all(CommandKind::CLR, "CLR");
+    screens::update();
+    const std::string reply = screen_frame('<', "1," + std::to_string(screens::_seq) + ",OK");
+    screen_bus_receive(std::string(300, 'x') + "\n" + reply + "\n");
+    screens::update();
+    TEST_ASSERT_EQUAL(300 - 256 + 1 + reply.size() + 1, fake::screen_bus.rx.size());
+    TEST_ASSERT_EQUAL(2, screens::_queue_count);
+    screens::update();
+    TEST_ASSERT_TRUE(fake::screen_bus.rx.empty());
+    TEST_ASSERT_EQUAL(1, screens::_queue_count);
+}
+
 void test_err_replies_map_to_error_codes() {
     const struct {
         CommandKind kind;
@@ -242,11 +260,14 @@ void test_err_replies_map_to_error_codes() {
         ErrorCode error;
     } cases[] = {
         {CommandKind::IMG, "IMG,missing.jpg", "ERR,NOFILE", ErrorCode::ERROR_UNKNOWN_IMAGE},  // fatal, as on the Pi
-        {CommandKind::IMG, "IMG,broken.jpg", "ERR,DRAW", ErrorCode::ERROR_SCREEN_FAILURE},
-        {CommandKind::AUD, "AUD,missing.wav,0", "ERR,NOFILE", ErrorCode::ERROR_SCREEN_FAILURE},
-        {CommandKind::AUD, "AUD,broken.wav,0", "ERR,AUDIO", ErrorCode::ERROR_SCREEN_FAILURE},
-        {CommandKind::TMR, "TMR,x", "ERR,BADCMD", ErrorCode::ERROR_SCREEN_FAILURE},
-        {CommandKind::CLR, "CLR", "ERR", ErrorCode::ERROR_SCREEN_FAILURE},  // no reason
+        {CommandKind::IMG, "IMG,broken.jpg", "ERR,DRAW", ErrorCode::ERROR_SCREEN_DRAW_FAILED},
+        {CommandKind::AUD, "AUD,missing.wav,0", "ERR,NOFILE", ErrorCode::ERROR_SCREEN_AUDIO_FAILED},
+        {CommandKind::AUD, "AUD,broken.wav,0", "ERR,AUDIO", ErrorCode::ERROR_SCREEN_AUDIO_FAILED},
+        {CommandKind::TMR, "TMR,x", "ERR,BADCMD", ErrorCode::ERROR_SCREEN_BAD_COMMAND},
+        {CommandKind::CLR, "CLR", "ERR", ErrorCode::ERROR_SCREEN_DRAW_FAILED},  // no reason
+        {CommandKind::AUDSTOP, "AUDSTOP", "ERR", ErrorCode::ERROR_SCREEN_AUDIO_FAILED},
+        {CommandKind::AUD, "AUD,x", "ERR,BADCMD", ErrorCode::ERROR_SCREEN_BAD_COMMAND},
+        {CommandKind::CODE, "CODE,A,B", "ERR,BADCMD", ErrorCode::ERROR_SCREEN_BAD_COMMAND},  // older firmware
     };
     for (const auto& test_case : cases) {
         setUp();
@@ -278,11 +299,11 @@ void test_the_first_error_is_kept_until_read_then_cleared() {
 
     screens::send_to_all(CommandKind::CLR, "CLR");
     run_screens_ms(10);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, screens::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_BAD_COMMAND, screens::get_last_error());
 }
 
 void test_a_missing_image_isnt_hidden_by_an_earlier_screen_failure() {
-    // ERROR_UNKNOWN_IMAGE is fatal and ERROR_SCREEN_FAILURE only aborts, so the fatal one is kept even when it comes
+    // ERROR_UNKNOWN_IMAGE is fatal and the others only abort, so the fatal one is kept even when it comes
     // second
     init_both();
     fake::smart_screens[0].status = [](const std::string& body) {
@@ -304,13 +325,13 @@ void test_a_full_queue_refuses_the_command_whole() {
     for (size_t i = 0; i < screens::QUEUE_LENGTH / screens::SCREEN_COUNT; i++) {
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::TMR, "TMR,1"));
     }
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, screens::send_to_all(CommandKind::CLR, "CLR"));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, screens::send_to_all(CommandKind::CLR, "CLR"));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Screen command queue full, \"CLR\" not sent"));
     TEST_ASSERT_EQUAL(screens::QUEUE_LENGTH, screens::_queue_count);
 
     // One slot free isn't room for both screens' copies
     screens::_queue_count--;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, screens::send_to_all(CommandKind::CLR, "CLR"));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, screens::send_to_all(CommandKind::CLR, "CLR"));
     TEST_ASSERT_EQUAL(screens::QUEUE_LENGTH - 1, screens::_queue_count);
 }
 
@@ -374,6 +395,32 @@ void test_an_aud_that_fails_never_counts_as_replied() {
 
 // --- init() ---
 
+void test_an_audio_reply_for_a_screen_that_isnt_there_is_never_replied() {
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::AUD, "AUD,startup.wav,0"));
+    run_screens_ms(20);
+    TEST_ASSERT_TRUE(screens::get_audio_reply(0).replied);
+    for (int index : {-1, screens::SCREEN_COUNT, INT_MAX}) {
+        TEST_ASSERT_FALSE(screens::get_audio_reply(index).replied);
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "No screen at index"));
+}
+
+void test_a_command_for_no_screen_or_with_no_body_isnt_queued_and_is_an_error() {
+    init_both();
+    for (uint8_t address : {uint8_t(0), uint8_t(screens::SCREEN_COUNT + 1), uint8_t(255)}) {
+        TEST_ASSERT_FALSE(screens::_enqueue(address, CommandKind::PING, "PING"));
+    }
+    TEST_ASSERT_FALSE(screens::_enqueue(1, CommandKind::PING, nullptr));
+    TEST_ASSERT_EQUAL(0, screens::_queue_count);
+    TEST_ASSERT_EQUAL(4, count_logs("ERROR", "not queued"));
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::get_last_error());
+
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::send_to_all(CommandKind::CLR, nullptr));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No screen command to send"));
+    TEST_ASSERT_EQUAL(0, screens::_queue_count);
+}
+
 void test_init_starts_usart2_with_hardware_de() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
 
@@ -389,12 +436,35 @@ void test_init_starts_usart2_with_hardware_de() {
     TEST_ASSERT_TRUE(fake_usart2.CR1 & USART_CR1_UE);
 }
 
+void test_the_checksum_counts_no_more_than_a_frames_72_characters() {
+    std::string line;
+    for (int i = 0; i < 200; i++) {
+        line += static_cast<char>('A' + i % 26);
+    }
+    uint8_t first_72 = 0;
+    for (int i = 0; i < 72; i++) {
+        first_72 ^= static_cast<uint8_t>(line[i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(first_72, screens::_checksum(line.data(), line.data() + line.size()));
+    TEST_ASSERT_EQUAL_HEX8(first_72, screens::_checksum(line.data(), line.data() + 72));
+    TEST_ASSERT_NOT_EQUAL(first_72, screens::_checksum(line.data(), line.data() + 71));
+}
+
 void test_init_pings_each_screen_once_when_both_answer() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
     TEST_ASSERT_EQUAL(1, fake::smart_screens[0].received.size());
     TEST_ASSERT_EQUAL(1, fake::smart_screens[1].received.size());
     TEST_ASSERT_EQUAL_STRING("PING", fake::smart_screens[0].received[0].c_str());
     TEST_ASSERT_EQUAL(1, count_logs("INFO", "Screens initialized"));
+}
+
+void test_init_gives_up_on_a_screen_even_if_the_clock_stops() {
+    // millis() stuck: init() still stops after BOOT_POLLS waits of BOOT_POLL_US, at least BOOT_TIMEOUT_MS in all
+    fake::smart_screens[0].answering = false;
+    const uint32_t start_us = fake::extra_us;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, screens::init());
+    TEST_ASSERT_EQUAL_UINT32(screens::BOOT_POLLS * screens::BOOT_POLL_US, fake::extra_us - start_us);
+    TEST_ASSERT_TRUE(screens::BOOT_POLLS * screens::BOOT_POLL_US >= screens::BOOT_TIMEOUT_MS * 1000);
 }
 
 void test_init_waits_for_a_slow_booting_screen_taking_turns_with_pings() {
@@ -438,16 +508,169 @@ void test_init_alternates_pings_between_screens_that_havent_answered() {
 void test_init_fails_when_a_screen_never_answers() {
     fake::smart_screens[1].answering = false;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_screens());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN2_NO_REPLY, init_screens());
     TEST_ASSERT_TRUE(fake::now_ms >= screens::BOOT_TIMEOUT_MS);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Screen 2 didn't answer within 10000 ms"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "Screen 1 didn't answer"));
     TEST_ASSERT_EQUAL(1, fake::smart_screens[0].received.size());  // only screen 2 pinged after the first round
 }
 
+void test_init_fails_when_a_screen_answers_its_ping_with_an_error() {
+    // A screen that answers counts as booted, but an ERR reply is still an error: init() returns it, not "initialized"
+    for (int index = 0; index < screens::SCREEN_COUNT; index++) {
+        setUp();
+        fake::smart_screens[index].status = [](const std::string&) { return std::string("ERR,BADCMD"); };
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_BAD_COMMAND, init_screens());
+        TEST_ASSERT_EQUAL(0, count_logs("INFO", "Screens initialized"));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::get_last_error());  // returned, not left latched
+    }
+}
+
+void test_an_error_reply_during_boot_isnt_hidden_by_earlier_ping_timeouts() {
+    // Screen 1's first pings go unanswered while it boots (dropped: a timeout), then it answers ERR
+    fake::smart_screens[0].answering = false;
+    fake::smart_screens[0].status = [](const std::string&) { return std::string("ERR,BADCMD"); };
+    fake::screen_bus.responder = [](const std::string& line) {
+        fake::smart_screens[0].answering = fake::now_ms >= 3000;
+        smart_screens_receive(line);
+    };
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_BAD_COMMAND, init_screens());
+    TEST_ASSERT_TRUE(fake::now_ms >= 3000);
+    TEST_ASSERT_TRUE(fake::smart_screens[0].received.size() > 1);
+}
+
+// --- One screen alone (use_only(), for run_bench.py --screen) ---
+
+void test_both_screens_are_in_use_by_default() {
+    TEST_ASSERT_TRUE(screens::in_use(0));
+    TEST_ASSERT_TRUE(screens::in_use(1));
+    TEST_ASSERT_FALSE(screens::in_use(-1));
+    TEST_ASSERT_FALSE(screens::in_use(screens::SCREEN_COUNT));
+}
+
+void test_use_only_picks_one_screen_or_both() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(2));
+    TEST_ASSERT_FALSE(screens::in_use(0));
+    TEST_ASSERT_TRUE(screens::in_use(1));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    TEST_ASSERT_TRUE(screens::in_use(0));
+    TEST_ASSERT_FALSE(screens::in_use(1));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(0));
+    TEST_ASSERT_TRUE(screens::in_use(0));
+    TEST_ASSERT_TRUE(screens::in_use(1));
+}
+
+void test_count_in_use_follows_use_only() {
+    TEST_ASSERT_EQUAL(screens::SCREEN_COUNT, screens::count_in_use());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    TEST_ASSERT_EQUAL(1, screens::count_in_use());
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::use_only(3));
+    TEST_ASSERT_EQUAL(1, screens::count_in_use());  // a refused address keeps the choice
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(2));
+    TEST_ASSERT_EQUAL(1, screens::count_in_use());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(0));
+    TEST_ASSERT_EQUAL(screens::SCREEN_COUNT, screens::count_in_use());
+    screens::_in_use[0] = false;  // as if memory were corrupted: use_only() never leaves none
+    screens::_in_use[1] = false;
+    TEST_ASSERT_EQUAL(0, screens::count_in_use());
+}
+
+void test_use_only_refuses_any_other_address_and_keeps_its_choice() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(2));
+    for (int address : {3, -1, 255, INT_MIN, INT_MAX}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::use_only(address));
+        TEST_ASSERT_FALSE(screens::in_use(0));
+        TEST_ASSERT_TRUE(screens::in_use(1));
+    }
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No screen 3: use_only() takes 1, 2, or 0 for both"));
+}
+
+// Invariant: use_only() never leaves no screen in use, but if memory ever did, nothing is pinged or sent
+void test_init_and_send_to_all_refuse_when_no_screen_is_in_use() {
+    screens::_in_use[0] = false;
+    screens::_in_use[1] = false;
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, init_screens());
+    TEST_ASSERT_EQUAL(0, fake::screen_bus.lines.size());
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, screens::send_to_all(CommandKind::CLR, "CLR"));
+    TEST_ASSERT_EQUAL(0, screens::_queue_count);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No screen in use, \"CLR\" not sent"));
+}
+
+void test_init_with_one_screen_pings_only_it() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(2));
+    fake::smart_screens[0].answering = false;  // not on the bus
+
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[0].received.size());
+    TEST_ASSERT_EQUAL(1, fake::smart_screens[1].received.size());
+    TEST_ASSERT_EQUAL_STRING("PING", fake::smart_screens[1].received[0].c_str());
+    TEST_ASSERT_TRUE(fake::now_ms < screens::BOOT_TIMEOUT_MS);  // didn't wait for screen 1
+    TEST_ASSERT_EQUAL(1, count_logs("WARNING", "Screen 1 not in use"));
+    TEST_ASSERT_EQUAL(0, count_logs("WARNING", "Screen 2 not in use"));
+    TEST_ASSERT_EQUAL(1, count_logs("INFO", "Screens initialized"));
+}
+
+void test_init_with_one_screen_waits_for_it_while_it_boots() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    fake::smart_screens[0].answering = false;
+    fake::screen_bus.responder = [](const std::string& line) {
+        fake::smart_screens[0].answering = fake::now_ms >= 3000;
+        smart_screens_receive(line);
+    };
+
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
+    TEST_ASSERT_TRUE(fake::now_ms >= 3000);
+    TEST_ASSERT_TRUE(fake::smart_screens[0].received.size() > 1);
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[1].received.size());
+    for (const std::string& line : fake::screen_bus.lines) {
+        TEST_ASSERT_EQUAL_CHAR('1', line[1]);  // every ping to screen 1
+    }
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::get_last_error());
+}
+
+void test_init_with_one_screen_fails_when_it_never_answers() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    fake::smart_screens[0].answering = false;
+
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, init_screens());
+    TEST_ASSERT_TRUE(fake::now_ms >= screens::BOOT_TIMEOUT_MS);
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Screen 1 didn't answer within 10000 ms"));
+    TEST_ASSERT_EQUAL(0, count_logs("ERROR", "Screen 2 didn't answer"));
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[1].received.size());
+}
+
+void test_send_to_all_with_one_screen_reaches_only_it() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
+    fake::smart_screens[0].received.clear();
+
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::CLR, "CLR"));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::AUD, "AUD,alignment.wav,1000"));
+    run_screens_ms(10);
+    TEST_ASSERT_EQUAL(2, fake::smart_screens[0].received.size());
+    TEST_ASSERT_EQUAL_STRING("CLR", fake::smart_screens[0].received[0].c_str());
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[1].received.size());
+    TEST_ASSERT_EQUAL(0, lines_to(2).size());
+    TEST_ASSERT_TRUE(screens::get_audio_reply(0).replied);
+    TEST_ASSERT_FALSE(screens::get_audio_reply(1).replied);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::get_last_error());
+}
+
+void test_a_full_queue_holds_one_copy_per_command_with_one_screen() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(2));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, init_screens());
+    fake::smart_screens[1].answering = false;
+    for (size_t i = 0; i < screens::QUEUE_LENGTH; i++) {
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::send_to_all(CommandKind::TMR, "TMR,1"));
+    }
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, screens::send_to_all(CommandKind::CLR, "CLR"));
+    TEST_ASSERT_EQUAL(screens::QUEUE_LENGTH, screens::_queue_count);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_checksums_match_the_protocol_examples);
+    RUN_TEST(test_the_checksum_counts_no_more_than_a_frames_72_characters);
     RUN_TEST(test_commands_and_replies_are_framed_like_the_protocol_example);
     RUN_TEST(test_send_to_all_reaches_both_screens_in_order);
     RUN_TEST(test_one_command_at_a_time_each_waiting_for_its_reply);
@@ -459,6 +682,7 @@ int main() {
     RUN_TEST(test_a_reply_with_nothing_in_flight_is_ignored);
     RUN_TEST(test_carriage_returns_are_ignored_and_a_reply_can_arrive_in_pieces);
     RUN_TEST(test_an_overlong_line_is_dropped_whole);
+    RUN_TEST(test_update_reads_no_more_than_the_uarts_256_character_buffer_a_call);
     RUN_TEST(test_err_replies_map_to_error_codes);
     RUN_TEST(test_the_first_error_is_kept_until_read_then_cleared);
     RUN_TEST(test_a_missing_image_isnt_hidden_by_an_earlier_screen_failure);
@@ -467,10 +691,25 @@ int main() {
     RUN_TEST(test_a_long_body_is_cut_to_fit);
     RUN_TEST(test_aud_replies_carry_the_prompt_length_and_when_it_started);
     RUN_TEST(test_an_aud_that_fails_never_counts_as_replied);
+    RUN_TEST(test_an_audio_reply_for_a_screen_that_isnt_there_is_never_replied);
+    RUN_TEST(test_a_command_for_no_screen_or_with_no_body_isnt_queued_and_is_an_error);
     RUN_TEST(test_init_starts_usart2_with_hardware_de);
     RUN_TEST(test_init_pings_each_screen_once_when_both_answer);
+    RUN_TEST(test_init_gives_up_on_a_screen_even_if_the_clock_stops);
     RUN_TEST(test_init_waits_for_a_slow_booting_screen_taking_turns_with_pings);
     RUN_TEST(test_init_alternates_pings_between_screens_that_havent_answered);
     RUN_TEST(test_init_fails_when_a_screen_never_answers);
+    RUN_TEST(test_init_fails_when_a_screen_answers_its_ping_with_an_error);
+    RUN_TEST(test_an_error_reply_during_boot_isnt_hidden_by_earlier_ping_timeouts);
+    RUN_TEST(test_both_screens_are_in_use_by_default);
+    RUN_TEST(test_use_only_picks_one_screen_or_both);
+    RUN_TEST(test_count_in_use_follows_use_only);
+    RUN_TEST(test_use_only_refuses_any_other_address_and_keeps_its_choice);
+    RUN_TEST(test_init_and_send_to_all_refuse_when_no_screen_is_in_use);
+    RUN_TEST(test_init_with_one_screen_pings_only_it);
+    RUN_TEST(test_init_with_one_screen_waits_for_it_while_it_boots);
+    RUN_TEST(test_init_with_one_screen_fails_when_it_never_answers);
+    RUN_TEST(test_send_to_all_with_one_screen_reaches_only_it);
+    RUN_TEST(test_a_full_queue_holds_one_copy_per_command_with_one_screen);
     return UNITY_END();
 }

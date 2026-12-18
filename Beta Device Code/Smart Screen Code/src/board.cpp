@@ -28,6 +28,47 @@ constexpr ledc_timer_t BACKLIGHT_TIMER = LEDC_TIMER_1;
 constexpr uint32_t BACKLIGHT_PWM_HZ = 5000;
 constexpr uint32_t BACKLIGHT_FULL_DUTY = 1023;  // 10-bit PWM
 
+
+// The backlight's PWM, off until set_backlight()
+esp_err_t _init_backlight() {
+    ledc_timer_config_t timer = {};
+    timer.speed_mode = LEDC_LOW_SPEED_MODE;
+    timer.duty_resolution = LEDC_TIMER_10_BIT;
+    timer.timer_num = BACKLIGHT_TIMER;
+    timer.freq_hz = BACKLIGHT_PWM_HZ;
+    timer.clk_cfg = LEDC_AUTO_CLK;
+    ledc_channel_config_t channel = {};
+    channel.gpio_num = LCD_BACKLIGHT_PIN;
+    channel.speed_mode = LEDC_LOW_SPEED_MODE;
+    channel.channel = BACKLIGHT_CHANNEL;
+    channel.timer_sel = BACKLIGHT_TIMER;
+    channel.duty = 0;
+    channel.flags.output_invert = 1;
+    const esp_err_t error = ledc_timer_config(&timer);
+    if (error != ESP_OK) {
+        return error;
+    }
+    return ledc_channel_config(&channel);
+}
+
+
+// Power the DSI PHY, then start the DSI bus
+esp_err_t _init_dsi_bus(esp_lcd_dsi_bus_handle_t* bus) {
+    esp_ldo_channel_handle_t phy_power = nullptr;
+    esp_ldo_channel_config_t ldo_config = {};
+    ldo_config.chan_id = DSI_PHY_LDO_CHANNEL;
+    ldo_config.voltage_mv = DSI_PHY_LDO_MV;
+    const esp_err_t error = esp_ldo_acquire_channel(&ldo_config, &phy_power);
+    if (error != ESP_OK) {
+        return error;
+    }
+    esp_lcd_dsi_bus_config_t bus_config = {};
+    bus_config.bus_id = 0;
+    bus_config.num_data_lanes = DSI_LANES;
+    bus_config.lane_bit_rate_mbps = DSI_LANE_MBPS;
+    return esp_lcd_new_dsi_bus(&bus_config, bus);
+}
+
 }  // namespace
 
 
@@ -61,43 +102,12 @@ esp_err_t mount_sd_card() {
 
 
 esp_err_t init_lcd(esp_lcd_panel_handle_t* panel) {
-    // Backlight PWM, off until set_backlight()
-    ledc_timer_config_t timer = {};
-    timer.speed_mode = LEDC_LOW_SPEED_MODE;
-    timer.duty_resolution = LEDC_TIMER_10_BIT;
-    timer.timer_num = BACKLIGHT_TIMER;
-    timer.freq_hz = BACKLIGHT_PWM_HZ;
-    timer.clk_cfg = LEDC_AUTO_CLK;
-    ledc_channel_config_t channel = {};
-    channel.gpio_num = LCD_BACKLIGHT_PIN;
-    channel.speed_mode = LEDC_LOW_SPEED_MODE;
-    channel.channel = BACKLIGHT_CHANNEL;
-    channel.timer_sel = BACKLIGHT_TIMER;
-    channel.duty = 0;
-    channel.flags.output_invert = 1;
-    esp_err_t error = ledc_timer_config(&timer);
-    if (error == ESP_OK) {
-        error = ledc_channel_config(&channel);
-    }
-    if (error != ESP_OK) {
-        return error;
-    }
-
-    // Power the DSI PHY, then the DSI bus
-    esp_ldo_channel_handle_t phy_power = nullptr;
-    esp_ldo_channel_config_t ldo_config = {};
-    ldo_config.chan_id = DSI_PHY_LDO_CHANNEL;
-    ldo_config.voltage_mv = DSI_PHY_LDO_MV;
-    error = esp_ldo_acquire_channel(&ldo_config, &phy_power);
+    esp_err_t error = _init_backlight();
     if (error != ESP_OK) {
         return error;
     }
     esp_lcd_dsi_bus_handle_t bus = nullptr;
-    esp_lcd_dsi_bus_config_t bus_config = {};
-    bus_config.bus_id = 0;
-    bus_config.num_data_lanes = DSI_LANES;
-    bus_config.lane_bit_rate_mbps = DSI_LANE_MBPS;
-    error = esp_lcd_new_dsi_bus(&bus_config, &bus);
+    error = _init_dsi_bus(&bus);
     if (error != ESP_OK) {
         return error;
     }
@@ -133,12 +143,8 @@ esp_err_t init_lcd(esp_lcd_panel_handle_t* panel) {
     if (error == ESP_OK) {
         error = esp_lcd_panel_init(*panel);
     }
-    // The picture is upside down as the screen is mounted, so the panel scans the frame turned 180 degrees: both scan
-    // directions reversed from the EK79007 driver's default (MADCTL 0x01, SHLR set and UPDN clear). That turns
-    // everything drawn, images and text alike. After init, which sets MADCTL back to the default
-    if (error == ESP_OK) {
-        error = esp_lcd_panel_mirror(*panel, false, true);
-    }
+    // The screen is mounted upside down. The panel ignores the EK79007's scan direction bits (esp_lcd_panel_mirror()),
+    // so display.cpp turns the picture itself (its TURNED_180)
     return error;
 }
 

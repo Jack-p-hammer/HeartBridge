@@ -34,8 +34,8 @@ extern "C" void app_main(void) {
     if (sd_error != ESP_OK) {
         ESP_LOGE(TAG, "SD card failed to mount: %s", esp_err_to_name(sd_error));
     }
-    display::init();
-    audio::init();
+    (void)display::init();  // each logs its own failure
+    (void)audio::init();
     if (bus::init() != ESP_OK) {
         ESP_LOGE(TAG, "No RS485, so the MCU can't reach this screen");
     }

@@ -25,13 +25,14 @@ uint32_t sec_to_ms(float sec) {
 }
 
 // The motor up through actuation, sensing up with the frame level, and zeroing started: what main.cpp does before its
-// first zeroing() tick
+// first zeroing() tick. As in main, the command loop starts only after the inits: init_sensors()'s leveling blocks for
+// LEVELING_SEC, which the moteus would read as not following once its command loop has started
 void init_rig() {
     fake::moteus.position = ABS_ZERO;
     set_tilt(0.0f);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_motor());
-    run_motor_ms(2 * COMMAND_PERIOD_MS);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, sensing::init_sensors());
+    run_motor_ms(2 * COMMAND_PERIOD_MS);
     TEST_ASSERT_EQUAL_FLOAT(ABS_ZERO, sensing::get_rotary_absolute_zero_position());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_zeroing());
 }
@@ -73,9 +74,10 @@ bool is_descent_target() {
 // A chest contact current spike in the motor's reply history, sensing's baseline already taken
 void spike_after_baseline() {
     sensing::_descent_start_ms = fake::now_ms - sec_to_ms(sensing::CONTACT_SETTLE_SEC + sensing::CONTACT_BASELINE_SEC);
+    sensing::_contact_settled_ms = *sensing::_descent_start_ms + sec_to_ms(sensing::CONTACT_SETTLE_SEC);
     sensing::_contact_baseline_a = FREE_RUNNING_A;
     fake::moteus.q_current = PRESSING_A;
-    run_motor_ms((sensing::CONTACT_SPIKE_SAMPLES + 1) * COMMAND_PERIOD_MS);
+    run_motor_ms((sensing::CONTACT_AVERAGE_REPLIES + sensing::CONTACT_SPIKE_SAMPLES + 1) * COMMAND_PERIOD_MS);
 }
 
 // Compressions set up: zeroed with the plunger zero_travel_m down the ball screw
@@ -100,13 +102,13 @@ void tearDown() {}
 
 void test_init_motor_starts_the_motor() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, actuation::init_motor());
-    TEST_ASSERT_TRUE(motor::_initialized);
+    TEST_ASSERT_EQUAL(HAL_FDCAN_STATE_BUSY, HAL_FDCAN_GetState(&motor::_hfdcan));  // FDCAN1 started
     TEST_ASSERT_EQUAL(1, fake::moteus.blocking_stop_count);  // the startup stop
 }
 
-void test_init_motor_failure_is_an_init_failure() {
+void test_init_motor_passes_the_motors_error_on() {
     fake::fdcan.init_status = HAL_ERROR;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, actuation::init_motor());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_CAN_INIT_FAILED, actuation::init_motor());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Motor controller initialization failed"));
 }
 
@@ -117,8 +119,8 @@ void test_check_motor_passes_while_the_motor_follows() {
 }
 
 void test_check_motor_passes_the_motors_error_on_as_it_is() {
-    // No reply yet: motor::get_last_error()'s ERROR_INIT_FAILURE, not collapsed into another code
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, actuation::check_motor());
+    // No reply yet: motor::get_last_error()'s ERROR_MOTOR_NO_REPLY, not collapsed into another code
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, actuation::check_motor());
 
     // A fault
     reset_fakes();
@@ -128,7 +130,7 @@ void test_check_motor_passes_the_motors_error_on_as_it_is() {
     fake::moteus.mode = 1;
     fake::moteus.fault = 33;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::check_motor());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, actuation::check_motor());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Motor check failed"));
 }
 
@@ -199,7 +201,7 @@ void test_zeroing_descent_fails_and_holds_at_plunger_travel_limit() {
     TEST_ASSERT_TRUE(is_descent_target());
 
     plunger_at(actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M + 1e-5f);  // at the limit, clear of float rounding
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_FAILURE, actuation::zeroing());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_NO_CONTACT, actuation::zeroing());
     TEST_ASSERT_TRUE(is_hold_target());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "travel limit"));
 }
@@ -259,11 +261,31 @@ void test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end() {
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, stopped_m + DEPTH_M, plunger_travel_m(motor::_target.position));
 }
 
+void test_zeroing_finds_the_chest_through_the_measured_ripple_end_to_end() {
+    // As above, with the free-running current rippling as test_27_air_descent measured it in air (and 20% more): no
+    // false contact on the way down, and the chest found within the averaging's extra millimeter
+    for (const float ripple_a : {0.7f, 0.84f}) {
+        setUp();
+        const float chest_m = 0.10f;
+        init_rig();
+        ErrorCode result = ErrorCode::NORMAL_OPERATION;
+        uint32_t ticks = 0;
+        for (; ticks < 1000 && result == ErrorCode::NORMAL_OPERATION; ticks++) {
+            run_plant_ms(TICK_MS, chest_m, ripple_a);
+            result = actuation::zeroing();
+        }
+        TEST_ASSERT_ERROR(ErrorCode::ZEROING_FINISHED, result);
+        const float stopped_m = plunger_travel_m(motor::get_rotary_position());
+        TEST_ASSERT_TRUE(stopped_m >= chest_m);
+        TEST_ASSERT_TRUE(stopped_m <= chest_m + 0.003f);
+    }
+}
+
 void test_zeroing_restart_clears_earlier_contact() {
     init_rig();
     plunger_at(0.03f);
     spike_after_baseline();
-    TEST_ASSERT_TRUE(sensing::_chest_contact_detected());
+    TEST_ASSERT_TRUE(sensing::_chest_contact_detected().second);
 
     actuation::init_zeroing();
     fake::moteus.q_current = PRESSING_A;  // still high, but inside the new descent's settling time
@@ -282,7 +304,7 @@ void test_zeroing_times_out_and_holds() {
     TEST_ASSERT_TRUE(is_descent_target());
 
     run_motor_ms(4);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_FAILURE, actuation::zeroing());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_ZEROING_TIMEOUT, actuation::zeroing());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "timed out"));
     TEST_ASSERT_TRUE(is_hold_target());
 }
@@ -294,43 +316,43 @@ void test_zeroing_motor_error_stops_and_is_a_motor_failure() {
     fake::moteus.mode = 1;  // fault
     fake::moteus.fault = 33;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, actuation::zeroing());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed: motor error"));
     TEST_ASSERT_TRUE(is_hold_target());
 }
 
 void test_zeroing_motor_command_failure_is_a_motor_failure() {
     init_rig();
-    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_BAD_TARGET;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::zeroing());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing failed on motor command"));
 }
 
 void test_zeroing_reports_a_failed_stop_over_why_it_stopped() {
     // Timed out, but the hold command fails too: the plunger may still be descending, so the motor error is what's
-    // returned (an ERROR_ZEROING_FAILURE would hide it)
+    // returned (an ERROR_ZEROING_TIMEOUT would hide it)
     init_rig();
     run_motor_ms(sec_to_ms(actuation::ZEROING_TIMEOUT_SEC) + 2);
-    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::zeroing());
-    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Failed to stop the zeroing descent: ERROR_MOTOR_FAILURE"));
-    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing ended with ERROR_ZEROING_FAILURE, but the stop failed: "
-                                             "reporting ERROR_MOTOR_FAILURE"));
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_BAD_TARGET;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::zeroing());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Failed to stop the zeroing descent: ERROR_MOTOR_BAD_TARGET"));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Zeroing ended with ERROR_ZEROING_TIMEOUT, but the stop failed: "
+                                             "reporting ERROR_MOTOR_BAD_TARGET"));
 }
 
 void test_zeroing_sensor_failure_stops_the_descent() {
     init_rig();
     fake::imus[1].accel_read_fails = true;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, actuation::zeroing());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U6_NO_REPLY, actuation::zeroing());
     TEST_ASSERT_TRUE(is_hold_target());
 }
 
 void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
     init_rig();
     take_tilt_baseline_while_zeroing();
-    set_tilt(sensing::zeroing_limits.tilt_deg + 3.0f);
+    set_tilt(sensing::ZEROING_LIMITS.tilt_deg + 3.0f);
 
     TEST_ASSERT_ERROR(KNEEL, zeroing_tick());
     if (KNEEL != ErrorCode::NORMAL_OPERATION) {
@@ -340,10 +362,9 @@ void test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent() {
 
 // --- Compression waveform ---
 
-void test_compression_constants_follow_aha_guidelines() {
-    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.0f * 2.54f, actuation::COMPRESSION_DEPTH_CM);
-    TEST_ASSERT_TRUE(actuation::COMPRESSION_DEPTH_CM >= 2.0f * 2.54f - 1e-5f);
-    TEST_ASSERT_TRUE(actuation::COMPRESSION_DEPTH_CM <= 2.4f * 2.54f);
+void test_compression_travel_and_aha_rate() {
+    // Plunger travel, not chest depth: 2 in, the AHA's adult minimum. Only a manikin can check the chest's depth
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 5.08f, actuation::COMPRESSION_DEPTH_CM);
     TEST_ASSERT_TRUE(motor::COMPRESSIONS_PER_MIN >= 100.0f && motor::COMPRESSIONS_PER_MIN <= 120.0f);
     TEST_ASSERT_FLOAT_WITHIN(1e-6f, 60.0f / motor::COMPRESSIONS_PER_MIN, 2.0f * actuation::STROKE_SEC);
 }
@@ -379,7 +400,7 @@ void test_compute_compression_setpoint_flips_between_stroke_ends() {
     };
     for (const auto& point : expected) {
         fake::now_ms = start_ms + point.elapsed_ms;
-        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(point.setpoint_m, actuation::compute_compression_setpoint(),
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(point.setpoint_m, actuation::_compute_compression_setpoint(),
                                         std::to_string(point.elapsed_ms).c_str());
     }
 }
@@ -388,9 +409,9 @@ void test_compression_setpoint_carries_on_across_millis_wrapping() {
     fake::now_ms = 0xFFFFFFFFu - 100;
     actuation::init_compressions();
     fake::now_ms += 200;  // wrapped
-    TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::compute_compression_setpoint());
+    TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::_compute_compression_setpoint());
     fake::now_ms += 150;  // 350 ms in: the up stroke
-    TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::compute_compression_setpoint());
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::_compute_compression_setpoint());
 }
 
 void test_init_compressions_restarts_waveform_at_down_stroke() {
@@ -404,9 +425,9 @@ void test_init_compressions_restarts_waveform_at_down_stroke() {
 
         fake::now_ms += uint32_t((fraction + 0.25f) * stroke_ms);  // resume a quarter stroke into any part of the old cycle
         actuation::init_compressions();
-        TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::compute_compression_setpoint());
+        TEST_ASSERT_EQUAL_FLOAT(DEPTH_M, actuation::_compute_compression_setpoint());
         fake::now_ms += uint32_t(1.5f * stroke_ms);  // halfway through the up stroke after the new start
-        TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::compute_compression_setpoint());
+        TEST_ASSERT_EQUAL_FLOAT(0.0f, actuation::_compute_compression_setpoint());
     }
 }
 
@@ -443,7 +464,7 @@ void test_compressions_fails_on_sensor_error() {
     actuation::init_compressions();
     fake::imus[0].fifo_read_fails = true;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, actuation::compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U5_NO_REPLY, actuation::compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Compressions stopped on sensors"));
 }
 
@@ -453,7 +474,7 @@ void test_compressions_and_pause_pass_a_kneel_failure_through() {
         zero_at(0.04f);
         take_tilt_baseline(ControlMode::COMPRESSIONS);
         run_motor_ms(COMMAND_PERIOD_MS + 1);  // the motor replying again after the reads
-        set_tilt(sensing::compression_limits.tilt_deg + 3.0f);
+        set_tilt(sensing::COMPRESSION_LIMITS.tilt_deg + 3.0f);
 
         TEST_ASSERT_ERROR(KNEEL, pause ? actuation::pause_compressions() : actuation::compressions());
     }
@@ -466,7 +487,7 @@ void test_compressions_fails_on_motor_error() {
     fake::moteus.fault = 33;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, actuation::compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Compressions failed on motor:"));
 }
 
@@ -475,7 +496,7 @@ void test_compressions_fails_on_a_refused_motor_command() {
     zero_at(BALL_SCREW_TRAVEL_M - 0.5f * DEPTH_M);
     actuation::init_compressions();
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Compressions failed on motor command"));
 }
 
@@ -498,7 +519,7 @@ void test_pause_compressions_fails_on_sensor_error() {
     zero_at(0.04f);
     fake::imus[1].accel_read_fails = true;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SENSOR_FAILURE, actuation::pause_compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_IMU_U6_NO_REPLY, actuation::pause_compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Pause retract stopped on sensors"));
 }
 
@@ -508,16 +529,16 @@ void test_pause_compressions_fails_on_motor_error() {
     fake::moteus.fault = 33;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::pause_compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, actuation::pause_compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Pause retract failed on motor:"));
 }
 
 void test_pause_compressions_fails_on_a_refused_motor_command() {
     zero_at(0.04f);
     // A zeroed position above the top of the ball screw
-    sensing::rotary_zero_position = ABS_ZERO - 0.01f * BLDC_ROTATIONS_PER_M;
+    sensing::_rotary_zero_position = ABS_ZERO - 0.01f * BLDC_ROTATIONS_PER_M;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::pause_compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::pause_compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Pause retract failed on motor command"));
 }
 
@@ -541,9 +562,9 @@ void test_abort_compressions_returns_plunger_to_top_without_reading_sensors() {
 
 void test_abort_compressions_reports_motor_command_failure() {
     zero_at(0.04f);
-    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_BAD_TARGET;
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, actuation::abort_compressions());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, actuation::abort_compressions());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Abort compressions failed on motor command"));
     TEST_ASSERT_EQUAL(0, count_logs("INFO", "Stopping compressions"));
 }
@@ -598,10 +619,10 @@ void test_retract_plunger_retracts_to_the_top_and_logs_once_each_way() {
 void test_retract_plunger_reports_motor_command_failure() {
     init_rig();
     plunger_at(0.05f);
-    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_FAILURE;
+    motor::forced_set_target_error = ErrorCode::ERROR_MOTOR_BAD_TARGET;
 
     const std::pair<ErrorCode, bool> result = actuation::retract_plunger();
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, result.first);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, result.first);
     TEST_ASSERT_FALSE(result.second);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Plunger retract failed on motor command"));
 }
@@ -623,7 +644,7 @@ void test_retract_plunger_moves_the_plunger_home_end_to_end() {
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_init_motor_starts_the_motor);
-    RUN_TEST(test_init_motor_failure_is_an_init_failure);
+    RUN_TEST(test_init_motor_passes_the_motors_error_on);
     RUN_TEST(test_check_motor_passes_while_the_motor_follows);
     RUN_TEST(test_check_motor_passes_the_motors_error_on_as_it_is);
     RUN_TEST(test_init_zeroing_starts_the_timeout_contact_detection_and_checks_over);
@@ -635,6 +656,7 @@ int main() {
     RUN_TEST(test_zeroing_limits_come_from_ball_screw_and_compression_constants);
     RUN_TEST(test_zeroing_finishes_and_holds_plunger_on_chest_contact);
     RUN_TEST(test_zeroing_finds_the_chest_by_motor_current_spike_end_to_end);
+    RUN_TEST(test_zeroing_finds_the_chest_through_the_measured_ripple_end_to_end);
     RUN_TEST(test_zeroing_restart_clears_earlier_contact);
     RUN_TEST(test_zeroing_times_out_and_holds);
     RUN_TEST(test_zeroing_motor_error_stops_and_is_a_motor_failure);
@@ -642,7 +664,7 @@ int main() {
     RUN_TEST(test_zeroing_reports_a_failed_stop_over_why_it_stopped);
     RUN_TEST(test_zeroing_sensor_failure_stops_the_descent);
     RUN_TEST(test_zeroing_passes_a_kneel_failure_through_and_stops_the_descent);
-    RUN_TEST(test_compression_constants_follow_aha_guidelines);
+    RUN_TEST(test_compression_travel_and_aha_rate);
     RUN_TEST(test_compression_caps_make_each_stroke_take_stroke_sec);
     RUN_TEST(test_compute_compression_setpoint_flips_between_stroke_ends);
     RUN_TEST(test_compression_setpoint_carries_on_across_millis_wrapping);

@@ -13,6 +13,7 @@ pio run                         # build both screens' firmware
 pio run -e screen1 -t upload    # flash the screen at address 1
 pio run -e screen2 -t upload    # flash the screen at address 2
 pio device monitor              # console (log of each command), 115200 baud
+pio run -e screen1_echo -t upload    # screen 1, also printing every byte received on RS485 (see below)
 pio test -e native              # the unit tests, on this computer (no board)
 ```
 
@@ -39,7 +40,7 @@ audio/startup.wav, abort.wav, ...
 The two screens show different images under the same names, because the device faces two ways: the buttons face one user and not the other. The card for the screen facing the buttons gets `src/images/*.jpg`; the other screen's card gets `src/images/noButtonSide/*.jpg`, copied into its `images/` folder. Both get the same `src/audio/`. The MCU names each file (`STM32 Code/src/HMI.h`), so names must match exactly. The real-hardware test `test_11_sd_files` checks a card against these folders and says which side it's for.
 
 - **Images:** baseline (not progressive) JPEG, 1024x600. Other sizes are scaled to the screen, more slowly. Files up to 1 MB.
-- **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 24 kHz mono, except `kneelFailure.wav` (44.1 kHz).
+- **Audio:** `.wav`, 16-bit PCM, mono or stereo, 8 to 48 kHz. The prompts are 22.05 kHz mono. The ES8311 driver only clocks the standard rates (8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48 kHz): any other -> `AUDIO`.
 
 The card is mounted once at startup. Without one, every `IMG` fails with `ERR,NOFILE`, which the MCU treats as fatal.
 
@@ -73,7 +74,24 @@ python scripts/screen_test.py COM5                          # type commands, one
 python scripts/screen_test.py COM5 --selftest               # every command, checking each reply
 ```
 
-`--selftest` shows every image, the timer and voltage, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
+`--selftest` shows every image, the timer, voltage and error code, plays every prompt, and checks the errors (`NOFILE`, `BADCMD`), the frames a screen must ignore, a repeated SEQ, each prompt's reported length against the `.wav` on the PC, and that every reply comes within the MCU's 500 ms. Watch and listen to the screen while it runs: it can't see the colors or hear the speaker.
+
+## Seeing what arrives on RS485
+
+The `screen1_echo` and `screen2_echo` builds are `screen1` and `screen2` with `RS485_ECHO` on (`src/config.h`). The console also shows every byte the screen receives on the bus, before the screen handles it, so the bus can be checked with `pio device monitor -b 115200`. They answer the MCU as usual. Their first build compiles ESP-IDF again for the new environment.
+
+```
+I (1821) bus: RS485 echo on: every byte received is printed, as "RX: ..."
+I (5310) bus: RX: >1,7,PING*16                   a line, without its "\n"
+I (5311) bus: PING: OK                           what the screen did with it, as in every build
+I (5820) bus: RX: <2,8,OK*0E                     lines the screen ignores are printed too
+I (6100) bus: RX (no line end yet): \x8F\xE3     bytes with no "\n", once a burst ends
+```
+
+- Unprintable bytes show as `\xNN`, a backslash as `\\`. A run of more than 128 bytes without a `\n` is printed in pieces.
+- Nothing after `RS485 echo on` while the MCU is sending: nothing reaches this screen's receiver.
+- `\xNN` garbage: bytes arrive but don't decode, as with A and B swapped.
+- The screen doesn't hear its own replies (its transceiver's receiver is off while it sends, see `test_17_rs485_uart`), so only what other nodes send is printed.
 
 ## Layout
 
@@ -96,15 +114,20 @@ python scripts/screen_test.py COM5 --selftest               # every command, che
 
 - **Replies.** Every command addressed to this screen gets one reply, once it has finished: after `IMG`, once the image is on the screen. A frame with a bad checksum, for the other address, or that doesn't parse gets none. A command that parses but is wrong (unknown, wrong arguments) gets `ERR,BADCMD`.
 - **Repeated SEQ.** If the same SEQ comes again with the same command, the screen resends its last reply without running the command again. A different command with the same SEQ runs, so an MCU that restarted and counts SEQ from the start again isn't answered with an old reply.
-- **Timer and voltage.** The text is drawn over the image (`TMR`, black, bottom-right) or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove both.
-- **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 186 ms (44.1 kHz) to 341 ms (24 kHz), enough to cover an `IMG`.
+- **Timer, voltage and error code.** The text is drawn over the image (`TMR`, black, bottom-right; `CODE`, black, the error at half size and its state at a third, centered under `abort.jpg`'s "DEVICE ERROR") or the black screen (`VLT`, white, centered). Each redraw first copies back what was under its last text. `IMG` and `CLR` remove them all.
+- **Audio.** `AUD` starts the prompt at once (the whole I2S buffer is filled before it starts) and replies with one play's length in ms. Looping and the silence between plays are counted in samples. The main loop refills the buffer, which holds 371 ms of the 22.05 kHz prompts (186 ms at 44.1 kHz), enough to cover an `IMG`.
+
+## Checked on the hardware
+
+These come from the bench logs (`tests/host/results/logs/` here and in `STM32 Code`), up to 2026-12-14, before later changes to the firmware:
+
+- **RS485 pins** (GPIO27 TX, GPIO26 RX): checked. They came from the documentation for Waveshare's RS485 example, not from the schematic. Both screens answered the MCU's startup pings in the main board's `test_25_full_startup` (2026-12-14), and `test_17_rs485_uart` passed (2026-12-11).
+- **Colors:** checked. `test_15_lcd` showed red, green and blue the right way round, and the operator confirmed in `test_16_images` that the images had natural colors (2026-12-11). That checks the JPEG decoder's RGB565 byte order (`JPEG_DEC_RGB_ELEMENT_ORDER_BGR` in `display.cpp`). If red and blue are ever swapped, change it to `..._RGB`.
+- **Image speed:** each image took 34 to 76 ms to show in `test_16_images`, well within the MCU's 500 ms reply timeout.
+- **Volume:** `VOLUME_DB` in `audio.cpp` is full scale, like the Pi. `test_20_speaker` passed with the operator confirming the prompts were clear and loud enough (2026-12-11). The prompts were re-recorded louder on 2026-12-16, so run `test_20_speaker` again with them. If they distort, turn `VOLUME_DB` down.
 
 ## Not checked on the hardware yet
 
-This firmware builds but hasn't run on a board yet. Check these first:
-
-- **RS485 pins** (GPIO27 TX, GPIO26 RX) come from Waveshare's RS485 example's documentation, not the schematic. Check them with `screen_test.py COM5 PING`.
-- **Image colors:** the JPEG decoder's RGB565 byte order (`JPEG_DEC_RGB_ELEMENT_ORDER_BGR`, as in Espressif's examples). If red and blue are swapped, change it to `..._RGB` in `display.cpp`.
-- **Timing:** that `IMG` replies well within the MCU's 500 ms (`--selftest` checks), and that the audio doesn't stutter while images change.
-- **Volume:** `VOLUME_DB` in `audio.cpp` is full scale, like the Pi. Turn it down there if the speaker is too loud or distorts.
-- **Boot time:** the MCU pings the screens for 10 s at startup (`BOOT_TIMEOUT_MS` in `screens.cpp`). The console's timestamps show how long this firmware takes to its "Ready" line.
+- **Audio while images change:** that a prompt doesn't stutter while `IMG` draws. `scripts/screen_test.py --selftest` covers it, and so does the device in use.
+- **Boot time:** the MCU pings the screens for up to 10 s at startup (`BOOT_TIMEOUT_MS` in `screens.cpp`). In `test_25` the screens were already up. Check from cold, with both powered together, using the console's timestamps up to the "Ready" line.
+- **`test_21_rs485`**, the screen's own test of the bus to another node, has no recorded run.

@@ -48,8 +48,8 @@ void test_timing_constants_fit_the_watchdog_and_lost_frame_gaps() {
     TEST_ASSERT_TRUE(3 * COMMAND_PERIOD_MS < 100);
     // A lost frame or a stop's round trip is tolerated
     TEST_ASSERT_TRUE(motor::MOTOR_RESPONSE_TOLERANCE_MS >= 5 * COMMAND_PERIOD_MS);
-    // The history covers more than the 20 ms main loop tick between get_states_since() calls
-    TEST_ASSERT_TRUE(motor::STATE_HISTORY_LENGTH * COMMAND_PERIOD_MS > 2 * 20);
+    // The history covers more than the 50 ms main loop tick between get_states_since() calls
+    TEST_ASSERT_TRUE(motor::STATE_HISTORY_LENGTH * COMMAND_PERIOD_MS > 2 * 50);
 }
 
 void test_torque_limit_is_the_ideal_ball_screw_conversion() {
@@ -98,7 +98,7 @@ void test_init_fails_when_fdcan_does_not_start() {
         reset_fakes();
         reset_motor();
         fake::fdcan.*step = HAL_ERROR;
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, motor::init());
+        TEST_ASSERT_ERROR(ErrorCode::ERROR_CAN_INIT_FAILED, motor::init());
         // Nothing goes out on a bus that didn't start
         run_motor_ms(5 * COMMAND_PERIOD_MS);
         TEST_ASSERT_EQUAL(0, fake::moteus.commands.size());
@@ -113,9 +113,9 @@ void test_init_sends_startup_stop_and_waits_for_its_reply() {
     TEST_ASSERT_EQUAL(motor::CONTROLLER_ID, fake::moteus_option_id);
     TEST_ASSERT_TRUE(fake::moteus_option_q_current == mm::kFloat);  // q current is asked for
     TEST_ASSERT_EQUAL(1, fake::moteus.blocking_stop_count);
-    // The reply is in straight away, so the battery can be read
+    // The reply is in straight away
     TEST_ASSERT_FALSE(motor::get_state().stale);
-    TEST_ASSERT_EQUAL_FLOAT(23.5f, motor::get_battery_voltage());
+    TEST_ASSERT_EQUAL_FLOAT(23.5f, motor::get_state().voltage);
     TEST_ASSERT_EQUAL(0, motor::get_state().mode);  // the stop cleared the position timeout
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 }
@@ -129,7 +129,7 @@ void test_init_carries_on_when_startup_stop_gets_no_reply() {
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "startup stop attempt"));
     // Reported once the state machine checks
     TEST_ASSERT_TRUE(motor::get_state().stale);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
 }
 
 void test_update_does_nothing_before_init() {
@@ -230,11 +230,11 @@ void test_set_target_rejects_positions_outside_ball_screw_travel() {
 
     // Past the bottom of the ball screw
     const float too_deep_m = motor::BALL_SCREW_TRAVEL_M - 0.05f + 0.001f;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET,
                       motor::set_target(ControlMode::COMPRESSIONS, ZERO, ABS_ZERO, too_deep_m, 0.3f, 2.0f));
     // Above the top
     const float above_top = ABS_ZERO - 0.001f * BLDC_ROTATIONS_PER_M;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::set_target(ControlMode::PAUSE_RETRACT, above_top, ABS_ZERO));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_BAD_TARGET, motor::set_target(ControlMode::PAUSE_RETRACT, above_top, ABS_ZERO));
 
     // The previous target stays
     run_motor_ms(COMMAND_PERIOD_MS);
@@ -256,7 +256,7 @@ void test_set_target_rejects_positions_outside_ball_screw_travel() {
 void test_invalid_control_mode_is_rejected_not_raised() {
     init_motor_following();
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::set_target(ControlMode::ABORT_RETRACT, ZERO, ABS_ZERO));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::set_target(static_cast<ControlMode>(99), ZERO, ABS_ZERO));
+    TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, motor::set_target(static_cast<ControlMode>(99), ZERO, ABS_ZERO));
     run_motor_ms(COMMAND_PERIOD_MS);
     TEST_ASSERT_EQUAL_FLOAT(ABS_ZERO, float(last_command().command.position));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Invalid control mode: 99"));
@@ -265,11 +265,11 @@ void test_invalid_control_mode_is_rejected_not_raised() {
 void test_descent_target_needs_a_positive_speed_and_a_force_cap_in_range() {
     init_motor_following();
     for (const float speed : {0.0f, -0.02f, float(NAN)}) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR,
                           motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, speed, 50.0f));
     }
     for (const float force : {0.0f, -1.0f, motor::MAX_PLUNGER_FORCE_N + 1.0f, float(NAN)}) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR,
                           motor::set_target(ControlMode::ZEROING, ZERO, ABS_ZERO, 0.0f, NAN, NAN, 0.02f, force));
     }
     // The cap scales the torque, up to the plunger's limit
@@ -290,7 +290,7 @@ void test_compressions_target_needs_both_caps() {
     init_motor_following();
     const float caps[][2] = {{NAN, 2.0f}, {0.3f, NAN}, {0.0f, 2.0f}, {0.3f, 0.0f}, {-0.3f, 2.0f}, {0.3f, -2.0f}};
     for (const auto& cap : caps) {
-        TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE,
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR,
                           motor::set_target(ControlMode::COMPRESSIONS, ZERO, ABS_ZERO, 0.02f, cap[0], cap[1]));
     }
     TEST_ASSERT_EQUAL(6, count_logs("ERROR", "Compressions need positive velocity and accel limits"));
@@ -341,7 +341,7 @@ void test_motor_stuck_in_position_timeout_is_a_motor_failure() {
     run_motor_ms(motor::MOTOR_RESPONSE_TOLERANCE_MS - 2 * COMMAND_PERIOD_MS);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
     run_motor_ms(4 * COMMAND_PERIOD_MS);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NOT_ENABLED, motor::get_last_error());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "latest reply mode 11"));
 }
 
@@ -406,7 +406,7 @@ void test_state_is_stale_until_the_first_reply_then_mirrors_replies() {
     fake::moteus.replying = false;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
     TEST_ASSERT_TRUE(motor::get_state().stale);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
 
     fake::moteus.replying = true;
     fake::moteus.position = -1.5f;
@@ -424,7 +424,6 @@ void test_state_is_stale_until_the_first_reply_then_mirrors_replies() {
     TEST_ASSERT_EQUAL_FLOAT(-3.5f, state.q_current);
     TEST_ASSERT_EQUAL_UINT32(COMMAND_PERIOD_MS + 1, state.timestamp_ms);
     TEST_ASSERT_EQUAL_FLOAT(-1.5f, motor::get_rotary_position());
-    TEST_ASSERT_EQUAL_FLOAT(22.0f, motor::get_battery_voltage());
     TEST_ASSERT_EQUAL_FLOAT(-3.5f, motor::get_motor_current());
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 }
@@ -438,6 +437,19 @@ void test_poll_skips_other_controllers_frames() {
     run_motor_ms(1);
     TEST_ASSERT_EQUAL(0, fake::moteus.foreign_frames);
     TEST_ASSERT_EQUAL_UINT32(before.timestamp_ms, motor::get_state().timestamp_ms);
+}
+
+void test_update_reads_no_more_than_the_rx_fifos_3_frames_a_call() {
+    // The G431's FDCAN RX FIFO 0 holds 3 frames: a busy bus can't hold update() past them
+    init_motor_following();
+    run_motor_ms(1);
+    fake::moteus.replying = false;
+    fake::moteus.foreign_frames = 5;
+    fake::now_ms++;
+    motor::update();
+    TEST_ASSERT_EQUAL(2, fake::moteus.foreign_frames);
+    motor::update();
+    TEST_ASSERT_EQUAL(0, fake::moteus.foreign_frames);
 }
 
 void test_lost_reply_is_tolerated_and_the_next_command_still_goes() {
@@ -470,7 +482,7 @@ void test_lost_replies_are_a_motor_failure_only_after_the_tolerance() {
 
     // Past it, a failure, and the cycle that finds it logs an error once
     run_motor_ms(1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
     run_motor_ms(COMMAND_PERIOD_MS);
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "no reply within"));
     TEST_ASSERT_TRUE(count_logs("ERROR", "not following commands") >= 1);
@@ -481,7 +493,7 @@ void test_fault_is_reported_straight_away() {
     fake::moteus.mode = 1;
     fake::moteus.fault = 33;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, motor::get_last_error());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Moteus faulted: fault code 33"));
 }
 
@@ -495,26 +507,26 @@ void test_replying_but_not_following_is_a_motor_failure_after_tolerance() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 
     fake::now_ms = last_following_ms + motor::MOTOR_RESPONSE_TOLERANCE_MS + 1;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NOT_ENABLED, motor::get_last_error());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "latest reply mode 7"));
 }
 
 void test_first_reply_starts_the_response_tolerance() {
     fake::moteus.replying = false;
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, motor::get_last_error());  // no reply yet
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());  // no reply yet
     run_motor_ms(1000);  // then its commands go unanswered
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
 
     // Its first replies aren't in position mode: it gets the tolerance from the first one
     fake::moteus.replying = true;
     fake::moteus.mode = 7;
     run_motor_ms(COMMAND_PERIOD_MS + 1);
     const uint32_t first_reply_ms = motor::get_state().timestamp_ms;
-    fake::now_ms = first_reply_ms + motor::MOTOR_RESPONSE_TOLERANCE_MS;
+    run_motor_ms(first_reply_ms + motor::MOTOR_RESPONSE_TOLERANCE_MS - fake::now_ms);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
-    fake::now_ms++;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    run_motor_ms(1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NOT_ENABLED, motor::get_last_error());
 }
 
 // main.cpp's INIT_STARTUP: motor::init() (the startup stop, answered in stopped mode), then the screens', PMM's and
@@ -524,15 +536,15 @@ void test_response_tolerance_starts_with_the_command_loop_not_init() {
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::init());
     TEST_ASSERT_EQUAL_INT(0, motor::get_state().mode);  // stopped
     fake::now_ms += 3000;  // the other inits
+    fake::moteus.replying = false;
     motor::update();       // the first command goes out
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
 
     // From then on it's the usual tolerance: a moteus that never follows fails once it's passed
-    fake::moteus.replying = false;
-    fake::now_ms += motor::MOTOR_RESPONSE_TOLERANCE_MS;
+    run_motor_ms(motor::MOTOR_RESPONSE_TOLERANCE_MS);
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
-    fake::now_ms++;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    run_motor_ms(1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
 }
 
 void test_status_check_does_not_log_but_get_last_error_logs_the_reason() {
@@ -543,12 +555,86 @@ void test_status_check_does_not_log_but_get_last_error_logs_the_reason() {
     fake::console.clear();
 
     char reason[160];
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::_motor_status(reason, sizeof(reason)));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, motor::_motor_status(reason, sizeof(reason)));
     TEST_ASSERT_EQUAL_STRING("Moteus faulted: fault code 5", reason);
     TEST_ASSERT_EQUAL_STRING("", fake::console.c_str());
 
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAILURE, motor::get_last_error());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_FAULT_OTHER, motor::get_last_error());
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "fault code 5"));
+}
+
+void test_each_fault_code_has_its_error() {
+    const struct {
+        int fault;
+        ErrorCode error;
+    } cases[] = {
+        // The moteus firmware's fw/error.h
+        {40, ErrorCode::ERROR_MOTOR_UNDERVOLTAGE}, {34, ErrorCode::ERROR_MOTOR_OVERVOLTAGE},
+        {38, ErrorCode::ERROR_MOTOR_OVERTEMP},     {51, ErrorCode::ERROR_MOTOR_OVERTEMP},  // the FETs' junctions
+        {52, ErrorCode::ERROR_MOTOR_OVERTEMP},     {33, ErrorCode::ERROR_MOTOR_FAULT_OTHER},  // the motor, then the driver
+        {35, ErrorCode::ERROR_MOTOR_FAULT_OTHER},  {0, ErrorCode::ERROR_MOTOR_FAULT_OTHER},
+        {-1, ErrorCode::ERROR_MOTOR_FAULT_OTHER},  {127, ErrorCode::ERROR_MOTOR_FAULT_OTHER},
+    };
+    for (const auto& test_case : cases) {
+        setUp();
+        init_motor_following();
+        fake::moteus.mode = 1;
+        fake::moteus.fault = test_case.fault;
+        run_motor_ms(COMMAND_PERIOD_MS + 1);
+        TEST_ASSERT_ERROR(test_case.error, motor::get_last_error());
+        TEST_ASSERT_EQUAL(1, count_logs("ERROR", ("fault code " + std::to_string(test_case.fault)).c_str()));
+    }
+}
+
+void test_a_held_up_main_loop_is_a_stall_not_a_motor_failure() {
+    // Checked before update() has run again, as in a tick whose sensor reads took too long
+    init_motor_following();
+    run_motor_ms(1);
+    fake::now_ms += motor::MOTOR_RESPONSE_TOLERANCE_MS + 50;
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_LOOP_STALLED, motor::get_last_error());
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "Main loop stalled"));
+
+    // Once it runs again, the moteus follows again and it's forgotten
+    run_motor_ms(5 * COMMAND_PERIOD_MS);
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, motor::get_last_error());
+    fake::moteus.replying = false;
+    run_motor_ms(motor::MOTOR_RESPONSE_TOLERANCE_MS + 1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
+}
+
+void test_a_stall_is_only_blamed_past_the_watchdog_and_when_it_made_the_difference() {
+    const uint32_t watchdog_ms = motor::MOTOR_WATCHDOG_MS;
+    const struct {
+        uint32_t stall_ms;
+        uint32_t silent_ms;  // the commands after it going unanswered this long
+        ErrorCode error;
+    } cases[] = {
+        {watchdog_ms + 20, 100, ErrorCode::ERROR_LOOP_STALLED},
+        // The moteus's watchdog wouldn't have tripped
+        {watchdog_ms - 20, 130, ErrorCode::ERROR_MOTOR_NO_REPLY},
+        // No reply for longer than the tolerance, even without the stall
+        {watchdog_ms + 20, motor::MOTOR_RESPONSE_TOLERANCE_MS + 20, ErrorCode::ERROR_MOTOR_NO_REPLY},
+    };
+    for (const auto& test_case : cases) {
+        setUp();
+        init_motor_following();
+        run_motor_ms(1);  // the last reply in
+        fake::moteus.replying = false;
+        fake::now_ms += test_case.stall_ms;
+        run_motor_ms(test_case.silent_ms);
+        TEST_ASSERT_ERROR(test_case.error, motor::get_last_error());
+    }
+}
+
+void test_a_stall_before_the_latest_reply_isnt_blamed() {
+    // The reply waiting since before the stall is read after it: what follows is the moteus's own silence
+    init_motor_following();
+    fake::now_ms += motor::MOTOR_WATCHDOG_MS + 50;
+    fake::moteus.replying = false;
+    motor::update();
+    TEST_ASSERT_EQUAL_UINT32(fake::now_ms, motor::get_state().timestamp_ms);
+    run_motor_ms(motor::MOTOR_RESPONSE_TOLERANCE_MS + 1);
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_MOTOR_NO_REPLY, motor::get_last_error());
 }
 
 // --- Reply history ---
@@ -582,6 +668,32 @@ void test_get_states_since_returns_newer_replies_oldest_first() {
     // Capped at max_states, keeping the oldest
     TEST_ASSERT_EQUAL(2, motor::get_states_since(since, states, 2));
     TEST_ASSERT_EQUAL_FLOAT(0.0f, states[0].q_current);
+}
+
+void test_get_states_since_without_a_buffer_copies_nothing() {
+    init_motor_following();
+    run_motor_ms(5 * COMMAND_PERIOD_MS);
+    TEST_ASSERT_EQUAL(0, motor::get_states_since(0, nullptr, motor::STATE_HISTORY_LENGTH));
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No buffer for the moteus replies"));
+    TEST_ASSERT_EQUAL(0, motor::get_states_since(0, nullptr, 0));  // nothing asked for: fine
+    TEST_ASSERT_EQUAL(1, count_logs("ERROR", "No buffer"));
+}
+
+void test_a_corrupted_reply_history_starts_over() {
+    init_motor_following();
+    run_motor_ms(5 * COMMAND_PERIOD_MS);
+    for (size_t next : {motor::STATE_HISTORY_LENGTH, motor::STATE_HISTORY_LENGTH + 7}) {
+        motor::_history_next = next;
+        motor::_record_reply();
+        TEST_ASSERT_EQUAL(1, motor::_history_next);
+        TEST_ASSERT_EQUAL(1, motor::_history_count);
+    }
+    motor::_history_count = motor::STATE_HISTORY_LENGTH + 1;
+    motor::_record_reply();
+    TEST_ASSERT_EQUAL(1, motor::_history_count);
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "Moteus reply history corrupted"));
+    MotorState states[motor::STATE_HISTORY_LENGTH];
+    TEST_ASSERT_EQUAL(1, motor::get_states_since(0, states, motor::STATE_HISTORY_LENGTH));
 }
 
 void test_only_the_last_state_history_length_replies_are_kept() {
@@ -660,6 +772,7 @@ int main() {
     RUN_TEST(test_request_during_a_reset_stop_gets_its_own_stop);
     RUN_TEST(test_state_is_stale_until_the_first_reply_then_mirrors_replies);
     RUN_TEST(test_poll_skips_other_controllers_frames);
+    RUN_TEST(test_update_reads_no_more_than_the_rx_fifos_3_frames_a_call);
     RUN_TEST(test_lost_reply_is_tolerated_and_the_next_command_still_goes);
     RUN_TEST(test_lost_replies_are_a_motor_failure_only_after_the_tolerance);
     RUN_TEST(test_fault_is_reported_straight_away);
@@ -667,8 +780,14 @@ int main() {
     RUN_TEST(test_first_reply_starts_the_response_tolerance);
     RUN_TEST(test_response_tolerance_starts_with_the_command_loop_not_init);
     RUN_TEST(test_status_check_does_not_log_but_get_last_error_logs_the_reason);
+    RUN_TEST(test_each_fault_code_has_its_error);
+    RUN_TEST(test_a_held_up_main_loop_is_a_stall_not_a_motor_failure);
+    RUN_TEST(test_a_stall_is_only_blamed_past_the_watchdog_and_when_it_made_the_difference);
+    RUN_TEST(test_a_stall_before_the_latest_reply_isnt_blamed);
     RUN_TEST(test_get_states_since_is_empty_when_nothing_is_newer);
     RUN_TEST(test_get_states_since_returns_newer_replies_oldest_first);
+    RUN_TEST(test_get_states_since_without_a_buffer_copies_nothing);
+    RUN_TEST(test_a_corrupted_reply_history_starts_over);
     RUN_TEST(test_only_the_last_state_history_length_replies_are_kept);
     RUN_TEST(test_command_loop_keeps_every_recent_reply_for_slower_callers);
     RUN_TEST(test_get_states_since_works_across_millis_wrapping);

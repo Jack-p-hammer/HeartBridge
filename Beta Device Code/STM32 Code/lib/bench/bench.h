@@ -9,6 +9,8 @@
 //   BENCH,USB_WAIT,<test>                    run_bench.py should open the board's USB serial port and echo test it
 //   METRIC,<test>,<name>,<value>,<unit>      one measurement, judged against tests/host/limits.csv
 //   PROMPT,<test>,<id>,<question>            a yes/no question for the operator, see prompt_yes_no()
+//   TRACE,<test>,<field>,<field>,...         one row of a test's trace, saved by run_bench.py to its own CSV. The
+//                                            first is the header. Printed by the test itself (see test_27_air_descent)
 //   BENCH,DONE,<test>                        the test finished, see end()
 // plus Unity's own result lines (file:line:name:PASS / FAIL:message).
 //

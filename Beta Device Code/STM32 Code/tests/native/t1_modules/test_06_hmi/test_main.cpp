@@ -5,7 +5,13 @@
 // Drawing the timer and voltage moved onto the screens, so here it's the command each sends
 #include <unity.h>  // first, so PlatformIO finds Unity for this test
 
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include "with_hmi.h"
 
 using HMI::AudioPrompt;
@@ -30,6 +36,50 @@ std::vector<std::string> received() {
     fake::smart_screens[0].received.clear();
     fake::smart_screens[1].received.clear();
     return bodies;
+}
+
+// A prompt's trailing silence on the screens' SD card files, in whole ms: the frames after its last sample louder than
+// -50 dBFS, as HMI.cpp's AUDIO_TRAILING_SILENCE_MS was measured. Fails the test unless it's a 16-bit PCM .wav
+uint32_t trailing_silence_ms(const char* file) {
+    const std::filesystem::path path = std::filesystem::path("..") / "Smart Screen Code" / "src" / "audio" / file;
+    std::ifstream stream(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    TEST_ASSERT_TRUE_MESSAGE(bytes.size() > 12 && memcmp(bytes.data(), "RIFF", 4) == 0 &&
+                                 memcmp(bytes.data() + 8, "WAVE", 4) == 0, file);
+    const auto le16 = [&bytes](size_t at) { return static_cast<uint32_t>(bytes[at] | (bytes[at + 1] << 8)); };
+    const auto le32 = [&](size_t at) { return le16(at) | (le16(at + 2) << 16); };
+    uint32_t rate = 0;
+    uint32_t channels = 0;
+    size_t data = 0;
+    size_t data_bytes = 0;
+    for (size_t at = 12; at + 8 <= bytes.size(); at += 8 + le32(at + 4) + (le32(at + 4) & 1)) {
+        if (memcmp(&bytes[at], "fmt ", 4) == 0) {
+            TEST_ASSERT_EQUAL_MESSAGE(1, le16(at + 8), file);    // PCM
+            TEST_ASSERT_EQUAL_MESSAGE(16, le16(at + 22), file);  // bits
+            channels = le16(at + 10);
+            rate = le32(at + 12);
+        } else if (memcmp(&bytes[at], "data", 4) == 0) {
+            data = at + 8;
+            data_bytes = std::min<size_t>(le32(at + 4), bytes.size() - data);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(rate > 0 && channels > 0 && data > 0, file);
+    const double loud = 32768.0 * std::pow(10.0, -50.0 / 20.0);
+    const size_t frames = data_bytes / (2 * channels);
+    size_t silent = 0;  // frames at the end with every channel at or under -50 dBFS
+    bool quiet = true;
+    while (quiet && silent < frames) {
+        const size_t frame = data + (frames - 1 - silent) * 2 * channels;
+        for (uint32_t channel = 0; channel < channels; channel++) {
+            const int16_t sample = static_cast<int16_t>(le16(frame + 2 * channel));
+            quiet = quiet && std::abs(static_cast<int>(sample)) <= loud;
+        }
+        if (quiet) {
+            silent++;
+        }
+    }
+    return static_cast<uint32_t>(silent * 1000 / rate);
 }
 
 void assert_received(const std::vector<std::string>& expected) {
@@ -98,7 +148,7 @@ void test_init_hmi_sets_up_buttons_leds_and_lasers_then_the_screens() {
 
 void test_init_hmi_fails_when_a_screen_doesnt_answer() {
     fake::smart_screens[0].answering = false;
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_INIT_FAILURE, init_hmi());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, init_hmi());
     // The buttons and lasers are set up first all the same, safe
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
 }
@@ -299,17 +349,40 @@ void test_lasers_respond_to_enable_disable() {
     TEST_ASSERT_TRUE(fake::pwm.running);
     TEST_ASSERT_EQUAL_UINT32(HMI::LASER_TIMER_CHANNEL, fake::pwm.channel);
     TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.pin);  // PB14 as TIM15_CH1
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);  // and the timer drives it
     TEST_ASSERT_EQUAL_UINT32(25000, fake::pwm.frequency_hz);
     TEST_ASSERT_EQUAL_UINT32(HMI::LASER_PWM_DUTY_PERCENT, fake::pwm.duty_percent);
 
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::disable_lasers());
     TEST_ASSERT_FALSE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);  // a GPIO again
     TEST_ASSERT_EQUAL(OUTPUT, fake::pin_modes[LASER_PIN]);
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);  // held low, not left to the timer
 
     // On again after being off
     TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::enable_lasers());
     TEST_ASSERT_TRUE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
+}
+
+// Regression: the core's setPWM() only hands the pin back to the timer when the channel isn't already in PWM mode, so
+// once disable_lasers() had made PB14 a GPIO, every later enable ran the timer with the pin still held low. Lasers
+// toggled in PAUSE, and ALIGNMENT after RESET_DEVICE or KNEEL_FAILURE, stayed dark until a power cycle
+void test_lasers_come_back_on_after_every_disable() {
+    constexpr int CYCLES = 5;
+    init_both();  // init_HMI() disables them first
+    for (int cycle = 0; cycle < CYCLES; cycle++) {
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::enable_lasers());
+        TEST_ASSERT_TRUE(fake::pwm.running);
+        TEST_ASSERT_EQUAL(TIMER_OUTPUT_COMPARE_PWM1, fake::pwm.mode);
+        TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
+
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::disable_lasers());
+        TEST_ASSERT_FALSE(fake::pwm.running);
+        TEST_ASSERT_EQUAL(TIMER_OUTPUT_DISABLED, fake::pwm.mode);
+        TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);
+        TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
+    }
 }
 
 void test_laser_enable_disable_is_idempotent() {
@@ -317,10 +390,14 @@ void test_laser_enable_disable_is_idempotent() {
     HMI::enable_lasers();
     HMI::enable_lasers();
     TEST_ASSERT_TRUE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
     HMI::disable_lasers();
     HMI::disable_lasers();
     TEST_ASSERT_FALSE(fake::pwm.running);
+    TEST_ASSERT_EQUAL(NC, fake::pwm.routed_pin);
     TEST_ASSERT_EQUAL(LOW, fake::pin_levels[LASER_PIN]);
+    HMI::enable_lasers();
+    TEST_ASSERT_EQUAL(LASER_PWM_PIN, fake::pwm.routed_pin);
 }
 
 void test_laser_pwm_constants_are_in_range() {
@@ -369,12 +446,99 @@ void test_clear_screen_and_voltage_commands() {
     assert_received({"CLR", "VLT,24.3", "VLT,24.0", "VLT,-"});
 }
 
+void test_a_voltage_of_any_size_is_sent_whole() {
+    // Not cut short into some other number: the screens refuse what they can't draw (SCREEN_PROTOCOL.md)
+    init_both();
+    for (float volts : {-FLT_MAX, FLT_MAX, 1e10f}) {
+        char expected[64];
+        snprintf(expected, sizeof(expected), "VLT,%.1f", static_cast<double>(volts));
+        TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::draw_voltage(volts));
+        assert_received({expected});
+    }
+}
+
+void test_an_image_or_prompt_that_isnt_in_the_lists_is_refused() {
+    init_both();
+    for (int index : {-1, 99}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_image(static_cast<Image>(index)));
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_audio(static_cast<AudioPrompt>(index), 0.0f));
+    }
+    TEST_ASSERT_EQUAL(2, count_logs("ERROR", "No image"));
+    TEST_ASSERT_EQUAL(2, count_logs("ERROR", "No audio prompt"));
+    assert_received({});
+    TEST_ASSERT_TRUE(HMI::audio_finished());  // a refused prompt doesn't count as playing
+}
+
+void test_a_voltage_that_isnt_a_number_is_refused() {
+    init_both();
+    for (float volts : {NAN, INFINITY, -INFINITY}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::draw_voltage(volts));
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "not drawn: not a number"));
+    assert_received({});
+}
+
+void test_a_repeat_delay_past_the_screens_ten_minutes_is_refused() {
+    // The screens take a repeat of up to 600000 ms (Smart Screen Code's audio.h MAX_REPEAT_MS)
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::set_audio(AudioPrompt::STARTUP, 600.0f));
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::set_audio(AudioPrompt::STARTUP, NAN));  // no delay
+    assert_received({"AUD,startup.wav,600000", "AUD,startup.wav,0"});
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::stop_audio());
+    assert_received({"AUDSTOP"});
+    for (float delay_sec : {600.001f, 1e10f, INFINITY}) {
+        TEST_ASSERT_ERROR(ErrorCode::INTERNAL_ERROR, HMI::set_audio(AudioPrompt::STARTUP, delay_sec));
+    }
+    TEST_ASSERT_EQUAL(3, count_logs("ERROR", "is past the screens'"));
+    assert_received({});
+    TEST_ASSERT_TRUE(HMI::audio_finished());  // a refused prompt doesn't count as playing
+}
+
 void test_draw_timer_sends_whole_seconds() {
     init_both();
     const uint32_t seconds[] = {0, 59, 61, 3599, 3725, 100000};
     for (uint32_t sec : seconds) {
         TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::draw_timer(sec));
         assert_received({"TMR," + std::to_string(sec)});
+    }
+}
+
+void test_draw_error_code_sends_the_name_without_error_and_the_state() {
+    init_both();
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
+                      HMI::draw_error_code(ErrorCode::ERROR_MOTOR_NO_REPLY, CPRState::ZEROING));
+    assert_received({"CODE,MOTOR_NO_REPLY,ZEROING"});
+    // No "ERROR_" in front to leave out
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION,
+                      HMI::draw_error_code(ErrorCode::INTERNAL_ERROR, CPRState::COMPRESSION));
+    assert_received({"CODE,INTERNAL_ERROR,COMPRESSION"});
+}
+
+void test_every_error_in_every_state_is_sent_whole_in_a_form_the_screens_take() {
+    const ErrorCode errors[] = {
+#define X(name) ErrorCode::name,
+        ERROR_CODE_LIST(X)
+#undef X
+    };
+    const CPRState states[] = {
+#define X(name) CPRState::name,
+        CPR_STATE_LIST(X)
+#undef X
+    };
+    init_both();
+    for (ErrorCode error : errors) {
+        for (CPRState state : states) {
+            std::string name = error_name(error);
+            name = name.rfind("ERROR_", 0) == 0 ? name.substr(6) : name;
+            // SCREEN_PROTOCOL.md's CODE: each 1 to 24 of A-Z, 0-9 and _
+            for (const std::string& field : {name, std::string(state_name(state))}) {
+                TEST_ASSERT_TRUE_MESSAGE(field.size() >= 1 && field.size() <= 24, field.c_str());
+                TEST_ASSERT_TRUE_MESSAGE(field.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") ==
+                                         std::string::npos, field.c_str());
+            }
+            TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::draw_error_code(error, state));
+            assert_received({"CODE," + name + "," + state_name(state)});  // not cut short
+        }
     }
 }
 
@@ -428,7 +592,7 @@ void test_set_image_audio_sends_the_image_then_the_audio() {
 void test_set_image_audio_short_circuits_on_image_failure() {
     init_both();
     leave_queue_slots(1);  // no room for the image's two copies
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "\"IMG,paused.jpg\" not sent"));
     TEST_ASSERT_EQUAL(0, count_logs("ERROR", "AUD"));  // not tried
     TEST_ASSERT_TRUE(HMI::audio_finished());  // no prompt set
@@ -437,7 +601,7 @@ void test_set_image_audio_short_circuits_on_image_failure() {
 void test_set_image_audio_propagates_audio_failure_when_image_succeeds() {
     init_both();
     leave_queue_slots(screens::SCREEN_COUNT);  // room for the image only
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image_audio(Image::PAUSE, AudioPrompt::PAUSE));
     TEST_ASSERT_EQUAL(1, count_logs("ERROR", "\"AUD,paused.wav,1000\" not sent"));
     TEST_ASSERT_TRUE(HMI::audio_finished());  // the prompt didn't go out
 }
@@ -445,12 +609,13 @@ void test_set_image_audio_propagates_audio_failure_when_image_succeeds() {
 void test_screen_functions_report_a_full_queue() {
     init_both();
     leave_queue_slots(1);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_image(Image::ABORT));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::clear_screen());
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::draw_voltage(24.0f));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::draw_timer(5));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::set_audio(AudioPrompt::ABORT, 1.0f));
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::stop_audio());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_image(Image::ABORT));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::clear_screen());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_voltage(24.0f));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_timer(5));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::draw_error_code(ErrorCode::ERROR_MOTOR_NO_REPLY, CPRState::WAIT));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::set_audio(AudioPrompt::ABORT, 1.0f));
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_QUEUE_FULL, HMI::stop_audio());
 }
 
 // --- check_screens() ---
@@ -470,7 +635,7 @@ void test_check_screens_reports_screen_failures_once() {
     fake::smart_screens[0].answering = false;
     HMI::clear_screen();
     run_hmi_ms(screens::SEND_ATTEMPTS * (screens::REPLY_TIMEOUT_MS + 1) + 10);
-    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN_FAILURE, HMI::check_screens());
+    TEST_ASSERT_ERROR(ErrorCode::ERROR_SCREEN1_NO_REPLY, HMI::check_screens());
 }
 
 // --- audio_finished() ---
@@ -529,6 +694,27 @@ void test_audio_finished_before_any_prompt_has_ever_played() {
     TEST_ASSERT_TRUE(HMI::audio_finished());
 }
 
+// One screen alone (screens::use_only(), for run_bench.py --screen): the other never gets the prompt, so it isn't
+// waited for
+void test_audio_finished_with_one_screen_waits_for_it_alone() {
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, screens::use_only(1));
+    fake::smart_screens[1].answering = false;  // not on the bus
+    init_both();
+    fake::smart_screens[0].audio_length_ms = 2000;
+    HMI::set_audio(AudioPrompt::UNFOLD, HMI::DEFAULT_AUDIO_REPEAT_DELAY_SEC);
+    TEST_ASSERT_FALSE(HMI::audio_finished());  // screen 1 hasn't replied
+
+    run_hmi_ms(3);
+    TEST_ASSERT_TRUE(screens::get_audio_reply(0).replied);
+    TEST_ASSERT_EQUAL(0, fake::smart_screens[1].received.size());
+    const uint32_t speech_end_ms = screens::get_audio_reply(0).reply_ms + 2000 - HMI::AUDIO_TRAILING_SILENCE_MS;
+    fake::now_ms = speech_end_ms - 1;
+    TEST_ASSERT_FALSE(HMI::audio_finished());
+    fake::now_ms = speech_end_ms;
+    TEST_ASSERT_TRUE(HMI::audio_finished());
+    TEST_ASSERT_ERROR(ErrorCode::NORMAL_OPERATION, HMI::check_screens());
+}
+
 void test_a_new_prompt_is_not_finished_until_its_own_replies() {
     init_both();
     HMI::set_audio(AudioPrompt::ALIGNMENT, 1.0f);
@@ -541,8 +727,20 @@ void test_a_new_prompt_is_not_finished_until_its_own_replies() {
 }
 
 void test_audio_trailing_silence_is_under_every_waited_on_prompt() {
-    // The shortest waited-on prompt's trailing silence (unfoldExpose.wav, 0.846 s) is the most it can be
-    TEST_ASSERT_TRUE(HMI::AUDIO_TRAILING_SILENCE_MS <= 846);
+    // Measured from the prompts main.cpp waits on with audio_finished() (STARTUP, UNFOLD_CUT_CLOTHES, ALIGNMENT,
+    // KNEELING, PAUSE, KNEEL_FAILURE). No more than any one's trailing silence, so none is reported finished early,
+    // and within 10 ms of the shortest's, so it's re-measured when the files change
+    const AudioPrompt waited_on[] = {AudioPrompt::STARTUP, AudioPrompt::UNFOLD,   AudioPrompt::ALIGNMENT,
+                                     AudioPrompt::KNEELING, AudioPrompt::PAUSE, AudioPrompt::KNEEL_FAILURE};
+    uint32_t shortest_ms = UINT32_MAX;
+    for (const AudioPrompt prompt : waited_on) {
+        const char* file = HMI::AUDIO_PROMPT_FILES[static_cast<int>(prompt)];
+        const uint32_t silence_ms = trailing_silence_ms(file);
+        TEST_ASSERT_TRUE_MESSAGE(HMI::AUDIO_TRAILING_SILENCE_MS <= silence_ms, file);
+        shortest_ms = std::min(shortest_ms, silence_ms);
+    }
+    TEST_ASSERT_EQUAL_UINT32(100, shortest_ms);  // kneelFailure.wav, as HMI.cpp's comment says
+    TEST_ASSERT_TRUE(shortest_ms - HMI::AUDIO_TRAILING_SILENCE_MS < 10);
 }
 
 int main() {
@@ -561,12 +759,19 @@ int main() {
     RUN_TEST(test_both_buttons_held_inside_lockout_trips_when_lockout_ends);
     RUN_TEST(test_both_buttons_shares_lockout_with_single_buttons);
     RUN_TEST(test_lasers_respond_to_enable_disable);
+    RUN_TEST(test_lasers_come_back_on_after_every_disable);
     RUN_TEST(test_laser_enable_disable_is_idempotent);
     RUN_TEST(test_laser_pwm_constants_are_in_range);
     RUN_TEST(test_set_image_sends_each_images_file);
     RUN_TEST(test_every_image_and_prompt_is_on_the_screens_sd_card_files);
     RUN_TEST(test_clear_screen_and_voltage_commands);
+    RUN_TEST(test_a_voltage_of_any_size_is_sent_whole);
+    RUN_TEST(test_an_image_or_prompt_that_isnt_in_the_lists_is_refused);
+    RUN_TEST(test_a_voltage_that_isnt_a_number_is_refused);
+    RUN_TEST(test_a_repeat_delay_past_the_screens_ten_minutes_is_refused);
     RUN_TEST(test_draw_timer_sends_whole_seconds);
+    RUN_TEST(test_draw_error_code_sends_the_name_without_error_and_the_state);
+    RUN_TEST(test_every_error_in_every_state_is_sent_whole_in_a_form_the_screens_take);
     RUN_TEST(test_set_audio_sends_the_prompt_and_its_repeat_delay);
     RUN_TEST(test_set_audio_restarts_even_for_the_same_prompt);
     RUN_TEST(test_stop_audio_stops_prompt_and_reports_finished);
@@ -580,6 +785,7 @@ int main() {
     RUN_TEST(test_audio_finished_never_while_a_screen_hasnt_replied);
     RUN_TEST(test_audio_finished_straight_away_for_prompt_shorter_than_trailing_silence);
     RUN_TEST(test_audio_finished_before_any_prompt_has_ever_played);
+    RUN_TEST(test_audio_finished_with_one_screen_waits_for_it_alone);
     RUN_TEST(test_a_new_prompt_is_not_finished_until_its_own_replies);
     RUN_TEST(test_audio_trailing_silence_is_under_every_waited_on_prompt);
     return UNITY_END();

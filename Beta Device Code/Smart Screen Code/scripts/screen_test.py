@@ -162,6 +162,11 @@ def selftest(screen: Screen) -> bool:
         check("Voltage", f"VLT,{volts}", ["OK"], reply_limit_s)
         time.sleep(0.8)
 
+    check("Image for the error code", "IMG,abort.jpg", ["OK"], reply_limit_s)
+    for code in ("ZEROING_NO_CONTACT,ZEROING", "MOTOR_NO_REPLY,COMPRESSION"):
+        check("Error code", f"CODE,{code}", ["OK"], reply_limit_s)
+        time.sleep(0.8)
+
     for prompt in prompts:
         reply = check("Audio", f"AUD,{prompt.name},500", ["OK"], reply_limit_s)
         expected_ms = wav_length_ms(prompt)
@@ -175,7 +180,7 @@ def selftest(screen: Screen) -> bool:
     check("Audio stop", "AUDSTOP", ["OK"], reply_limit_s)
     check("Missing audio", "AUD,no_such_prompt.wav,0", ["ERR", "NOFILE"], reply_limit_s)
 
-    for body in ("BOGUS", "IMG", "TMR,abc", "TMR,-1", "VLT,abc", "AUD,startup.wav", "PING,extra"):
+    for body in ("BOGUS", "IMG", "TMR,abc", "TMR,-1", "VLT,abc", "CODE,abc,ZEROING", "AUD,startup.wav", "PING,extra"):
         check("Bad command", body, ["ERR", "BADCMD"], reply_limit_s)
 
     # Frames the screen must ignore (no reply)

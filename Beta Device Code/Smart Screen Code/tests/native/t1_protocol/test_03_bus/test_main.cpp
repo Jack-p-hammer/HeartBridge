@@ -114,8 +114,8 @@ void test_the_protocol_docs_example_frames_get_the_replies_it_shows() {
     TEST_ASSERT_EQUAL(1, fake::jpeg.decodes);
     TEST_ASSERT_EQUAL_STRING("", send(">2,8,IMG,alignment.jpg*49\n").c_str());  // the other screen's
     TEST_ASSERT_EQUAL(1, fake::jpeg.decodes);
-    // The doc's 6840 is only an example: the real alignment.wav plays for 4440 ms
-    TEST_ASSERT_EQUAL_STRING(reply(9, "OK,4440").c_str(), send(">1,9,AUD,alignment.wav,1000*68\n").c_str());
+    // The doc's 6840 is only an example: the real alignment.wav plays for 3846 ms
+    TEST_ASSERT_EQUAL_STRING(reply(9, "OK,3846").c_str(), send(">1,9,AUD,alignment.wav,1000*68\n").c_str());
     TEST_ASSERT_TRUE(audio::_playing);
 }
 
@@ -218,6 +218,39 @@ void test_vlt_out_of_range_or_not_a_number_is_badcmd() {
     TEST_ASSERT_FALSE(display::_voltage.shown);
 }
 
+void test_code_draws_the_error_code_and_its_state() {
+    const std::string longest(24, 'A');
+    const struct {
+        std::string name;
+        std::string state;
+    } cases[] = {{"MOTOR_NO_REPLY", "ZEROING"}, {"SCREEN1_NO_REPLY", "UNFOLD_CUT_CLOTHES"}, {"E06", "7"}, {"_", "_"},
+                 {longest, longest}};
+    start_screen();
+    unsigned seq = 0;
+    for (const auto& c : cases) {
+        assert_reply(reply(seq, "OK"), run(seq, "CODE," + c.name + "," + c.state), c.name);
+        TEST_ASSERT_TRUE(display::_error_code.shown);
+        TEST_ASSERT_EQUAL_MESSAGE(display::_text_width(c.name.c_str(), display::ERROR_CODE_SHRINK),
+                                  display::_error_code.rect.width, c.name.c_str());
+        TEST_ASSERT_EQUAL_MESSAGE(display::_text_width(("in " + c.state).c_str(), display::ERROR_STATE_SHRINK),
+                                  display::_error_state.rect.width, c.state.c_str());
+        seq++;
+    }
+}
+
+void test_code_with_a_bad_name_or_state_is_badcmd() {
+    const std::string cases[] = {"", std::string(25, 'A'), "motor_no_reply", "MOTOR NO REPLY", "MOTOR-NO-REPLY",
+                                 " MOTOR", "MOTOR.", "M\xC3\x89"};
+    start_screen();
+    unsigned seq = 0;
+    for (const std::string& bad : cases) {
+        assert_badcmd(seq++, "CODE," + bad + ",ZEROING");
+        assert_badcmd(seq++, "CODE,MOTOR_NO_REPLY," + bad);
+    }
+    TEST_ASSERT_FALSE(display::_error_code.shown);
+    TEST_ASSERT_FALSE(display::_error_state.shown);
+}
+
 void test_aud_plays_the_prompt_and_replies_with_one_plays_length() {
     start_screen();
     Wav wav;
@@ -264,7 +297,8 @@ void test_audstop_stops_the_prompt_and_is_ok_with_nothing_playing() {
 
 void test_each_command_with_the_wrong_number_of_arguments_is_badcmd() {
     const char* const cases[] = {"PING,1",  "IMG",          "IMG,a.jpg,b.jpg", "CLR,1", "TMR", "TMR,1,2", "VLT",
-                                 "VLT,1,2", "AUD,a.wav",    "AUD,a.wav,0,0",   "AUD",   "AUDSTOP,1", "PING,"};
+                                 "VLT,1,2", "AUD,a.wav",    "AUD,a.wav,0,0",   "AUD",   "AUDSTOP,1", "PING,",
+                                 "CODE",    "CODE,A",    "CODE,A,B,C"};
     start_screen();
     sd_write_jpeg("a.jpg", fake::LCD_WIDTH, fake::LCD_HEIGHT);
     sd_write_wav("a.wav", Wav());
@@ -274,6 +308,29 @@ void test_each_command_with_the_wrong_number_of_arguments_is_badcmd() {
     }
     TEST_ASSERT_EQUAL(0, fake::jpeg.decodes);
     TEST_ASSERT_FALSE(audio::_playing);
+}
+
+void test_more_arguments_than_any_command_takes_is_badcmd_however_many() {
+    // MAX_ARGS (4) is the most read: one past it, or far past it, is refused without running
+    start_screen();
+    sd_write_wav("a.wav", Wav());
+    assert_badcmd(0, "AUD,a.wav,0,0,0,0");
+    assert_badcmd(1, "AUD,a.wav,0" + std::string(60, ','));
+    TEST_ASSERT_FALSE(audio::_playing);
+}
+
+void test_the_checksum_counts_no_more_than_a_frames_96_characters() {
+    std::string line;
+    for (int i = 0; i < 200; i++) {
+        line += static_cast<char>('A' + i % 26);
+    }
+    uint8_t first_96 = 0;
+    for (int i = 0; i < 96; i++) {
+        first_96 ^= static_cast<uint8_t>(line[i]);
+    }
+    TEST_ASSERT_EQUAL_HEX8(first_96, bus::_checksum(line.data(), line.data() + line.size()));
+    TEST_ASSERT_EQUAL_HEX8(first_96, bus::_checksum(line.data(), line.data() + 96));
+    TEST_ASSERT_NOT_EQUAL(first_96, bus::_checksum(line.data(), line.data() + 95));
 }
 
 void test_an_unknown_or_lowercase_command_is_badcmd() {
@@ -403,6 +460,17 @@ void test_frames_arriving_together_each_get_a_reply_in_order() {
     TEST_ASSERT_TRUE(fake::uart.rx.empty());
 }
 
+void test_one_pass_reads_no_more_than_the_uarts_buffers_hold_and_the_rest_waits() {
+    start_screen();
+    // The driver's 2048-byte buffer and the UART's 128-byte FIFO: past them, more came in while the pass ran
+    const size_t buffers = 2048 + 128;
+    const std::string ping = command(1, "PING");
+    assert_reply("", send(std::string(buffers + 100, 'a') + "\n" + ping), "first pass");
+    TEST_ASSERT_EQUAL(100 + 1 + ping.size(), fake::uart.rx.size());
+    assert_reply(reply(1, "OK"), send(""), "next pass");
+    TEST_ASSERT_TRUE(fake::uart.rx.empty());
+}
+
 void test_a_line_up_to_96_characters_is_read_and_a_longer_one_is_dropped() {
     start_screen();
     // ">1,1,TMR," and "*CK" around the seconds, with leading zeros
@@ -508,6 +576,170 @@ void test_each_command_run_is_logged_with_its_reply() {
     TEST_ASSERT_EQUAL(1, count_logs('E', "bus: FOO,1: ERR,BADCMD"));
 }
 
+void test_a_reply_the_uart_doesnt_take_is_logged_and_the_mcu_asks_again() {
+    start_screen();
+    fake::uart.write_fails = true;
+    TEST_ASSERT_EQUAL_STRING("", run(5, "PING").c_str());
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Reply not sent: the MCU will time out and ask again"));
+    TEST_ASSERT_EQUAL_STRING("", run(5, "PING").c_str());  // the MCU's retry, resent from the last reply
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Reply not sent again"));
+    fake::uart.write_fails = false;
+    assert_reply(reply(5, "OK"), run(5, "PING"), "PING once the UART takes it");
+}
+
+void test_without_the_uarts_driver_nothing_is_read() {
+    bus_receive(command(1, "PING"));  // never started: bus::init() wasn't run, or failed
+    bus::update();
+    TEST_ASSERT_EQUAL(command(1, "PING").size(), fake::uart.rx.size());
+    TEST_ASSERT_EQUAL_STRING("", take_tx().c_str());
+}
+
+void test_no_argument_is_never_a_file_name_or_code() {
+    TEST_ASSERT_FALSE(bus::_valid_file_name(nullptr));
+    TEST_ASSERT_FALSE(bus::_valid_code_field(nullptr));
+    TEST_ASSERT_TRUE(bus::_valid_file_name("a.jpg"));
+    TEST_ASSERT_TRUE(bus::_valid_code_field("ZEROING"));
+}
+
+// --- RS485 echo (RS485_ECHO, the screen1_echo and screen2_echo builds) ---
+
+namespace {
+
+// A frame as it's printed in an echo line: without its "\n"
+std::string echoed(const std::string& frame_text) {
+    return frame_text.substr(0, frame_text.size() - 1);
+}
+
+// The console lines that are echo lines ("I bus: RX..."), in order
+std::vector<std::string> echo_lines() {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start < fake::console.size()) {
+        const size_t end = fake::console.find('\n', start);
+        const std::string line = fake::console.substr(start, end - start);
+        if (line.rfind("I bus: RX", 0) == 0) {
+            lines.push_back(line);
+        }
+        start = end == std::string::npos ? fake::console.size() : end + 1;
+    }
+    return lines;
+}
+
+// The screen started, with the echo on
+void start_screen_echoing() {
+    bus::_echo = true;
+    start_screen();
+}
+
+}  // namespace
+
+void test_echo_is_off_unless_the_build_turns_it_on() {
+    TEST_ASSERT_EQUAL(0, RS485_ECHO);  // the native build, like screen1 and screen2
+    TEST_ASSERT_FALSE(bus::_echo);
+    start_screen();
+    assert_reply(reply(7, "OK"), run(7, "PING"), "PING");
+    bus::update();
+    TEST_ASSERT_EQUAL(0, echo_lines().size());
+    TEST_ASSERT_EQUAL(0, count_logs('I', "RS485 echo on"));
+}
+
+void test_echo_says_so_at_init() {
+    start_screen();
+    TEST_ASSERT_EQUAL(0, count_logs('I', "RS485 echo on"));
+    bus::_echo = true;
+    TEST_ASSERT_EQUAL(ESP_OK, bus::init());
+    TEST_ASSERT_EQUAL(1, count_logs('I', "RS485 echo on: every byte received is printed, as \"RX: ...\""));
+}
+
+void test_echo_prints_each_line_before_running_it_and_the_reply_is_unchanged() {
+    start_screen_echoing();
+    const std::string ping = command(7, "PING");
+    assert_reply(reply(7, "OK"), send(ping), "PING with the echo on");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(ping)).c_str(), lines[0].c_str());
+    TEST_ASSERT_TRUE(fake::console.find("I bus: RX: ") < fake::console.find("I bus: PING: OK"));
+}
+
+void test_echo_prints_the_lines_the_screen_ignores() {
+    start_screen_echoing();
+    const std::string other_screen = command(8, "PING", 2);
+    const std::string other_reply = frame('<', "2,8,OK");
+    const std::string bad_checksum = ">1,9,PING*00\n";
+    TEST_ASSERT_EQUAL_STRING("", send(other_screen + other_reply + bad_checksum).c_str());
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(3, lines.size());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(other_screen)).c_str(), lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(other_reply)).c_str(), lines[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: >1,9,PING*00", lines[2].c_str());
+}
+
+void test_echo_escapes_bytes_that_arent_printable() {
+    start_screen_echoing();
+    send(std::string("\x8F\r\\A\x7F\x1F ~", 8) + std::string(1, '\0') + "\n");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: \\x8F\\x0D\\\\A\\x7F\\x1F ~\\x00", lines[0].c_str());
+    TEST_ASSERT_EQUAL(1, count_logs('I', "RX: "));
+}
+
+void test_echo_prints_bytes_with_no_line_end_once_a_burst_ends() {
+    start_screen_echoing();
+    TEST_ASSERT_EQUAL_STRING("", send("\x55\xAA").c_str());
+    TEST_ASSERT_EQUAL(0, echo_lines().size());  // more may come in the next pass
+    bus::update();  // nothing more: the burst is over
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(1, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX (no line end yet): U\\xAA", lines[0].c_str());
+    bus::update();
+    TEST_ASSERT_EQUAL(1, echo_lines().size());  // printed once
+}
+
+void test_echo_prints_a_long_run_in_pieces_of_echo_bytes() {
+    start_screen_echoing();
+    send(std::string(2 * bus::ECHO_BYTES + 5, 'A') + "\n");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(3, lines.size());
+    const std::string piece = "I bus: RX (no line end yet): " + std::string(bus::ECHO_BYTES, 'A');
+    TEST_ASSERT_EQUAL_STRING(piece.c_str(), lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(piece.c_str(), lines[1].c_str());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: AAAAA", lines[2].c_str());
+}
+
+void test_echo_prints_an_empty_line_and_the_next_line_whole() {
+    start_screen_echoing();
+    const std::string ping = command(7, "PING");
+    assert_reply(reply(7, "OK"), send("\n" + ping), "PING after an empty line");
+    const std::vector<std::string> lines = echo_lines();
+    TEST_ASSERT_EQUAL(2, lines.size());
+    TEST_ASSERT_EQUAL_STRING("I bus: RX: ", lines[0].c_str());
+    TEST_ASSERT_EQUAL_STRING(("I bus: RX: " + echoed(ping)).c_str(), lines[1].c_str());
+}
+
+void test_escape_refuses_text_it_doesnt_fit_in() {
+    char text[8] = "unused";
+    TEST_ASSERT_EQUAL(0, bus::_escape(0x8F, text, 4));  // "\x8F" and its '\0' need 5
+    TEST_ASSERT_EQUAL_STRING("unused", text);
+    TEST_ASSERT_EQUAL(4, bus::_escape(0x8F, text, 5));
+    TEST_ASSERT_EQUAL_STRING("\\x8F", text);
+    TEST_ASSERT_EQUAL(0, bus::_escape('A', text, 1));
+    TEST_ASSERT_EQUAL(0, bus::_escape('A', nullptr, sizeof(text)));
+    TEST_ASSERT_EQUAL(1, bus::_escape('A', text, 2));
+    TEST_ASSERT_EQUAL_STRING("A", text);
+}
+
+// Invariant: the echo never holds more than ECHO_BYTES, but if memory ever said so, the bytes are dropped, logged
+void test_echo_drops_an_overrun_echo_buffer_and_logs_it() {
+    start_screen_echoing();
+    bus::_echo_length = bus::ECHO_BYTES + 1;
+    bus::update();
+    TEST_ASSERT_EQUAL(1, count_logs('E', "Echo buffer overrun (129 bytes), dropped"));
+    TEST_ASSERT_EQUAL(0, bus::_echo_length);
+    TEST_ASSERT_EQUAL(0, echo_lines().size());
+    assert_reply(reply(7, "OK"), run(7, "PING"), "PING after the overrun");
+    TEST_ASSERT_EQUAL(1, echo_lines().size());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_init_starts_uart1_at_115200_8n1_with_no_flow_control_on_the_rs485_pins);
@@ -523,11 +755,15 @@ int main() {
     RUN_TEST(test_tmr_with_anything_but_a_whole_number_is_badcmd);
     RUN_TEST(test_vlt_draws_volts_and_dash_erases_them);
     RUN_TEST(test_vlt_out_of_range_or_not_a_number_is_badcmd);
+    RUN_TEST(test_code_draws_the_error_code_and_its_state);
+    RUN_TEST(test_code_with_a_bad_name_or_state_is_badcmd);
     RUN_TEST(test_aud_plays_the_prompt_and_replies_with_one_plays_length);
     RUN_TEST(test_aud_replies_nofile_or_audio);
     RUN_TEST(test_aud_with_a_bad_repeat_is_badcmd);
     RUN_TEST(test_audstop_stops_the_prompt_and_is_ok_with_nothing_playing);
     RUN_TEST(test_each_command_with_the_wrong_number_of_arguments_is_badcmd);
+    RUN_TEST(test_more_arguments_than_any_command_takes_is_badcmd_however_many);
+    RUN_TEST(test_the_checksum_counts_no_more_than_a_frames_96_characters);
     RUN_TEST(test_an_unknown_or_lowercase_command_is_badcmd);
     RUN_TEST(test_more_arguments_than_any_command_takes_is_badcmd);
     RUN_TEST(test_a_file_name_that_could_leave_its_folder_or_is_too_long_is_badcmd);
@@ -536,6 +772,7 @@ int main() {
     RUN_TEST(test_carriage_returns_are_ignored_anywhere);
     RUN_TEST(test_a_frame_split_across_passes_runs_once_it_has_its_newline);
     RUN_TEST(test_frames_arriving_together_each_get_a_reply_in_order);
+    RUN_TEST(test_one_pass_reads_no_more_than_the_uarts_buffers_hold_and_the_rest_waits);
     RUN_TEST(test_a_line_up_to_96_characters_is_read_and_a_longer_one_is_dropped);
     RUN_TEST(test_the_same_seq_and_command_again_gets_the_reply_again_without_running_it);
     RUN_TEST(test_an_err_reply_is_sent_again_too);
@@ -545,5 +782,18 @@ int main() {
     RUN_TEST(test_frames_ignored_in_between_dont_forget_the_last_command);
     RUN_TEST(test_the_first_command_after_power_up_runs_whatever_its_seq);
     RUN_TEST(test_each_command_run_is_logged_with_its_reply);
+    RUN_TEST(test_a_reply_the_uart_doesnt_take_is_logged_and_the_mcu_asks_again);
+    RUN_TEST(test_without_the_uarts_driver_nothing_is_read);
+    RUN_TEST(test_no_argument_is_never_a_file_name_or_code);
+    RUN_TEST(test_echo_is_off_unless_the_build_turns_it_on);
+    RUN_TEST(test_echo_says_so_at_init);
+    RUN_TEST(test_echo_prints_each_line_before_running_it_and_the_reply_is_unchanged);
+    RUN_TEST(test_echo_prints_the_lines_the_screen_ignores);
+    RUN_TEST(test_echo_escapes_bytes_that_arent_printable);
+    RUN_TEST(test_echo_prints_bytes_with_no_line_end_once_a_burst_ends);
+    RUN_TEST(test_echo_prints_a_long_run_in_pieces_of_echo_bytes);
+    RUN_TEST(test_echo_prints_an_empty_line_and_the_next_line_whole);
+    RUN_TEST(test_escape_refuses_text_it_doesnt_fit_in);
+    RUN_TEST(test_echo_drops_an_overrun_echo_buffer_and_logs_it);
     return UNITY_END();
 }

@@ -10,9 +10,11 @@ Each tier needs the one before it to pass on the same board.
 
 | Tier | Folder | What's plugged in | Status |
 |---|---|---|---|
-| 0 | `real_hw/t0_chip/` | The board alone, on USB | `test_00` to `test_02` written, not yet run on hardware |
-| 1 | `real_hw/t1_board/` | The board with its own LCD and SD card, on USB. Nothing on its RS485 or speaker connectors | `test_10` to `test_17` written, not yet run on hardware |
-| 2 | `real_hw/t2_system/` | The screen's outside connections, one at a time: the speaker, then RS485 | `test_20` and `test_21` written, not yet run on hardware |
+| 0 | `real_hw/t0_chip/` | The board alone, on USB | All passed (2026-12-11) |
+| 1 | `real_hw/t1_board/` | The board with its own LCD and SD card, on USB. Nothing on its RS485 or speaker connectors | All passed (2026-12-11) |
+| 2 | `real_hw/t2_system/` | The screen's outside connections, one at a time: the speaker, then RS485 | `test_20` passed (2026-12-11). `test_21`: no recorded run |
+
+The statuses come from the bench logs (`tests/host/results/logs/`) up to 2026-12-11, before later firmware changes. A run on another computer may be missing from them.
 
 A screen's only outside connections are its RS485 line and power from the main board, and its speaker; everything else (LCD, SD card, codec, transceiver) is on the board or in the screen. So most tests are tier 1. Every tier builds with `[env:real_hw]`, as the screen at address 1, with all of `src/`, so tests call the firmware's modules (`board`, `display`, `audio`, `bus`). The test's `app_main()` replaces `main.cpp`'s.
 
@@ -52,7 +54,7 @@ The board with its LCD and SD card, on USB, nothing on the RS485 or speaker conn
 | `test_13_codec` | The ES8311's chip ID, and `audio::init()` starting I2S, the codec and the amplifier | |
 | `test_14_audio` | Every prompt on the card plays to its end through `audio::play()` and `audio::update()`, which never holds up the loop; a missing prompt is `NOFILE`. No speaker needed | |
 | `test_15_lcd` | The LCD and backlight as `board::init_lcd()` starts them: solid colours, a one-pixel border, the backlight dimming | Answer 7 questions about the screen |
-| `test_16_images` | Every image on the card through `display::show_image()` (the JPEG decoder) within the MCU's 500 ms, the timer and the voltage drawn over them, a missing image is `NOFILE` | Answer 3 questions about the screen |
+| `test_16_images` | Every image on the card through `display::show_image()` (the JPEG decoder) within the MCU's 500 ms, the timer, the voltage and an error code drawn over them, a missing image is `NOFILE` | Answer 4 questions about the screen |
 | `test_17_rs485_uart` | The RS485 UART and transceiver with nothing on the bus: a quiet bus stays quiet, and 4,096 bytes go out at 115200 baud without the board hearing them (its auto-direction transceiver turns its receiver off while it sends) | |
 
 ## Tier 2 tests

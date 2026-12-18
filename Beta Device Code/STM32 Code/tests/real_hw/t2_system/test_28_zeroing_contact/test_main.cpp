@@ -47,8 +47,9 @@ using sensing::CONTACT_SPIKE_SAMPLES;
 using sensing::CONTACT_THRESHOLD_A;
 constexpr uint32_t SETTLE_MS = static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
 constexpr uint32_t BASELINE_END_MS = static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
-// Where zeroing stops the descent without contact: the ball screw's travel less one compression (actuation.h)
-constexpr float TRAVEL_LIMIT_M = actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M;
+// Where zeroing stops the descent without contact: the ball screw's travel less one compression (as actuation.cpp's ZEROING_PLUNGER_TRAVEL_LIMIT_M)
+constexpr float COMPRESSION_DEPTH_CM = 5.08f;  // as actuation.cpp
+constexpr float TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
 // The detection compares nothing until its baseline window has passed in air: about 2.3 cm at the zeroing speed
 constexpr float MIN_OBJECT_DEPTH_M = 0.03f;
 static_assert(MIN_OBJECT_DEPTH_M > (CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * motor::ZEROING_DESCENT_VELOCITY_MPS,

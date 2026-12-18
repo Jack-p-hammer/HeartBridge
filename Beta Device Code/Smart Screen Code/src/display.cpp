@@ -312,6 +312,45 @@ void _grey_to_rgb565(uint16_t* pixels, size_t count) {
 }
 
 
+// Decode the .jpg in _jpeg_file, of any size but the screen's (info), with config, into _background: decoded whole,
+// then scaled to the screen (nearest pixel). Returns OK or DRAW
+Status _decode_scaled(size_t size, const jpeg_decode_picture_info_t& info, const jpeg_decode_cfg_t& config) {
+    const bool grey = config.output_format == JPEG_DECODE_OUT_FORMAT_GRAY;
+    uint32_t written = 0;
+    ESP_LOGW(TAG, "Image is %lux%lu, scaling it to %dx%d", static_cast<unsigned long>(info.width),
+             static_cast<unsigned long>(info.height), WIDTH, HEIGHT);
+    const int stride = _round_up(info.width, JPEG_BLOCK);
+    const size_t bytes = static_cast<size_t>(stride) * _round_up(info.height, JPEG_BLOCK) * sizeof(uint16_t);
+    const jpeg_decode_memory_alloc_cfg_t memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
+    size_t allocated = 0;
+    uint16_t* decoded = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(bytes, &memory, &allocated));
+    if (decoded == nullptr) {
+        ESP_LOGE(TAG, "No memory to decode a %lux%lu image", static_cast<unsigned long>(info.width),
+                 static_cast<unsigned long>(info.height));
+        return Status::DRAW;
+    }
+    Status status = Status::OK;
+    if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(decoded), allocated,
+                             &written) != ESP_OK) {
+        ESP_LOGE(TAG, "Decoding failed");
+        status = Status::DRAW;
+    } else {
+        if (grey) {
+            _grey_to_rgb565(decoded, bytes / sizeof(uint16_t));
+        }
+        for (int y = 0; y < HEIGHT; y++) {
+            const uint16_t* source_row = decoded + static_cast<size_t>(y) * info.height / HEIGHT * stride;
+            uint16_t* row = _background + y * WIDTH;
+            for (int x = 0; x < WIDTH; x++) {
+                row[x] = source_row[static_cast<size_t>(x) * info.width / WIDTH];
+            }
+        }
+    }
+    free(decoded);
+    return status;
+}
+
+
 // Decode the .jpg in _jpeg_file into _background, scaled to the screen. Returns OK or DRAW
 Status _decode(size_t size) {
     jpeg_decode_picture_info_t info = {};
@@ -345,38 +384,7 @@ Status _decode(size_t size) {
         return Status::OK;
     }
 
-    // Any other size: decode it whole, then scale it to the screen (nearest pixel)
-    ESP_LOGW(TAG, "Image is %lux%lu, scaling it to %dx%d", static_cast<unsigned long>(info.width),
-             static_cast<unsigned long>(info.height), WIDTH, HEIGHT);
-    const int stride = _round_up(info.width, JPEG_BLOCK);
-    const size_t bytes = static_cast<size_t>(stride) * _round_up(info.height, JPEG_BLOCK) * sizeof(uint16_t);
-    const jpeg_decode_memory_alloc_cfg_t memory = {.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER};
-    size_t allocated = 0;
-    uint16_t* decoded = static_cast<uint16_t*>(jpeg_alloc_decoder_mem(bytes, &memory, &allocated));
-    if (decoded == nullptr) {
-        ESP_LOGE(TAG, "No memory to decode a %lux%lu image", static_cast<unsigned long>(info.width),
-                 static_cast<unsigned long>(info.height));
-        return Status::DRAW;
-    }
-    Status status = Status::OK;
-    if (jpeg_decoder_process(_jpeg, &config, _jpeg_file, size, reinterpret_cast<uint8_t*>(decoded), allocated,
-                             &written) != ESP_OK) {
-        ESP_LOGE(TAG, "Decoding failed");
-        status = Status::DRAW;
-    } else {
-        if (grey) {
-            _grey_to_rgb565(decoded, bytes / sizeof(uint16_t));
-        }
-        for (int y = 0; y < HEIGHT; y++) {
-            const uint16_t* source_row = decoded + static_cast<size_t>(y) * info.height / HEIGHT * stride;
-            uint16_t* row = _background + y * WIDTH;
-            for (int x = 0; x < WIDTH; x++) {
-                row[x] = source_row[static_cast<size_t>(x) * info.width / WIDTH];
-            }
-        }
-    }
-    free(decoded);
-    return status;
+    return _decode_scaled(size, info, config);
 }
 
 }  // namespace

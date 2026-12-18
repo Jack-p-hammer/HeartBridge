@@ -274,6 +274,47 @@ bool _init_fdcan() {
     return HAL_FDCAN_Start(&_hfdcan) == HAL_OK;
 }
 
+
+// ZEROING's target: pure velocity control (position NaN), down only, force capped. No position target, so
+// set_target()'s travel check doesn't apply: actuation::zeroing() stops the descent at its travel limit. Meters
+// (positive down) times BLDC_ROTATIONS_PER_M gives motor rotations, signed by the screw. Written so NaN fails
+ErrorCode _zeroing_target(float descent_velocity_mps, float descent_max_force_n, MotorTarget& target) {
+    if (!(descent_velocity_mps > 0.0f)) {
+        LOG_ERROR("Zeroing descent needs a positive speed, got %f m/s", descent_velocity_mps);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    if (!(descent_max_force_n > 0.0f && descent_max_force_n <= MAX_PLUNGER_FORCE_N)) {
+        LOG_ERROR("Zeroing descent needs a force cap above 0 and at most %g N, got %f N",
+                  MAX_PLUNGER_FORCE_N, descent_max_force_n);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    target.position = NAN;
+    target.velocity = descent_velocity_mps * BLDC_ROTATIONS_PER_M;  // rotations per second, signed by the screw
+    target.velocity_limit = NAN;
+    target.maximum_torque = descent_max_force_n * MOTOR_TORQUE_NM_PER_N;
+    return ErrorCode::NORMAL_OPERATION;
+}
+
+
+// COMPRESSIONS' target: the stroke's extreme (setpoint_position, in rotations) with velocity 0 there. The moteus speeds
+// up, cruises and slows down within the speed and accel caps, so the stroke is smooth between main loop ticks and
+// survives a lost frame. Without both caps it would jump to each extreme as fast as it can, so they're required.
+// Written so NaN fails
+ErrorCode _compression_target(float setpoint_position, float speed_limit_mps, float accel_limit_mps2,
+                              MotorTarget& target) {
+    if (!(speed_limit_mps > 0.0f && accel_limit_mps2 > 0.0f)) {
+        LOG_ERROR("Compressions need positive velocity and accel limits, got %f m/s and %f m/s^2",
+                  speed_limit_mps, accel_limit_mps2);
+        return ErrorCode::INTERNAL_ERROR;
+    }
+    target.position = setpoint_position;  // rotations, relative to zeroed position
+    target.velocity = 0.0f;  // stop at the end of the stroke
+    target.velocity_limit = speed_limit_mps * fabsf(BLDC_ROTATIONS_PER_M);  // rotations per second, a magnitude
+    target.accel_limit = accel_limit_mps2 * fabsf(BLDC_ROTATIONS_PER_M);  // rotations per second squared, a magnitude
+    target.maximum_torque = TORQUE_LIMIT_NM;
+    return ErrorCode::NORMAL_OPERATION;
+}
+
 }  // namespace
 
 
@@ -373,40 +414,16 @@ ErrorCode set_target(ControlMode control_mode, float zero_position, float abs_ze
                      float descent_max_force_n) {
     const float retract_velocity_rps = RETRACT_VELOCITY_MPS * fabsf(BLDC_ROTATIONS_PER_M);  // velocity_limit is a magnitude
     MotorTarget target;  // accel_limit stays NaN (left out of the command) except for COMPRESSIONS
+    ErrorCode error = ErrorCode::NORMAL_OPERATION;
     switch (control_mode) {
-        // Meters (positive down) times BLDC_ROTATIONS_PER_M gives motor rotations, including the gear train's reversal
         case ControlMode::ZEROING:
-            // Pure velocity control (position NaN), down only, force capped. No position target, so the travel check
-            // below doesn't apply: actuation::zeroing() stops the descent at its travel limit. Written so NaN fails
-            if (!(descent_velocity_mps > 0.0f)) {
-                LOG_ERROR("Zeroing descent needs a positive speed, got %f m/s", descent_velocity_mps);
-                return ErrorCode::INTERNAL_ERROR;
-            }
-            if (!(descent_max_force_n > 0.0f && descent_max_force_n <= MAX_PLUNGER_FORCE_N)) {
-                LOG_ERROR("Zeroing descent needs a force cap above 0 and at most %g N, got %f N",
-                          MAX_PLUNGER_FORCE_N, descent_max_force_n);
-                return ErrorCode::INTERNAL_ERROR;
-            }
-            target.position = NAN;
-            target.velocity = descent_velocity_mps * BLDC_ROTATIONS_PER_M;  // rotations per second, signed by the gear train
-            target.velocity_limit = NAN;
-            target.maximum_torque = descent_max_force_n * MOTOR_TORQUE_NM_PER_N;
+            error = _zeroing_target(descent_velocity_mps, descent_max_force_n, target);
+            if (error != ErrorCode::NORMAL_OPERATION) return error;
             break;
         case ControlMode::COMPRESSIONS:
-            // Target the stroke's extreme with velocity 0 there; the moteus speeds up, cruises and slows down within
-            // the speed and accel caps, so the stroke is smooth between main loop ticks and survives a lost frame.
-            // Without both caps it would jump to each extreme as fast as it can, so they're required. Written so NaN
-            // fails
-            if (!(compression_speed_limit_mps > 0.0f && compression_accel_limit_mps2 > 0.0f)) {
-                LOG_ERROR("Compressions need positive velocity and accel limits, got %f m/s and %f m/s^2",
-                          compression_speed_limit_mps, compression_accel_limit_mps2);
-                return ErrorCode::INTERNAL_ERROR;
-            }
-            target.position = zero_position + compression_setpoint_m * BLDC_ROTATIONS_PER_M;  // rotations, relative to zeroed position
-            target.velocity = 0.0f;  // stop at the end of the stroke
-            target.velocity_limit = compression_speed_limit_mps * fabsf(BLDC_ROTATIONS_PER_M);  // rotations per second, a magnitude
-            target.accel_limit = compression_accel_limit_mps2 * fabsf(BLDC_ROTATIONS_PER_M);  // rotations per second squared, a magnitude
-            target.maximum_torque = TORQUE_LIMIT_NM;
+            error = _compression_target(zero_position + compression_setpoint_m * BLDC_ROTATIONS_PER_M,
+                                        compression_speed_limit_mps, compression_accel_limit_mps2, target);
+            if (error != ErrorCode::NORMAL_OPERATION) return error;
             break;
         case ControlMode::HOLD_POSITION:
             target.position = NAN;  // TODO: Verify that NaN actually forces the controller to hold position

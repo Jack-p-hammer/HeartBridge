@@ -91,6 +91,18 @@ test_12_imus,u5_rotation_vectors,1,,count,
 test_12_imus,u6_rotation_vectors,1,,count,
 test_12_imus,u5_rotation_norm_error,,0.02,,a unit quaternion
 test_12_imus,u6_rotation_norm_error,,0.02,,
+test_12_imus,u5_backlog_rate_hz,25,35,Hz,"the FIFO fills at sensing.cpp's SFLP_ODR_HZ (30 Hz) while unread, on the IMU's own clock"
+test_12_imus,u6_backlog_rate_hz,25,35,Hz,
+test_12_imus,u5_drain_ms_per_sample,,3,ms,"sensing.cpp's IMU_FIFO_BACKLOG_SAMPLES comment: about 2 ms a sample at 50 kHz"
+test_12_imus,u6_drain_ms_per_sample,,3,ms,
+test_12_imus,u5_empty_ms,,10,ms,"bypass then stream mode, 4 short transactions at 50 kHz"
+test_12_imus,u6_empty_ms,,10,ms,
+test_12_imus,u5_left_after_empty,0,1,count,"empty, or one that came in since"
+test_12_imus,u6_left_after_empty,0,1,count,
+test_12_imus,u5_rotation_after_empty_ms,,200,ms,sensing.cpp's IMU_FIRST_READ_TIMEOUT_MS
+test_12_imus,u6_rotation_after_empty_ms,,200,ms,
+test_12_imus,u5_full_fifo_level,,511,count,"sensing.cpp's IMU_FIFO_MAX_SAMPLES (DIFF_FIFO is 9 bits)"
+test_12_imus,u6_full_fifo_level,,511,count,
 test_13_can_transceiver,classic_round_trips,5,5,count,every frame reached the acknowledge slot through U8
 test_13_can_transceiver,fd_round_trips,5,5,count,
 test_13_can_transceiver,fd_brs_round_trips,5,5,count,with the 5 Mbps data phase

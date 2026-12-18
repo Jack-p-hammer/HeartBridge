@@ -44,8 +44,9 @@ using sensing::CONTACT_SPIKE_SAMPLES;
 using sensing::CONTACT_THRESHOLD_A;
 constexpr uint32_t SETTLE_MS = static_cast<uint32_t>(CONTACT_SETTLE_SEC * 1000.0f);
 constexpr uint32_t BASELINE_END_MS = static_cast<uint32_t>((CONTACT_SETTLE_SEC + CONTACT_BASELINE_SEC) * 1000.0f);
-// Where zeroing stops the descent: the ball screw's travel less one compression (actuation.h)
-constexpr float TRAVEL_LIMIT_M = actuation::ZEROING_PLUNGER_TRAVEL_LIMIT_M;
+// Where zeroing stops the descent: the ball screw's travel less one compression (as actuation.cpp's ZEROING_PLUNGER_TRAVEL_LIMIT_M)
+constexpr float COMPRESSION_DEPTH_CM = 5.08f;  // as actuation.cpp
+constexpr float TRAVEL_LIMIT_M = motor::BALL_SCREW_TRAVEL_M - COMPRESSION_DEPTH_CM / 100.0f;
 
 constexpr uint32_t MOTOR_SETTLE_MS = 200;        // after set-up, for the moteus to go from stopped to position mode
 constexpr uint32_t DESCENT_DEADLINE_MS = 30000;  // zeroing's own timeout is 13 s; this only bounds the false contacts

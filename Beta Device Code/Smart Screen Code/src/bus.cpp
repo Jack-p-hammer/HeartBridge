@@ -209,55 +209,30 @@ void _reply(unsigned seq, Status status, const char* value) {
 }
 
 
-// Handle one line from the bus, without its "\n" or any "\r"
-void _handle_line(char* line) {
-    // ">A,SEQ,CMD[,ARG...]*CK". Anything else (such as the other screen's reply) is ignored
+// Check a command frame, ">A,SEQ,CMD[,ARG...]*CK", from the bus, and cut its checksum off. Returns false for anything
+// else (such as the other screen's reply), which is ignored
+bool _check_frame(char* line) {
     if (line[0] != '>') {
-        return;
+        return false;
     }
     char* star = strrchr(line, '*');
     if (star == nullptr || strlen(star + 1) != 2) {
         ESP_LOGW(TAG, "Ignored, no checksum: %s", line);
-        return;
+        return false;
     }
     char* end = nullptr;
     const unsigned long checksum = strtoul(star + 1, &end, 16);
     if (*end != '\0' || checksum != _checksum(line + 1, star)) {
         ESP_LOGW(TAG, "Ignored, bad checksum: %s", line);
-        return;
+        return false;
     }
     *star = '\0';
+    return true;
+}
 
-    // Address and SEQ. A frame for the other screen is ignored, as is one that doesn't parse. Splitting the fields
-    // ends each at its comma, so the frame is kept whole for the log
-    char frame[LINE_CHARS + 1];
-    strcpy(frame, line + 1);
-    char* fields = line + 1;
-    const char* address_field = strsep(&fields, ",");
-    const char* seq_field = strsep(&fields, ",");
-    uint32_t address = 0;
-    uint32_t seq = 0;
-    if (seq_field == nullptr || fields == nullptr || !_parse_uint(address_field, 9, &address) ||
-        !_parse_uint(seq_field, 255, &seq)) {
-        ESP_LOGW(TAG, "Ignored, doesn't parse: %s", frame);
-        return;
-    }
-    if (address != SCREEN_ADDRESS) {
-        return;
-    }
 
-    // The same command again: the MCU missed the reply, so send it again without running the command again. The
-    // command must match too, so a restarted MCU counting SEQ up from the start doesn't get an old reply
-    char* body = fields;
-    if (_have_last && seq == _last_seq && strcmp(body, _last_body) == 0) {
-        ESP_LOGW(TAG, "Repeated %lu,%s: reply sent again", static_cast<unsigned long>(seq), body);
-        uart_write_bytes(UART_PORT, _last_reply, strlen(_last_reply));
-        return;
-    }
-    strcpy(_last_body, body);
-    _last_seq = seq;
-
-    // CMD and its arguments
+// Run a frame's "CMD[,ARG...]" (fields, split at its commas here), reply with SEQ, and log the outcome
+void _run_command(uint32_t seq, char* fields) {
     const char* command = strsep(&fields, ",");
     char* args[MAX_ARGS];
     size_t arg_count = 0;
@@ -281,6 +256,43 @@ void _handle_line(char* line) {
     } else {
         ESP_LOGE(TAG, "%s: ERR,%s", _last_body, status_reason(status));
     }
+}
+
+
+// Handle one line from the bus, without its "\n" or any "\r"
+void _handle_line(char* line) {
+    if (!_check_frame(line)) {
+        return;
+    }
+
+    // Address and SEQ. A frame for the other screen is ignored, as is one that doesn't parse. Splitting the fields
+    // ends each at its comma, so the frame is kept whole for the log
+    char frame[LINE_CHARS + 1];
+    strcpy(frame, line + 1);
+    char* fields = line + 1;
+    const char* address_field = strsep(&fields, ",");
+    const char* seq_field = strsep(&fields, ",");
+    uint32_t address = 0;
+    uint32_t seq = 0;
+    if (seq_field == nullptr || fields == nullptr || !_parse_uint(address_field, 9, &address) ||
+        !_parse_uint(seq_field, 255, &seq)) {
+        ESP_LOGW(TAG, "Ignored, doesn't parse: %s", frame);
+        return;
+    }
+    if (address != SCREEN_ADDRESS) {
+        return;
+    }
+
+    // The same command again: the MCU missed the reply, so send it again without running the command again. The
+    // command must match too, so a restarted MCU counting SEQ up from the start doesn't get an old reply
+    if (_have_last && seq == _last_seq && strcmp(fields, _last_body) == 0) {
+        ESP_LOGW(TAG, "Repeated %lu,%s: reply sent again", static_cast<unsigned long>(seq), fields);
+        uart_write_bytes(UART_PORT, _last_reply, strlen(_last_reply));
+        return;
+    }
+    strcpy(_last_body, fields);
+    _last_seq = seq;
+    _run_command(seq, fields);
 }
 
 }  // namespace

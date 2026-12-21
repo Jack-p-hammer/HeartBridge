@@ -2582,7 +2582,7 @@
 	)
 	(rectangle
 		(start 107.95 13.462)
-		(end 227.33 64.516)
+		(end 227.33 53.34)
 		(stroke
 			(width 0)
 			(type default)
@@ -2645,6 +2645,16 @@
 			)
 		)
 		(uuid "9a7b830d-2269-4e07-bd4f-8669def2194c")
+	)
+	(text "Note: RS485 A/B Should be a twisted pair"
+		(exclude_from_sim no)
+		(at 129.794 51.816 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "ad01f041-aefc-4714-84ae-6c0a22ff1345")
 	)
 	(junction
 		(at 194.31 44.45)

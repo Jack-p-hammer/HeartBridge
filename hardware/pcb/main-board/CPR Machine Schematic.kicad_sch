@@ -1001,7 +1001,7 @@
 				(justify left top)
 			)
 		)
-		(pin "Go_Button" input
+		(pin "Go_Button" output
 			(at 185.42 76.2 180)
 			(uuid "8ff8e260-c3ec-4722-b53c-b572079c60c9")
 			(effects
@@ -1021,7 +1021,7 @@
 				(justify left)
 			)
 		)
-		(pin "Stop_Button" input
+		(pin "Stop_Button" output
 			(at 185.42 81.28 180)
 			(uuid "9588caa1-dd15-4710-8b05-2f3b53915cf8")
 			(effects
@@ -1105,7 +1105,7 @@
 			(color 0 0 0 0)
 		)
 		(uuid "f135bbab-d1e4-4966-bdb4-9824ea49ef57")
-		(property "Sheetname" "Motors"
+		(property "Sheetname" "CAN-FD"
 			(at 119.9384 156.845 90)
 			(show_name no)
 			(do_not_autoplace no)

@@ -3413,7 +3413,7 @@
 		(uuid "8a772171-e7bf-4c5e-9c8c-5feed7ee416b")
 	)
 	(hierarchical_label "Go_Button"
-		(shape input)
+		(shape output)
 		(at 74.93 59.69 180)
 		(effects
 			(font
@@ -3435,7 +3435,7 @@
 		(uuid "b9daf5f6-f9d3-4afd-9457-975a743333de")
 	)
 	(hierarchical_label "Stop_Button"
-		(shape input)
+		(shape output)
 		(at 77.47 16.51 180)
 		(effects
 			(font

@@ -319,56 +319,7 @@
     "equivalence_files": []
   },
   "erc": {
-    "erc_exclusions": [
-      [
-        "lib_symbol_mismatch|546100|355600|9adf545a-6975-4548-8430-1e4125a3b867|00000000-0000-0000-0000-000000000000|||",
-        "Added VCC rails"
-      ],
-      [
-        "lib_symbol_mismatch|609600|812800|abfbbfaa-fd84-4715-8157-d06ac9fd697a|00000000-0000-0000-0000-000000000000|||",
-        "Custom Symbol"
-      ],
-      [
-        "pin_to_pin|1130300|266700|172330b9-8e33-49d6-a232-b8069fee1cad|6d9eea39-cc98-4b18-a838-ea668c072718|||",
-        ""
-      ],
-      [
-        "pin_to_pin|1130300|850900|a01ee988-04a1-4c82-b841-ccbb060aca1c|172330b9-8e33-49d6-a232-b8069fee1cad|||",
-        ""
-      ],
-      [
-        "pin_to_pin|1562100|342900|fcfcbba1-6570-47ac-8959-ba92af503b80|172330b9-8e33-49d6-a232-b8069fee1cad|||",
-        ""
-      ],
-      [
-        "pin_to_pin|1600200|406400|e5ab2e02-27fc-4677-a48b-6a8e63ee9797|956ba709-8963-488c-8d80-7f6b4bccfa4d|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3",
-        "Why is the GND symbol a power output?"
-      ],
-      [
-        "pin_to_pin|1600200|431800|956ba709-8963-488c-8d80-7f6b4bccfa4d|6d9eea39-cc98-4b18-a838-ea668c072718|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f",
-        ""
-      ],
-      [
-        "pin_to_pin|1600200|762000|a0d3e617-bc86-479b-bbdf-2d310407a503|e17341e8-c62e-42e5-a30d-6bd700186846|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3",
-        ""
-      ],
-      [
-        "pin_to_pin|1600200|787400|e17341e8-c62e-42e5-a30d-6bd700186846|956ba709-8963-488c-8d80-7f6b4bccfa4d|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3|/8991fc77-975f-4978-a089-6b2a5e33f59b/2e704a40-db78-4cf7-9f7e-cfc586f5aeb3",
-        ""
-      ],
-      [
-        "pin_to_pin|1727200|393700|65eabf76-81b6-4edf-ad18-11a7773ff241|fcfcbba1-6570-47ac-8959-ba92af503b80|/8991fc77-975f-4978-a089-6b2a5e33f59b/4742a649-a015-487c-b382-01878b0e2dd4||",
-        ""
-      ],
-      [
-        "pin_to_pin|609600|889000|0002ad4b-b950-431c-88c4-0717b719f1da|06572a93-c057-4aae-bde2-42755c7fa05f|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f",
-        "I'm aware"
-      ],
-      [
-        "pin_to_pin|609600|939800|06572a93-c057-4aae-bde2-42755c7fa05f|6d9eea39-cc98-4b18-a838-ea668c072718|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f|/8991fc77-975f-4978-a089-6b2a5e33f59b/390cafbd-c317-4387-95c3-e11405a1139f",
-        ""
-      ]
-    ],
+    "erc_exclusions": [],
     "meta": {
       "version": 0
     },
@@ -627,8 +578,8 @@
     "meta": {
       "version": 5
     },
-    "net_colors": null,
-    "netclass_assignments": null,
+    "net_colors": {},
+    "netclass_assignments": {},
     "netclass_patterns": []
   },
   "pcbnew": {
@@ -688,7 +639,7 @@
           "group_by": true,
           "label": "DNP",
           "name": "${DNP}",
-          "show": false
+          "show": true
         },
         {
           "group_by": true,
@@ -945,7 +896,7 @@
         "uuid": "8991fc77-975f-4978-a089-6b2a5e33f59b"
       }
     ],
-    "used_designators": "#PWR4,#PWR8-9,#PWR11-12,#PWR17-21,#PWR23-31,#PWR34-38,#PWR51-52,#PWR55,#PWR62,#PWR68,#PWR77-84,#PWR87-177,#PWR184-185,#PWR201-236,#PWR301-330,D1-15,D201-202,D301-302,L2,ENC301-302,C12-34,C48-55,C201-217,C301-313,R_ZFILTER_TUNE_301-302,COUT2-4,C_BP501,C_IN4-8,Q501-502,F5-9,F301-302,H5-6,J2,J9,J12-29,J201-203,J301-302,JP201-204,LED1,LED5,R7,R24-45,R201-205,R301-306,R501-502,R_AFILTER_TUNE_301-302,R_BFILTER_TUNE_301-302,TP7,TP10,TP201-202,TP301-308,U2-3,U6-10,U12,U201-203,U301,Y1",
+    "used_designators": "#FLG5,#PWR2,#PWR4,#PWR8-9,#PWR11-12,#PWR17-21,#PWR23-32,#PWR34-38,#PWR40,#PWR51-52,#PWR55,#PWR57,#PWR62-63,#PWR68,#PWR72-73,#PWR77-84,#PWR87-177,#PWR184-185,#PWR201-236,#PWR301-330,BOOT1,C12-35,C48-55,C201-217,C301-313,COUT2-4,C_BP501,C_IN4-8,C_LDO1-2,C_bulk2,D1-15,D201-202,D301-302,DEBUG1,ENC301-302,F5-9,F301-302,FB1,H5-7,J2,J9,J12-29,J201-203,J301-302,JP201-204,L2,LDO1,LED1,LED5-8,MCU1,Q501-502,R7,R19,R24-45,R201-205,R301-306,R501-502,R_AFILTER_TUNE_301-302,R_BFILTER_TUNE_301-302,R_ZFILTER_TUNE_301-302,TP7,TP10-12,TP201-202,TP301-308,U2-3,U6-10,U12,U201-203,U301,USB1-3,Y1",
     "variants": []
   },
   "sheets": [
@@ -958,8 +909,8 @@
       "Motors"
     ],
     [
-      "052d78b7-9761-42b3-bfaf-ad485eeda1d8",
-      "Encoder 1"
+      "1f730503-b8c2-448d-bae5-7a585589e4d3",
+      "MCU"
     ],
     [
       "390cafbd-c317-4387-95c3-e11405a1139f",
@@ -968,10 +919,6 @@
     [
       "2e704a40-db78-4cf7-9f7e-cfc586f5aeb3",
       "Sensing"
-    ],
-    [
-      "7b515552-6db1-403d-b6a0-a1579d4772aa",
-      "MCU Connector"
     ],
     [
       "4742a649-a015-487c-b382-01878b0e2dd4",

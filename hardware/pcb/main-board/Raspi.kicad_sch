@@ -2155,16 +2155,6 @@
 		)
 		(uuid "4c17dafe-e0ac-4533-9871-c538443037a6")
 	)
-	(label "PA8"
-		(at 29.21 48.26 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "65f6de1d-6e7e-4389-ab39-c050f151c9cb")
-	)
 	(label "PC0"
 		(at 41.91 86.36 0)
 		(effects
@@ -2184,16 +2174,6 @@
 			(justify right bottom)
 		)
 		(uuid "833e3c06-6bb5-4275-a99f-866c541fb5c4")
-	)
-	(label "PC10"
-		(at 29.21 55.88 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "b74c76f4-3b92-4a54-8f41-1ac937f30599")
 	)
 	(label "PB7"
 		(at 41.91 93.98 0)
@@ -2268,6 +2248,17 @@
 			(justify left)
 		)
 		(uuid "1fa8f98b-f838-40a1-8a4b-e100ea31af44")
+	)
+	(hierarchical_label "SMBus_SDA"
+		(shape bidirectional)
+		(at 29.21 48.26 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "3246e476-4b0e-4d8d-8550-250d4befa4b7")
 	)
 	(hierarchical_label "Go_Button"
 		(shape output)
@@ -2392,7 +2383,7 @@
 	)
 	(hierarchical_label "Hip 2 2"
 		(shape input)
-		(at 29.21 50.8 180)
+		(at 29.21 55.88 180)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -2422,6 +2413,17 @@
 			(justify right)
 		)
 		(uuid "959f9326-ae9f-433a-b94d-a5435b732c4d")
+	)
+	(hierarchical_label "SMBus_SCL"
+		(shape output)
+		(at 29.21 50.8 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "9923515e-6a2e-4a78-85bb-f58d7400415e")
 	)
 	(hierarchical_label "PGOOD"
 		(shape input)

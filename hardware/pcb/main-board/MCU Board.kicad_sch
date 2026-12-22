@@ -7188,6 +7188,321 @@
 			)
 			(embedded_fonts no)
 		)
+		(symbol "Transistor_FET:T2N7002AK"
+			(pin_names
+				(offset 0)
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "Q"
+				(at 5.08 1.905 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "T2N7002AK"
+				(at 5.08 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
+				(at 5.08 -1.905 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+						(italic yes)
+					)
+					(justify left)
+				)
+			)
+			(property "Datasheet" "https://toshiba.semicon-storage.com/info/docget.jsp?did=29712&prodName=T2N7002AK"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Description" "60V Vds, 0.2A Id, N-Channel MOSFET, SOT-23"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_keywords" "N-Channel MOSFET"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "ki_fp_filters" "SOT?23*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "T2N7002AK_0_1"
+				(polyline
+					(pts
+						(xy 0.254 1.905) (xy 0.254 -1.905)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.254 0) (xy -2.54 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 2.286) (xy 0.762 1.27)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 0.508) (xy 0.762 -0.508)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 -1.27) (xy 0.762 -2.286)
+					)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 0.762 -1.778) (xy 3.302 -1.778) (xy 3.302 1.778) (xy 0.762 1.778)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 1.016 0) (xy 2.032 0.381) (xy 2.032 -0.381) (xy 1.016 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type outline)
+					)
+				)
+				(circle
+					(center 1.651 0)
+					(radius 2.794)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.54 2.54) (xy 2.54 1.778)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(circle
+					(center 2.54 1.778)
+					(radius 0.254)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type outline)
+					)
+				)
+				(circle
+					(center 2.54 -1.778)
+					(radius 0.254)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type outline)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.54 -2.54) (xy 2.54 0) (xy 0.762 0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 2.921 0.381) (xy 3.683 0.381)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(polyline
+					(pts
+						(xy 3.302 0.381) (xy 2.921 -0.254) (xy 3.683 -0.254) (xy 3.302 0.381)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+			)
+			(symbol "T2N7002AK_1_1"
+				(pin input line
+					(at -5.08 0 0)
+					(length 2.54)
+					(name "G"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 2.54 -5.08 90)
+					(length 2.54)
+					(name "S"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 2.54 5.08 270)
+					(length 2.54)
+					(name "D"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
 		(symbol "power:+3.3V"
 			(power global)
 			(pin_numbers
@@ -7849,6 +8164,18 @@
 		(uuid "0264b11e-8000-4112-a640-1fa67449e26f")
 	)
 	(rectangle
+		(start 87.63 213.106)
+		(end 172.72 248.412)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(fill
+			(type none)
+		)
+		(uuid "22bd4e18-b7f1-4bb7-837f-d3368ce505ce")
+	)
+	(rectangle
 		(start 13.97 149.86)
 		(end 55.88 199.39)
 		(stroke
@@ -7885,8 +8212,8 @@
 		(uuid "4e07ed30-1688-447b-a421-629f06c92cad")
 	)
 	(rectangle
-		(start 242.57 170.18)
-		(end 318.77 212.09)
+		(start 209.55 170.18)
+		(end 285.75 212.09)
 		(stroke
 			(width 0)
 			(type default)
@@ -7898,7 +8225,7 @@
 	)
 	(rectangle
 		(start 87.63 170.18)
-		(end 208.915 212.09)
+		(end 209.042 212.09)
 		(stroke
 			(width 0)
 			(type default)
@@ -7922,7 +8249,7 @@
 	)
 	(text "Status LEDs"
 		(exclude_from_sim no)
-		(at 243.586 173.99 0)
+		(at 210.566 173.99 0)
 		(effects
 			(font
 				(size 1.905 1.905)
@@ -7945,6 +8272,16 @@
 			(justify left)
 		)
 		(uuid "2f2317fc-6342-4655-8c30-74917d69fc4e")
+	)
+	(text "Bring Boot low when on battery"
+		(exclude_from_sim no)
+		(at 104.14 238.76 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "322259cb-2b8d-42b9-b05d-f36dd94edf8d")
 	)
 	(text "GPIO Expansion Header"
 		(exclude_from_sim no)
@@ -7994,6 +8331,26 @@
 			)
 		)
 		(uuid "95010ad8-beda-4893-9ce4-518459d2cebe")
+	)
+	(text "Enter bootloader on USB w/o board power"
+		(exclude_from_sim no)
+		(at 108.712 214.884 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "c8d1b9ee-a238-498c-aac8-d3c5c2463d12")
+	)
+	(text "Turn main power on into RST pulse"
+		(exclude_from_sim no)
+		(at 145.034 244.094 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "d11b63e6-a12e-4f2c-946f-b7a606750975")
 	)
 	(text "MCU"
 		(exclude_from_sim no)
@@ -8119,7 +8476,7 @@
 		(uuid "60d2122f-b63a-4a1a-8e43-4d80859f2363")
 	)
 	(junction
-		(at 336.55 41.91)
+		(at 339.09 41.91)
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "67a086e3-8078-408e-97df-08638d3c5b82")
@@ -8177,6 +8534,12 @@
 		(diameter 0)
 		(color 0 0 0 0)
 		(uuid "a4715f61-03e6-4c8f-a364-4a1ffe66e1aa")
+	)
+	(junction
+		(at 143.51 226.06)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "bc7acf88-78d1-4770-a28b-9a7c52d11346")
 	)
 	(junction
 		(at 142.24 107.95)
@@ -8348,6 +8711,16 @@
 	)
 	(wire
 		(pts
+			(xy 339.09 41.91) (xy 339.09 44.45)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "034cdefa-b2fb-4305-a086-b5006d394d49")
+	)
+	(wire
+		(pts
 			(xy 133.35 125.73) (xy 133.35 127)
 		)
 		(stroke
@@ -8368,7 +8741,7 @@
 	)
 	(wire
 		(pts
-			(xy 300.99 191.77) (xy 300.99 194.31)
+			(xy 267.97 191.77) (xy 267.97 194.31)
 		)
 		(stroke
 			(width 0)
@@ -8395,16 +8768,6 @@
 			(type default)
 		)
 		(uuid "0a95afa3-f9dd-4152-8c80-57f1f82906fe")
-	)
-	(wire
-		(pts
-			(xy 336.55 41.91) (xy 336.55 44.45)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "0af3516f-845c-42cf-92f6-8e4cba4a5a39")
 	)
 	(wire
 		(pts
@@ -8678,7 +9041,7 @@
 	)
 	(wire
 		(pts
-			(xy 278.13 204.47) (xy 278.13 207.01)
+			(xy 245.11 204.47) (xy 245.11 207.01)
 		)
 		(stroke
 			(width 0)
@@ -8728,7 +9091,7 @@
 	)
 	(wire
 		(pts
-			(xy 255.27 191.77) (xy 255.27 194.31)
+			(xy 222.25 191.77) (xy 222.25 194.31)
 		)
 		(stroke
 			(width 0)
@@ -8835,6 +9198,16 @@
 			(type default)
 		)
 		(uuid "43ec854b-ca5c-488d-89c5-2b24028e17f1")
+	)
+	(wire
+		(pts
+			(xy 143.51 226.06) (xy 143.51 228.6)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "44364a64-2e29-437c-b1fc-3c1dd9cc867d")
 	)
 	(wire
 		(pts
@@ -8948,7 +9321,7 @@
 	)
 	(wire
 		(pts
-			(xy 325.12 41.91) (xy 336.55 41.91)
+			(xy 325.12 41.91) (xy 339.09 41.91)
 		)
 		(stroke
 			(width 0)
@@ -9228,6 +9601,16 @@
 	)
 	(wire
 		(pts
+			(xy 143.51 226.06) (xy 140.97 226.06)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "857f0e6e-a18e-4199-b300-c985528cc6a5")
+	)
+	(wire
+		(pts
 			(xy 99.06 125.73) (xy 99.06 127)
 		)
 		(stroke
@@ -9238,7 +9621,7 @@
 	)
 	(wire
 		(pts
-			(xy 300.99 204.47) (xy 300.99 207.01)
+			(xy 267.97 204.47) (xy 267.97 207.01)
 		)
 		(stroke
 			(width 0)
@@ -9308,7 +9691,7 @@
 	)
 	(wire
 		(pts
-			(xy 325.12 34.29) (xy 336.55 34.29)
+			(xy 325.12 34.29) (xy 339.09 34.29)
 		)
 		(stroke
 			(width 0)
@@ -9928,6 +10311,16 @@
 	)
 	(wire
 		(pts
+			(xy 146.05 226.06) (xy 143.51 226.06)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "e720ec86-21ba-47a2-9160-27af737f4ae6")
+	)
+	(wire
+		(pts
 			(xy 191.77 194.31) (xy 195.58 194.31)
 		)
 		(stroke
@@ -9948,7 +10341,7 @@
 	)
 	(wire
 		(pts
-			(xy 278.13 191.77) (xy 278.13 194.31)
+			(xy 245.11 191.77) (xy 245.11 194.31)
 		)
 		(stroke
 			(width 0)
@@ -9968,7 +10361,7 @@
 	)
 	(wire
 		(pts
-			(xy 255.27 204.47) (xy 255.27 207.01)
+			(xy 222.25 204.47) (xy 222.25 207.01)
 		)
 		(stroke
 			(width 0)
@@ -10097,7 +10490,7 @@
 		(uuid "feb3b82b-026c-46e7-9585-d156da5adb2a")
 	)
 	(label "LED_STATUS"
-		(at 278.13 184.15 90)
+		(at 245.11 184.15 90)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -10166,6 +10559,16 @@
 		)
 		(uuid "0f79dfd2-2c38-4a6d-ac52-a3e064efdc37")
 	)
+	(label "sw_boot0"
+		(at 104.14 220.98 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "0fd103b7-fcfe-42af-a1ff-43fa77c79c3a")
+	)
 	(label "PA4"
 		(at 29.21 168.91 180)
 		(effects
@@ -10207,7 +10610,7 @@
 		(uuid "18eb04c0-94f0-4bb2-988b-5897f45bb856")
 	)
 	(label "LED_FAULT"
-		(at 300.99 184.15 90)
+		(at 267.97 184.15 90)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -10247,7 +10650,7 @@
 		(uuid "263a8f0c-1b80-4717-9b8b-bbf6d2089939")
 	)
 	(label "FAULT_LED"
-		(at 300.99 194.31 0)
+		(at 267.97 194.31 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -10375,6 +10778,16 @@
 			(justify left bottom)
 		)
 		(uuid "6a02ade5-0f03-417c-ae88-44d819281df7")
+	)
+	(label "NRST"
+		(at 153.67 220.98 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "6bc36efd-ab94-429b-99ec-8f6f38d0d049")
 	)
 	(label "SWDIO"
 		(at 243.84 95.25 0)
@@ -10757,7 +11170,7 @@
 		(uuid "c98353ab-f429-4607-bc71-88c18509ecbe")
 	)
 	(label "STATUS_LED"
-		(at 278.13 194.31 0)
+		(at 245.11 194.31 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -10947,7 +11360,7 @@
 		(uuid "f68fe90a-b00c-41ac-925a-65e487e595d1")
 	)
 	(label "3.3V_LED"
-		(at 255.27 194.31 0)
+		(at 222.25 194.31 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -12288,7 +12701,7 @@
 	)
 	(symbol
 		(lib_id "Custom_Parts:LTST-C170GKT")
-		(at 255.27 194.31 180)
+		(at 222.25 194.31 180)
 		(unit 1)
 		(body_style 2)
 		(exclude_from_sim no)
@@ -12298,7 +12711,7 @@
 		(dnp no)
 		(uuid "0dddfff3-069e-44aa-b362-ead75a2a1efa")
 		(property "Reference" "LED6"
-			(at 257.302 197.866 0)
+			(at 224.282 197.866 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -12309,7 +12722,7 @@
 			)
 		)
 		(property "Value" "Green"
-			(at 252.222 200.914 0)
+			(at 219.202 200.914 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -12320,7 +12733,7 @@
 			)
 		)
 		(property "Footprint" "LED_SMD:LED_0603_1608Metric"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12331,7 +12744,7 @@
 			)
 		)
 		(property "Datasheet" "https://optoelectronics.liteon.com/upload/download/DS22-2000-228/LTST-C191KGKT.PDF"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12342,7 +12755,7 @@
 			)
 		)
 		(property "Description" "Power LED (+3.3V) (LTST-C191KGKT)"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12353,7 +12766,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "160-1446-1-ND"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12364,7 +12777,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/liteon/LTST-C191KGKT/386835"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12375,7 +12788,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12386,7 +12799,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12397,7 +12810,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12408,7 +12821,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12419,7 +12832,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -12430,7 +12843,7 @@
 			)
 		)
 		(property "digikey" "160-1446-1-ND"
-			(at 255.27 194.31 0)
+			(at 222.25 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13249,6 +13662,85 @@
 		)
 	)
 	(symbol
+		(lib_id "power:+5V")
+		(at 133.35 226.06 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "1fabf38b-aa67-447b-930d-ffad29ed5da3")
+		(property "Reference" "#PWR066"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "+5V"
+			(at 129.54 226.0599 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 133.35 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 133.35 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"+5V\""
+			(at 133.35 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "c401d531-b7f9-49e7-8892-1f595bdc20b1")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "#PWR066")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "power:GND")
 		(at 246.38 36.83 90)
 		(unit 1)
@@ -13499,6 +13991,369 @@
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
 					(reference "#PWR01")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Transistor_FET:T2N7002AK")
+		(at 101.6 226.06 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "34219d72-49d8-4490-9252-4431df2e96cf")
+		(property "Reference" "Q5"
+			(at 107.95 224.7899 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "T2N7002BK,LM"
+			(at 107.95 227.3299 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
+			(at 106.68 227.965 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(italic yes)
+				)
+				(justify left)
+			)
+		)
+		(property "Datasheet" "https://toshiba.semicon-storage.com/info/docget.jsp?did=29712&prodName=T2N7002AK"
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Description" "60V Vds, 0.2A Id, N-Channel MOSFET, SOT-23"
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "digikey" "T2N7002BKLMCT-ND"
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Notes" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "OC_FARNELL" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "OC_NEWARK" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "PACKAGE" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "SUPPLIER" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "CREATOR" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Check_prices" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DUPLICATE" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description_1" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey_Part_Number" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MAXIMUM_PACKAGE_HEIGHT" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MF" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MP" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Package" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sim.Device" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sim.Pins" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "SnapEDA_Link" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "VERIFIER" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Cable" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S3.3" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S4.1" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mating" ""
+			(at 101.6 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "cdb5c070-031b-4707-a7d3-ba84b9233deb")
+		)
+		(pin "1"
+			(uuid "9236fa51-eff9-4c3e-bd54-5468410aa4d2")
+		)
+		(pin "3"
+			(uuid "a31b5027-f043-4c9f-9b24-080ba5a149c1")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "Q5")
 					(unit 1)
 				)
 			)
@@ -14980,6 +15835,84 @@
 		)
 	)
 	(symbol
+		(lib_id "power:GND")
+		(at 104.14 231.14 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "58d4bad4-8463-45ef-a99b-f545e9eeb701")
+		(property "Reference" "#PWR064"
+			(at 104.14 237.49 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 104.14 236.22 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 104.14 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 104.14 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 104.14 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "fba10d34-28d3-4157-b3d0-c37f1d9684e3")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "#PWR064")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "Device:C")
 		(at 121.92 130.81 0)
 		(mirror y)
@@ -15750,7 +16683,7 @@
 	)
 	(symbol
 		(lib_id "Custom_Parts:LTST-C170GKT")
-		(at 278.13 194.31 180)
+		(at 245.11 194.31 180)
 		(unit 1)
 		(body_style 2)
 		(exclude_from_sim no)
@@ -15760,7 +16693,7 @@
 		(dnp no)
 		(uuid "75d227aa-89fd-4a2b-bd5d-61d54eb994d9")
 		(property "Reference" "LED7"
-			(at 280.416 197.866 0)
+			(at 247.396 197.866 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15771,7 +16704,7 @@
 			)
 		)
 		(property "Value" "Green"
-			(at 275.082 200.914 0)
+			(at 242.062 200.914 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15782,7 +16715,7 @@
 			)
 		)
 		(property "Footprint" "LED_SMD:LED_0603_1608Metric"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15793,7 +16726,7 @@
 			)
 		)
 		(property "Datasheet" "https://optoelectronics.liteon.com/upload/download/DS22-2000-228/LTST-C191KGKT.PDF"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15804,7 +16737,7 @@
 			)
 		)
 		(property "Description" "Status LED, PB0 high = on (LTST-C191KGKT)"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15815,7 +16748,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "160-1446-1-ND"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15826,7 +16759,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/liteon/LTST-C191KGKT/386835"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15837,7 +16770,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15848,7 +16781,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15859,7 +16792,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15870,7 +16803,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15881,7 +16814,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15892,7 +16825,7 @@
 			)
 		)
 		(property "digikey" "160-1446-1-ND"
-			(at 278.13 194.31 0)
+			(at 245.11 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15925,7 +16858,7 @@
 	)
 	(symbol
 		(lib_id "Custom_Parts:LTST-C170GKT")
-		(at 300.99 194.31 180)
+		(at 267.97 194.31 180)
 		(unit 1)
 		(body_style 2)
 		(exclude_from_sim no)
@@ -15935,7 +16868,7 @@
 		(dnp no)
 		(uuid "7839e461-90a7-4651-9740-380bb2bb38b2")
 		(property "Reference" "LED8"
-			(at 303.022 198.12 0)
+			(at 270.002 198.12 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15946,7 +16879,7 @@
 			)
 		)
 		(property "Value" "Red"
-			(at 297.942 200.914 0)
+			(at 264.922 200.914 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -15957,7 +16890,7 @@
 			)
 		)
 		(property "Footprint" "LED_SMD:LED_0603_1608Metric"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15968,7 +16901,7 @@
 			)
 		)
 		(property "Datasheet" "https://optoelectronics.liteon.com/upload/download/DS22-2000-223/LTST-C191KRKT.PDF"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15979,7 +16912,7 @@
 			)
 		)
 		(property "Description" "Fault LED, PB1 high = on (LTST-C191KRKT)"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15990,7 +16923,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "160-1447-1-ND"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16001,7 +16934,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/lite-on-inc/LTST-C191KRKT/386837"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16012,7 +16945,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16023,7 +16956,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16034,7 +16967,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16045,7 +16978,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16056,7 +16989,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16067,7 +17000,7 @@
 			)
 		)
 		(property "digikey" "160-1447-1-ND"
-			(at 300.99 194.31 0)
+			(at 267.97 194.31 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16362,7 +17295,7 @@
 	)
 	(symbol
 		(lib_id "Device:R")
-		(at 278.13 187.96 0)
+		(at 245.11 187.96 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -16372,7 +17305,7 @@
 		(dnp no)
 		(uuid "84a65161-edcb-483b-bbfe-a8f27524f977")
 		(property "Reference" "R38"
-			(at 280.67 186.69 0)
+			(at 247.65 186.69 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -16383,7 +17316,7 @@
 			)
 		)
 		(property "Value" "1.5 kOhm"
-			(at 280.67 189.23 0)
+			(at 247.65 189.23 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -16394,7 +17327,7 @@
 			)
 		)
 		(property "Footprint" "Resistor_SMD:R_0603_1608Metric"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16405,7 +17338,7 @@
 			)
 		)
 		(property "Datasheet" "https://yageogroup.com/component-documentation/download/specsheet/RC0402FR-0746R4L"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16416,7 +17349,7 @@
 			)
 		)
 		(property "Description" "LED current limit for LED2 (~1 mA from 3.3 V)"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16427,7 +17360,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "RMCF0603FT1K50CT-ND"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16438,7 +17371,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stackpole-electronics-inc/RMCF0603FT1K50/1761186"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16449,7 +17382,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16460,7 +17393,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16471,7 +17404,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16482,7 +17415,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16493,7 +17426,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16504,7 +17437,7 @@
 			)
 		)
 		(property "digikey" "P1.50KLCT-ND"
-			(at 278.13 187.96 0)
+			(at 245.11 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16622,7 +17555,8 @@
 	)
 	(symbol
 		(lib_id "Device:R")
-		(at 255.27 187.96 0)
+		(at 143.51 232.41 0)
+		(mirror x)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -16630,31 +17564,32 @@
 		(on_board yes)
 		(in_pos_files yes)
 		(dnp no)
-		(uuid "87760e97-266c-4012-96fb-f9291791e607")
-		(property "Reference" "R37"
-			(at 257.81 186.69 0)
+		(fields_autoplaced yes)
+		(uuid "86955b4f-9ac4-4a31-b54f-42be23c55ba6")
+		(property "Reference" "R45"
+			(at 140.97 231.1399 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
 				(font
 					(size 1.27 1.27)
 				)
-				(justify left)
+				(justify right)
 			)
 		)
-		(property "Value" "1.5 kOhm"
-			(at 257.81 189.23 0)
+		(property "Value" "100 kOhm"
+			(at 140.97 233.6799 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
 				(font
 					(size 1.27 1.27)
 				)
-				(justify left)
+				(justify right)
 			)
 		)
 		(property "Footprint" "Resistor_SMD:R_0603_1608Metric"
-			(at 255.27 187.96 0)
+			(at 141.732 232.41 90)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16664,8 +17599,8 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://yageogroup.com/component-documentation/download/specsheet/RC0402FR-0746R4L"
-			(at 255.27 187.96 0)
+		(property "Datasheet" "https://www.vishay.com/docs/20035/dcrcwe3.pdf"
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16675,8 +17610,8 @@
 				)
 			)
 		)
-		(property "Description" "LED current limit for LED1 (~1 mA from 3.3 V)"
-			(at 255.27 187.96 0)
+		(property "Description" "Resistor"
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16686,19 +17621,8 @@
 				)
 			)
 		)
-		(property "DigiKey Part Number" "RMCF0603FT1K50CT-ND"
-			(at 255.27 187.96 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stackpole-electronics-inc/RMCF0603FT1K50/1761186"
-			(at 255.27 187.96 0)
+		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/vishay-dale/CRCW060310K0FKEA/1174782"
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16709,7 +17633,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 255.27 187.96 0)
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16720,7 +17644,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 255.27 187.96 0)
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16731,7 +17655,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 255.27 187.96 0)
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16742,7 +17666,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 255.27 187.96 0)
+			(at 143.51 232.41 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16753,7 +17677,176 @@
 			)
 		)
 		(property "Mating" ""
-			(at 255.27 187.96 0)
+			(at 143.51 232.41 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "digikey" "541-100KHCT-ND"
+			(at 143.51 232.41 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "799550cb-3341-4d0c-a9e1-75f9a6328fca")
+		)
+		(pin "1"
+			(uuid "bcb5fd11-0a31-4016-8ffb-076004dfb477")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "R45")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Device:R")
+		(at 222.25 187.96 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "87760e97-266c-4012-96fb-f9291791e607")
+		(property "Reference" "R37"
+			(at 224.79 186.69 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "1.5 kOhm"
+			(at 224.79 189.23 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Resistor_SMD:R_0603_1608Metric"
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://yageogroup.com/component-documentation/download/specsheet/RC0402FR-0746R4L"
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "LED current limit for LED1 (~1 mA from 3.3 V)"
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey Part Number" "RMCF0603FT1K50CT-ND"
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stackpole-electronics-inc/RMCF0603FT1K50/1761186"
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Cable" ""
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey" ""
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S3.3" ""
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S4.1" ""
+			(at 222.25 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mating" ""
+			(at 222.25 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16764,7 +17857,7 @@
 			)
 		)
 		(property "digikey" "P1.50KLCT-ND"
-			(at 255.27 187.96 0)
+			(at 222.25 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16875,6 +17968,85 @@
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
 					(reference "#PWR042")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:+5V")
+		(at 96.52 226.06 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "96c63de8-8185-49c1-a99e-16f48d161b59")
+		(property "Reference" "#PWR056"
+			(at 100.33 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "+5V"
+			(at 92.71 226.0599 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 96.52 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 96.52 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"+5V\""
+			(at 96.52 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "0ce2e182-8018-455a-8000-ed5add0e01cc")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "#PWR056")
 					(unit 1)
 				)
 			)
@@ -17488,7 +18660,7 @@
 				)
 			)
 		)
-		(property "Footprint" "STM:LQFP100-14x14mm_STM"
+		(property "Footprint" "STM32G431VBT6:LQFP100-14x14mm"
 			(at 167.64 34.29 0)
 			(hide yes)
 			(show_name no)
@@ -18188,6 +19360,447 @@
 		)
 	)
 	(symbol
+		(lib_id "power:GND")
+		(at 143.51 236.22 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "ac8fcb8a-8ded-45fd-a269-7d1efc258cde")
+		(property "Reference" "#PWR067"
+			(at 143.51 242.57 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 143.51 241.3 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 143.51 236.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 143.51 236.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 143.51 236.22 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "8f2d3840-0ae9-4fe1-8d67-2eec2f92c56f")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "#PWR067")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Transistor_FET:T2N7002AK")
+		(at 151.13 226.06 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "b0e8d753-9d3c-431b-a207-4c0944c8e3a3")
+		(property "Reference" "Q6"
+			(at 157.48 224.7899 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "T2N7002BK,LM"
+			(at 157.48 227.3299 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23"
+			(at 156.21 227.965 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(italic yes)
+				)
+				(justify left)
+			)
+		)
+		(property "Datasheet" "https://toshiba.semicon-storage.com/info/docget.jsp?did=29712&prodName=T2N7002AK"
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Description" "60V Vds, 0.2A Id, N-Channel MOSFET, SOT-23"
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "digikey" "T2N7002BKLMCT-ND"
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Notes" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MPN" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "OC_FARNELL" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "OC_NEWARK" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "PACKAGE" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "SUPPLIER" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "CREATOR" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Check_prices" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DUPLICATE" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description_1" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey_Part_Number" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MAXIMUM_PACKAGE_HEIGHT" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MF" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "MP" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Package" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sim.Device" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Sim.Pins" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "SnapEDA_Link" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "VERIFIER" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Cable" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S3.3" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S4.1" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mating" ""
+			(at 151.13 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "f5923d8b-eb95-4b95-a0af-a4f871bdcb61")
+		)
+		(pin "1"
+			(uuid "1813ccca-4edd-491d-999a-cbba12261b0c")
+		)
+		(pin "3"
+			(uuid "a350536a-af5b-452f-8621-752ef70eeb0e")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "Q6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
 		(lib_id "Device:C")
 		(at 300.99 38.1 0)
 		(mirror y)
@@ -18712,7 +20325,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 336.55 44.45 0)
+		(at 339.09 44.45 0)
 		(mirror y)
 		(unit 1)
 		(body_style 1)
@@ -18724,7 +20337,7 @@
 		(fields_autoplaced yes)
 		(uuid "bd842a8e-45b6-41ba-954d-7ec9472b4716")
 		(property "Reference" "#PWR04"
-			(at 336.55 50.8 0)
+			(at 339.09 50.8 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18735,7 +20348,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 336.55 49.53 0)
+			(at 339.09 49.53 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18746,7 +20359,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 336.55 44.45 0)
+			(at 339.09 44.45 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18757,7 +20370,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 336.55 44.45 0)
+			(at 339.09 44.45 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18768,7 +20381,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 336.55 44.45 0)
+			(at 339.09 44.45 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -18967,7 +20580,7 @@
 	)
 	(symbol
 		(lib_id "Device:R")
-		(at 300.99 187.96 0)
+		(at 267.97 187.96 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -18977,7 +20590,7 @@
 		(dnp no)
 		(uuid "bf8b4a58-537e-4e85-af0a-85c8d2eba6cc")
 		(property "Reference" "R39"
-			(at 303.53 186.69 0)
+			(at 270.51 186.69 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -18988,7 +20601,7 @@
 			)
 		)
 		(property "Value" "1.5 kOhm"
-			(at 303.53 189.23 0)
+			(at 270.51 189.23 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -18999,7 +20612,7 @@
 			)
 		)
 		(property "Footprint" "Resistor_SMD:R_0603_1608Metric"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19010,7 +20623,7 @@
 			)
 		)
 		(property "Datasheet" "https://yageogroup.com/component-documentation/download/specsheet/RC0402FR-0746R4L"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19021,7 +20634,7 @@
 			)
 		)
 		(property "Description" "LED current limit for LED3 (~1 mA from 3.3 V)"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19032,7 +20645,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "RMCF0603FT1K50CT-ND"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19043,7 +20656,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stackpole-electronics-inc/RMCF0603FT1K50/1761186"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19054,7 +20667,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19065,7 +20678,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19076,7 +20689,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19087,7 +20700,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19098,7 +20711,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19109,7 +20722,7 @@
 			)
 		)
 		(property "digikey" "P1.50KLCT-ND"
-			(at 300.99 187.96 0)
+			(at 267.97 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19327,7 +20940,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 278.13 207.01 0)
+		(at 245.11 207.01 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -19338,7 +20951,7 @@
 		(fields_autoplaced yes)
 		(uuid "c28ce5a2-6a5f-4979-b381-5bb705e19ab3")
 		(property "Reference" "#PWR045"
-			(at 278.13 207.01 0)
+			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19349,7 +20962,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 278.13 207.01 0)
+			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19360,7 +20973,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 278.13 207.01 0)
+			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19371,7 +20984,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 278.13 207.01 0)
+			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19382,7 +20995,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 278.13 207.01 0)
+			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19733,7 +21346,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 300.99 207.01 0)
+		(at 267.97 207.01 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -19744,7 +21357,7 @@
 		(fields_autoplaced yes)
 		(uuid "cca57be8-1a25-41e1-af0f-96de8fd4cbdb")
 		(property "Reference" "#PWR046"
-			(at 300.99 207.01 0)
+			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19755,7 +21368,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 300.99 207.01 0)
+			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19766,7 +21379,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 300.99 207.01 0)
+			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19777,7 +21390,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 300.99 207.01 0)
+			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19788,7 +21401,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 300.99 207.01 0)
+			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -19847,7 +21460,7 @@
 				)
 			)
 		)
-		(property "Footprint" "LDO:SOT23-5L_STM"
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
 			(at 134.62 191.77 0)
 			(hide yes)
 			(show_name no)
@@ -20256,6 +21869,84 @@
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
 					(reference "C24")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 153.67 231.14 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "d4d86d31-1751-4824-8a6b-3d4082126081")
+		(property "Reference" "#PWR065"
+			(at 153.67 237.49 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 153.67 236.22 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 153.67 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 153.67 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 153.67 231.14 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "3ad737d8-91cb-4e51-809b-a33f4af23919")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "#PWR065")
 					(unit 1)
 				)
 			)
@@ -21134,7 +22825,7 @@
 	)
 	(symbol
 		(lib_id "power:+3.3V")
-		(at 255.27 184.15 0)
+		(at 222.25 184.15 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -21144,7 +22835,7 @@
 		(dnp no)
 		(uuid "e08061d1-2bea-4135-87b6-24e9c4786a09")
 		(property "Reference" "#PWR043"
-			(at 255.27 187.96 0)
+			(at 222.25 187.96 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21155,7 +22846,7 @@
 			)
 		)
 		(property "Value" "+3.3V Clean"
-			(at 249.174 180.34 0)
+			(at 216.154 180.34 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -21166,7 +22857,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 255.27 184.15 0)
+			(at 222.25 184.15 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21177,7 +22868,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 255.27 184.15 0)
+			(at 222.25 184.15 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21188,7 +22879,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"+3.3V\""
-			(at 255.27 184.15 0)
+			(at 222.25 184.15 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21431,7 +23122,7 @@
 	)
 	(symbol
 		(lib_id "Device:C")
-		(at 336.55 38.1 0)
+		(at 339.09 38.1 0)
 		(mirror y)
 		(unit 1)
 		(body_style 1)
@@ -21440,10 +23131,9 @@
 		(on_board yes)
 		(in_pos_files yes)
 		(dnp no)
-		(fields_autoplaced yes)
 		(uuid "e2800688-71cd-49cf-8275-c8f49b811723")
 		(property "Reference" "C_Bulk2"
-			(at 340.36 36.8299 0)
+			(at 328.676 36.83 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -21454,7 +23144,7 @@
 			)
 		)
 		(property "Value" "4.7 uF"
-			(at 340.36 39.3699 0)
+			(at 328.676 39.37 0)
 			(show_name no)
 			(do_not_autoplace no)
 			(effects
@@ -21465,7 +23155,7 @@
 			)
 		)
 		(property "Footprint" "Capacitor_SMD:C_0603_1608Metric"
-			(at 335.5848 41.91 0)
+			(at 338.1248 41.91 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21476,7 +23166,7 @@
 			)
 		)
 		(property "Datasheet" "https://product.tdk.com/system/files/dam/doc/product/capacitor/ceramic/mlcc/catalog/mlcc_commercial_general_en.pdf"
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21487,7 +23177,7 @@
 			)
 		)
 		(property "Description" "Unpolarized capacitor"
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21498,7 +23188,7 @@
 			)
 		)
 		(property "DigiKey Part Number" "1276-1784-1-ND"
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21509,7 +23199,7 @@
 			)
 		)
 		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/samsung-electro-mechanics/CL10A475KO8NNNC/3889870"
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21520,7 +23210,7 @@
 			)
 		)
 		(property "Cable" ""
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21531,7 +23221,7 @@
 			)
 		)
 		(property "DigiKey" ""
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21542,7 +23232,7 @@
 			)
 		)
 		(property "KLC_S3.3" ""
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21553,7 +23243,7 @@
 			)
 		)
 		(property "KLC_S4.1" ""
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21564,7 +23254,7 @@
 			)
 		)
 		(property "Mating" ""
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21575,7 +23265,7 @@
 			)
 		)
 		(property "digikey" "445-9050-1-ND"
-			(at 336.55 38.1 0)
+			(at 339.09 38.1 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21871,7 +23561,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 255.27 207.01 0)
+		(at 222.25 207.01 0)
 		(unit 1)
 		(body_style 1)
 		(exclude_from_sim no)
@@ -21882,7 +23572,7 @@
 		(fields_autoplaced yes)
 		(uuid "e56b6f98-c6d3-4410-8aa1-4429ad9c449d")
 		(property "Reference" "#PWR044"
-			(at 255.27 207.01 0)
+			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21893,7 +23583,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 255.27 207.01 0)
+			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21904,7 +23594,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 255.27 207.01 0)
+			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21915,7 +23605,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 255.27 207.01 0)
+			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21926,7 +23616,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 255.27 207.01 0)
+			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
 			(do_not_autoplace no)
@@ -22329,6 +24019,174 @@
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
 					(reference "C30")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "Device:C")
+		(at 137.16 226.06 90)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "efc943b2-c34c-499a-91ae-cee70c038713")
+		(property "Reference" "C36"
+			(at 137.16 218.44 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "0.1 uF"
+			(at 137.16 220.98 90)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "Capacitor_SMD:C_0603_1608Metric"
+			(at 140.97 225.0948 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://yageogroup.com/content/datasheet/asset/file/UPY-GPHC_X7R_6_3V-TO-250V"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Unpolarized capacitor"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey Part Number" "399-C0603C104K4RACTUCT-ND"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/kemet/C0603C104K4RACTU/411095"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Cable" ""
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey" ""
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S3.3" ""
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "KLC_S4.1" ""
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Mating" ""
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "digikey" "311-1344-1-ND"
+			(at 137.16 226.06 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "2"
+			(uuid "f74e551a-1478-4264-9e0c-9991ca218efb")
+		)
+		(pin "1"
+			(uuid "e681d104-65ae-41c3-8539-b3ce07ca754b")
+		)
+		(instances
+			(project "CPR Machine Schematic"
+				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
+					(reference "C36")
 					(unit 1)
 				)
 			)

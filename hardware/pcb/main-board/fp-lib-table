@@ -18,4 +18,5 @@
 	(lib (name "APHBM2012LSURKZGKC") (type "KiCad") (uri "${KIPRJMOD}/Part Library/APHBM2012LSURKZGKC/KiCADv6/footprints.pretty") (options "") (descr ""))
 	(lib (name "LSM6DSV32XTR") (type "KiCad") (uri "${KIPRJMOD}/Part Library/LSM6DSV32XTR/KiCADv6/footprints.pretty") (options "") (descr ""))
 	(lib (name "EXB28V104JX") (type "KiCad") (uri "${KIPRJMOD}/Part Library/EXB28V104JX/KiCADv6/footprints.pretty") (options "") (descr ""))
+	(lib (name "STM32G431VBT6") (type "KiCad") (uri "${KIPRJMOD}/Part Library/STM32G431VBT6/KiCADv6/footprints.pretty") (options "") (descr ""))
 )

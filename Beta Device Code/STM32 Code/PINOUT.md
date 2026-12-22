@@ -1,10 +1,10 @@
 # STM32 pinout
 
-The MCU board's STM32G431VBT6 (LQFP100) and where each pin goes on the main board.
+The MCU board's STM32G431VBT6 (LQFP100) and where each pin goes on the main board. The circuits behind the signals are explained in the [main board](../../hardware/pcb/main-board/README.md) and [MCU board](../../hardware/pcb/mcu-board/README.md) READMEs. The firmware's copy of this table is `src/pins.h`.
 
-This was read from the KiCad netlists on `main` (MCU board at `3d97bd6`, main board at `0916a93`). On `code-In-Progress`, `hardware/pcb/mcu-board/*.kicad_sch` and `*.kicad_pcb` are empty placeholders.
+The pins were read from the KiCad netlists on `main` (MCU board at `3d97bd6`, main board at `0916a93`). Where the assembled boards differ from the KiCad files, this file describes the assembled boards.
 
-The board is built with the **STM32G431VBT6** (JLC's stock). The MCU board's BoM still says STM32G441VBT6, which is pin-compatible and only adds the AES block. Alternate functions (AF) are from the STM32G4 datasheet: check them in CubeMX before relying on them.
+The board is built with the **STM32G431VBT6** (JLC's stock). The MCU board's schematic and exported BoM still say STM32G441VBT6, which is pin-compatible and only adds the AES block. Alternate functions (AF) are from the STM32G4 datasheet: check them in CubeMX before relying on them.
 
 ## Main board signals (through the 2x25 board-to-board connector J2)
 
@@ -32,7 +32,13 @@ The board is built with the **STM32G431VBT6** (JLC's stock). The MCU board's BoM
 | Chest_Switch | PB15 (54) | GPIO in | 15 | **not connected on the main board** | |
 | spare_PA2, PA8, PA15, PB7, PB10, PB11, PC0, PC10 | | | 27, 11, 47, 48, 45, 46, 42, 17 | not connected | spare |
 
-J2 power: pin 1 +3.3 V, pins 2 and 4 +5 V, and 12 GND pins.
+J2 power:
+
+- **Pins 2 and 4:** +5 V, from the main board to the MCU board.
+- **Pin 1:** +3.3 V from the MCU board's regulator. The main board doesn't connect it: it makes its own 3.3 V.
+- **GND:** pins 6, 9, 14, 20, 25, 30, 34 and 39. Pins 49 and 50 are also GND on the MCU board, but the main board leaves them open.
+
+`Force_AIn` and `Chest_Switch` are left open on purpose: neither is used. The hinge and pad inputs (Knee, Hip, Pad) are for switches that aren't fitted yet, and the firmware doesn't read them.
 
 ## MCU board only
 
@@ -40,19 +46,19 @@ J2 power: pin 1 +3.3 V, pins 2 and 4 +5 V, and 12 GND pins.
 |---|---|---|---|
 | LED_STATUS | PB0 (32) | GPIO out | green, high = on |
 | LED_FAULT | PB1 (33) | GPIO out | red, high = on |
-| VCP_TX / VCP_RX | PA9 (70) / PA10 (71) | USART1 (AF7) | on the debug connector, through the STLINK-V3 virtual COM port |
+| VCP_TX / VCP_RX | PA9 (70) / PA10 (71) | USART1 (AF7) | the console: on the debug connector, through the STLINK-V3's virtual COM port |
 | USB_DN / USB_DP | PA11 (72) / PA12 (73) | USB FS device | USB-C (USB0), Rd pull-downs on CC |
 | SWDIO / SWCLK / SWO | PA13 / PA14 / PB3 | SWD | DEBUG1 (ST 14-pin STDC14) |
 | NRST, BOOT0 | PG10 (14), PB8 (95) | | BOOT0 button |
 | HSE_IN / HSE_OUT | PF0 (12) / PF1 (13) | HSE | 8 MHz crystal |
-| GPIO header J3 | PC2, PC3, PA4, PA6, PA7, PC4, PC5, PE7-PE15 | | pins 3-18; 1, 2 = +3.3 V; 19, 20 = GND |
+| GPIO header J3 | PC2, PC3, PA4, PA6, PA7, PC4, PC5, PE7-PE15 | | pins 3-18, in this order; 1, 2 = +3.3 V; 19, 20 = GND |
 
 ## Smart screens (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B)
 
 - RS485 uses a THVD1406 or MAX13487 transceiver. Both switch direction automatically, so the screen has no DE pin to drive.
-- **Termination: R27 should be DNP.** Each screen board has its own 120 Ohm terminator. The main board has R27, another 120 Ohm across A-B.
+- **Termination: R27 is DNP** (not fitted), although the KiCad files show it fitted. It's 120 Ohm across A-B on the main board, and each screen board already has its own 120 Ohm terminator.
   - The MCU sits at the junction of the Y-split, so the two screens are the ends of the bus. The ends are the only places a terminator belongs.
-  - With R27 fitted, the bus has three 120 Ohm terminators, 40 Ohm in all. That's below the 54 Ohm the RS485 spec sizes drivers for, so U7 draws extra current and the signal swing between A and B shrinks.
+  - With R27 fitted, the bus would have three 120 Ohm terminators, 40 Ohm in all. That's below the 54 Ohm the RS485 spec sizes drivers for, so U7 draws extra current and the signal swing between A and B shrinks.
   - At 115200 baud over short cables, reflections don't matter either way.
 - **Bias: leave R_Opt1 and R_Opt2 unfitted.** They're 10k from B to GND and from A to GND. Pulling both lines down doesn't fail-safe bias the bus (that needs A pulled up and B pulled down). The THVD1439 and the screens' transceivers already handle an idle bus by themselves.
 - Audio: ES8311 codec, NS4150B amp, ES7210 mic ADC. MicroSD slot. An ESP32-C6 handles Wi-Fi.

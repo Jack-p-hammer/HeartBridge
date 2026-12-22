@@ -2,12 +2,14 @@
 
 The main board's STM32 (`STM32 Code/src/screens.cpp`) commands the two Waveshare ESP32-P4 7" smart screens (`Smart Screen Code/`). The images and audio prompts live on each screen's microSD card. The MCU only says what to show and play, and each screen replies with whether that worked. This is how the MCU gets the same error codes the Pi got from pygame, such as an image that won't draw.
 
+The two sides are separate firmware projects with no shared code, so this file is the agreement between them. Change it together with `screens.cpp` (MCU), `bus.cpp` (screens), and both sides' tests.
+
 ## Link
 
 - **Bus:** one half-duplex RS485 pair. The main board's THVD1439 is Y-split to both screens (J15, J16). The MCU drives its DE from USART2's hardware DE (PD4). Until then the main board's R19 holds DE low, so it listens. The screens' transceivers switch direction by themselves.
 - **UART:** 115200 baud, 8N1.
 - **Who talks:** the MCU is the only master. A screen only transmits to reply to a command addressed to it, so the two screens never talk over each other. The MCU waits for each reply (or its timeout) before sending the next command.
-- **Termination:** each screen has its own 120 Ohm terminator, and the screens are the two ends of the bus. So the main board's R27 (120 Ohm across A-B, at the Y-split) should be DNP. See `STM32 Code/PINOUT.md`. Both screens must be plugged in whenever the bus is used, in tests too: with one unplugged, the bus has only one terminator.
+- **Termination:** each screen has its own 120 Ohm terminator, and the screens are the two ends of the bus. So the main board's R27 (120 Ohm across A-B, at the Y-split) is left unfitted. See [PINOUT.md](STM32%20Code/PINOUT.md). Both screens must be plugged in whenever the bus is used, in tests too: with one unplugged, the bus has only one terminator.
 
 ## Frames
 
@@ -51,7 +53,8 @@ A reply comes once the command has finished: after `IMG` it comes once the image
 
 ## Timing and errors (MCU side)
 
-- The MCU waits up to `REPLY_TIMEOUT_MS` (`screens.cpp`) for a reply, then sends the command again, up to `SEND_ATTEMPTS` times in all.
+- The MCU waits up to 500 ms (`REPLY_TIMEOUT_MS`, `screens.cpp`) for a reply, then sends the command again, up to 3 times in all (`SEND_ATTEMPTS`). So a screen that stops answering is reported about 1.5 s after the first try.
+- The MCU queues up to 16 commands (`QUEUE_LENGTH`) and sends them one at a time. A command for both screens takes two places.
 - `audio_finished()` times each prompt from the `LENGTH_MS` the screens reply with, the same way the Pi timed it from the `.wav` file's length.
 - What the state machine sees (`HMI::check_screens()`, every tick):
   - `ERR,NOFILE` to `IMG` is `ERROR_UNKNOWN_IMAGE`, which is fatal, as on the Pi.
@@ -60,9 +63,11 @@ A reply comes once the command has finished: after `IMG` it comes once the image
     - `ERR,BADCMD`: `ERROR_SCREEN_BAD_COMMAND`.
     - Any other `ERR` to `AUD` or `AUDSTOP`: `ERROR_SCREEN_AUDIO_FAILED`. To anything else: `ERROR_SCREEN_DRAW_FAILED`.
     - The command queue overflowing: `ERROR_SCREEN_QUEUE_FULL`.
-- At startup, `HMI::init_HMI()` pings both screens until they answer or `BOOT_TIMEOUT_MS` passes, since the screens take longer to boot than the MCU.
+- At startup, `HMI::init_HMI()` pings both screens until they answer or 10 s (`BOOT_TIMEOUT_MS`) passes, since the screens take longer to boot than the MCU.
 
 ## Example
+
+The MCU shows an image on both screens, then starts a prompt on screen 1. The prompt's length (6840 ms) is only an example.
 
 ```
 >1,7,IMG,alignment.jpg*45

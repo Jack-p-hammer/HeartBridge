@@ -14190,7 +14190,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp yes)
+		(dnp no)
 		(uuid "3d5ea9a3-f2bc-49eb-8c12-42aa66a2edc4")
 		(property "Reference" "C_IN1"
 			(at 146.558 102.87 0)

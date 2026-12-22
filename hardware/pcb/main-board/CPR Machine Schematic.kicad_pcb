@@ -4884,7 +4884,7 @@
 				)
 			)
 		)
-		(property "Value" "2.2k"
+		(property "Value" "10 kOhm"
 			(at 0 1.43 0)
 			(layer "F.Fab")
 			(uuid "7d11f665-db3e-4c0c-8ea3-0e323a39b36a")
@@ -5098,7 +5098,7 @@
 				)
 			)
 		)
-		(property "digikey" "311-2.2KGRCT-ND"
+		(property "digikey" "541-10.0KHCT-ND"
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -9932,7 +9932,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd)
+		(attr smd dnp)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -0.237258 -0.5225)
@@ -14050,7 +14050,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd)
+		(attr smd dnp)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -4.91 3.25)
@@ -15017,7 +15017,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd)
+		(attr smd dnp)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -0.237258 0.5225)
@@ -23509,7 +23509,7 @@
 				)
 			)
 		)
-		(property "Value" "2.2k"
+		(property "Value" "10 kOhm"
 			(at 0 1.43 0)
 			(layer "F.Fab")
 			(uuid "3745efaf-b97f-4376-9d91-0f15639b7619")
@@ -23723,7 +23723,7 @@
 				)
 			)
 		)
-		(property "digikey" "311-2.2KGRCT-ND"
+		(property "digikey" "541-10.0KHCT-ND"
 			(at 0 0 180)
 			(unlocked yes)
 			(layer "F.Fab")
@@ -25553,7 +25553,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd)
+		(attr smd dnp)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -4.91 -3.25)
@@ -27840,7 +27840,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd dnp)
+		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -0.711252 1.36)
@@ -51607,7 +51607,7 @@
 				(pins "1" "2")
 			)
 		)
-		(attr smd dnp)
+		(attr smd)
 		(duplicate_pad_numbers_are_jumpers no)
 		(fp_line
 			(start -0.711252 1.36)

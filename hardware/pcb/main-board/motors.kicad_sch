@@ -3253,7 +3253,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-47224-1-ND"
+		(property "digikey" "MMBZ27VCLT1GOSCT-ND"
 			(at 191.77 97.79 0)
 			(hide yes)
 			(show_name no)
@@ -3833,7 +3833,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-47224-1-ND"
+		(property "digikey" "MMBZ27VCLT1GOSCT-ND"
 			(at 191.77 73.66 0)
 			(hide yes)
 			(show_name no)

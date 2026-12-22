@@ -5556,7 +5556,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Connector_JST:JST_PH_S4B-PH-K_1x03_P2.00mm_Vertical"
+		(property "Footprint" "Connector_JST:JST_PH_B3B-PH-K_1x03_P2.00mm_Vertical"
 			(at 100.33 22.86 0)
 			(hide yes)
 			(show_name no)
@@ -13387,7 +13387,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_JST:JST_PH_S4B-PH-K_1x04_P2.00mm_Vertical"
+		(property "Footprint" "Connector_JST:JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical"
 			(at 214.63 39.37 0)
 			(hide yes)
 			(show_name no)
@@ -13552,7 +13552,7 @@
 				)
 			)
 		)
-		(property "digikey" "455-1721-ND"
+		(property "digikey" "455-1706-ND"
 			(at 214.63 39.37 0)
 			(hide yes)
 			(show_name no)
@@ -18430,7 +18430,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_JST:JST_PH_S4B-PH-K_1x04_P2.00mm_Horizontal"
+		(property "Footprint" "Connector_JST:JST_PH_B4B-PH-K_1x04_P2.00mm_Vertical"
 			(at 214.63 24.13 0)
 			(hide yes)
 			(show_name no)
@@ -18595,7 +18595,7 @@
 				)
 			)
 		)
-		(property "digikey" "455-1721-ND"
+		(property "digikey" "455-1706-ND"
 			(at 214.63 24.13 0)
 			(hide yes)
 			(show_name no)
@@ -20505,7 +20505,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Connector_JST:JST_PH_S4B-PH-K_1x03_P2.00mm_Vertical"
+		(property "Footprint" "Connector_JST:JST_PH_B3B-PH-K_1x03_P2.00mm_Vertical"
 			(at 100.33 62.23 0)
 			(hide yes)
 			(show_name no)

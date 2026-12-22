@@ -11439,7 +11439,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "052763b5-63f3-4402-b968-27321de261ee")
-		(property "Reference" "R42"
+		(property "Reference" "R44"
 			(at 281.94 53.34 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11589,7 +11589,7 @@
 		(instances
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "R42")
+					(reference "R44")
 					(unit 1)
 				)
 			)

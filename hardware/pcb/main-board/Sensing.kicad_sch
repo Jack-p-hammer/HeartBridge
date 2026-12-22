@@ -8142,7 +8142,7 @@
 				)
 			)
 		)
-		(property "digikey" "541-10.0KHCT-ND"
+		(property "digikey" "311-2.2KGRCT-ND"
 			(at 45.72 71.12 90)
 			(hide yes)
 			(show_name no)
@@ -9472,7 +9472,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-51109-1-ND"
+		(property "digikey" "296-47224-1-ND"
 			(at 66.04 76.2 90)
 			(hide yes)
 			(show_name no)
@@ -12004,7 +12004,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-51109-1-ND"
+		(property "digikey" "296-47224-1-ND"
 			(at 80.01 100.33 90)
 			(hide yes)
 			(show_name no)
@@ -13690,7 +13690,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-51109-1-ND"
+		(property "digikey" "296-47224-1-ND"
 			(at 83.82 100.33 90)
 			(hide yes)
 			(show_name no)
@@ -14472,7 +14472,7 @@
 				)
 			)
 		)
-		(property "digikey" "296-51109-1-ND"
+		(property "digikey" "296-47224-1-ND"
 			(at 62.23 76.2 90)
 			(hide yes)
 			(show_name no)
@@ -16188,7 +16188,7 @@
 				)
 			)
 		)
-		(property "digikey" "541-10.0KHCT-ND"
+		(property "digikey" "311-2.2KGRCT-ND"
 			(at 45.72 60.96 90)
 			(hide yes)
 			(show_name no)

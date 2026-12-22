@@ -11973,7 +11973,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp yes)
+		(dnp no)
 		(uuid "f1da690e-a560-4f21-b269-e098dd9d3525")
 		(property "Reference" "R20"
 			(at 110.49 26.67 90)
@@ -12272,7 +12272,7 @@
 		(in_bom yes)
 		(on_board yes)
 		(in_pos_files yes)
-		(dnp no)
+		(dnp yes)
 		(uuid "f3b5a8ea-6c46-4051-b550-b1aa2cccf9eb")
 		(property "Reference" "R19"
 			(at 110.49 43.18 90)

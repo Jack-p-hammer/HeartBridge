@@ -11140,6 +11140,28 @@
 		)
 		(uuid "04293861-7d8c-4bd1-a408-905896857f97")
 	)
+	(hierarchical_label "CS2"
+		(shape output)
+		(at 288.29 107.95 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "0b730457-42f0-4eda-bc43-2939c69eb454")
+	)
+	(hierarchical_label "CS1"
+		(shape output)
+		(at 288.29 105.41 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "0c089695-deda-4d64-bbac-e3f7d95a595b")
+	)
 	(hierarchical_label "RX_CAN"
 		(shape input)
 		(at 243.84 80.01 0)
@@ -11194,6 +11216,17 @@
 			(justify left)
 		)
 		(uuid "3d4a1ac9-406b-4e78-8fa2-e8c2258660f7")
+	)
+	(hierarchical_label "MOSI"
+		(shape output)
+		(at 288.29 100.33 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "46bf66d9-a5b6-4724-a858-c2edd24af4ce")
 	)
 	(hierarchical_label "Knee 3"
 		(shape input)
@@ -11260,6 +11293,17 @@
 			(justify left)
 		)
 		(uuid "53bd9515-d629-401a-90ae-a7f7b6b614b1")
+	)
+	(hierarchical_label "MISO"
+		(shape input)
+		(at 288.29 102.87 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "54c3ab3f-2954-41cc-a08c-ab5e2855575c")
 	)
 	(hierarchical_label "Pad 2"
 		(shape input)
@@ -11392,6 +11436,17 @@
 			(justify left)
 		)
 		(uuid "ac669d42-dcd1-465e-801f-334c83ab193a")
+	)
+	(hierarchical_label "SCK"
+		(shape output)
+		(at 288.29 97.79 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "ac692b4d-2b2e-410e-b0c5-bafcfaa31295")
 	)
 	(hierarchical_label "Hip 2 2"
 		(shape input)

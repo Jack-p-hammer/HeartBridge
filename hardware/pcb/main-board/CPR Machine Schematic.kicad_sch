@@ -7,6 +7,16 @@
 	(lib_symbols)
 	(wire
 		(pts
+			(xy 166.37 96.52) (xy 185.42 96.52)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "00c34470-9275-4e20-9ad3-39ffacc05e99")
+	)
+	(wire
+		(pts
 			(xy 166.37 76.2) (xy 185.42 76.2)
 		)
 		(stroke
@@ -34,6 +44,16 @@
 			(type default)
 		)
 		(uuid "0af74fc3-df7e-472e-b097-ba326a3bd475")
+	)
+	(wire
+		(pts
+			(xy 166.37 97.79) (xy 185.42 97.79)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2adea26a-6d24-45a2-a427-91e2d3577b68")
 	)
 	(wire
 		(pts
@@ -207,6 +227,16 @@
 	)
 	(wire
 		(pts
+			(xy 166.37 99.06) (xy 185.42 99.06)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "aa4e7d3b-590b-46a0-84f6-62c94a6ce822")
+	)
+	(wire
+		(pts
 			(xy 120.65 102.87) (xy 93.98 102.87)
 		)
 		(stroke
@@ -287,6 +317,16 @@
 	)
 	(wire
 		(pts
+			(xy 166.37 100.33) (xy 185.42 100.33)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "da7a13fc-53a6-4f76-85a1-b76da6c10660")
+	)
+	(wire
+		(pts
 			(xy 120.65 96.52) (xy 100.33 96.52)
 		)
 		(stroke
@@ -324,6 +364,16 @@
 			(type default)
 		)
 		(uuid "e4fe22fd-510d-42b1-9af8-b5663be1d5a1")
+	)
+	(wire
+		(pts
+			(xy 166.37 101.6) (xy 185.42 101.6)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ed447cab-d526-46d9-824c-083ca3fff2e9")
 	)
 	(wire
 		(pts
@@ -676,6 +726,56 @@
 		(pin "USART_TX" output
 			(at 166.37 73.66 0)
 			(uuid "8b02d948-d421-4fd9-8b71-a804c4c18c35")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "CS1" output
+			(at 166.37 100.33 0)
+			(uuid "9dd35e7b-a458-43b6-b6f3-996cc4f68310")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "CS2" output
+			(at 166.37 101.6 0)
+			(uuid "ce75016e-5ce5-4c5c-b6c4-99d4008fcf58")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "MISO" input
+			(at 166.37 99.06 0)
+			(uuid "fc68e107-5d8c-471f-84e1-bb85dab62902")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "MOSI" output
+			(at 166.37 97.79 0)
+			(uuid "2ed312eb-9889-48b2-ad09-7bb8a80a3837")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(pin "SCK" output
+			(at 166.37 96.52 0)
+			(uuid "64b6e4b3-a6d3-46d8-b756-16dfdcff8da0")
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -1074,6 +1174,56 @@
 		(pin "USART_TX" input
 			(at 185.42 73.66 180)
 			(uuid "c5cf2370-ddef-4aef-ac6d-b560a3bb1588")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(pin "CS1" input
+			(at 185.42 100.33 180)
+			(uuid "8ea94730-114d-4305-b04f-4098934a969d")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(pin "CS2" input
+			(at 185.42 101.6 180)
+			(uuid "cbd8a920-6019-4e5d-81cc-0f0105985f6e")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(pin "MISO" output
+			(at 185.42 99.06 180)
+			(uuid "497d1602-7762-4044-be82-b9c279982fca")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(pin "MOSI" input
+			(at 185.42 97.79 180)
+			(uuid "36954e1d-8beb-4f8a-91ec-af8de7819ff4")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(pin "SCK" input
+			(at 185.42 96.52 180)
+			(uuid "cbcace0f-d07b-450d-801b-84c401b61dbc")
 			(effects
 				(font
 					(size 1.27 1.27)

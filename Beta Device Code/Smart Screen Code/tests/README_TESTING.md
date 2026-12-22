@@ -2,7 +2,7 @@
 
 > The unit tests are separate: they run on this computer against fake ESP-IDF drivers, with no board (`pio test -e native`). See [native/README.md](native/README.md). This file is only about the real-hardware tests.
 
-These tests run on one screen board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), flashed through its "USB to UART" USB-C port. Each test is a small firmware image with its own `app_main()` that checks one part of the board, prints its measurements, and reports pass or fail. They work the same way as the main board's tests (`STM32 Code/tests/README_TESTING.md`): the same tiers, line formats, `limits.csv`, results and pauses for hardware, with their own copy of `run_bench.py`.
+These tests run on one screen board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), flashed through its "USB to UART" USB-C port. Each test is a small firmware image with its own `app_main()` that checks one part of the board, prints its measurements, and reports pass or fail. They work the same way as the main board's tests (`STM32 Code/tests/README_TESTING.md`): the same tiers, line formats, `limits.csv`, results, and pauses for hardware, with their own copy of `run_bench.py`.
 
 ## Tiers
 
@@ -24,7 +24,7 @@ Both screens together with the main board are the main board's `test_23_screens`
 
 ## Setup
 
-- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the other USB-C, "USB1.1 FS"). It powers the board, flashes it and carries the console.
+- The board's **"USB to UART"** USB-C into this computer (its CH343 USB-UART, not the other USB-C, "USB1.1 FS"). It powers the board, flashes it, and carries the console.
 - PlatformIO, set up for this project (see [../README.md](../README.md)). The first test build compiles ESP-IDF (several minutes); later tests reuse it.
 - pyserial for `run_bench.py`: PlatformIO's own Python has it (`%USERPROFILE%\.platformio\penv\Scripts\python` on Windows).
 - For tier 1 and 2: the screen's SD card, loaded with its side's files.
@@ -51,10 +51,10 @@ The board with its LCD and SD card, on USB, nothing on the RS485 or speaker conn
 | `test_10_sd_card` | The card mounts as the firmware mounts it, has `images/` and `audio/`, and reads every image fast enough for an `IMG` reply | |
 | `test_11_sd_files` | Each file's size and CRC-32, checked by `run_bench.py` against `src/`: every image is one side's and every prompt is there and unchanged | Confirm which way the screen faces |
 | `test_12_i2c_bus` | The I2C bus's pull-ups, and the ES8311 codec and ES7210 ADC answering on it | |
-| `test_13_codec` | The ES8311's chip ID, and `audio::init()` starting I2S, the codec and the amplifier | |
+| `test_13_codec` | The ES8311's chip ID, and `audio::init()` starting I2S, the codec, and the amplifier | |
 | `test_14_audio` | Every prompt on the card plays to its end through `audio::play()` and `audio::update()`, which never holds up the loop; a missing prompt is `NOFILE`. No speaker needed | |
 | `test_15_lcd` | The LCD and backlight as `board::init_lcd()` starts them: solid colours, a one-pixel border, the backlight dimming | Answer 7 questions about the screen |
-| `test_16_images` | Every image on the card through `display::show_image()` (the JPEG decoder) within the MCU's 500 ms, the timer, the voltage and an error code drawn over them, a missing image is `NOFILE` | Answer 4 questions about the screen |
+| `test_16_images` | Every image on the card through `display::show_image()` (the JPEG decoder) within the MCU's 500 ms, the timer, the voltage, and an error code drawn over them, a missing image is `NOFILE` | Answer 4 questions about the screen |
 | `test_17_rs485_uart` | The RS485 UART and transceiver with nothing on the bus: a quiet bus stays quiet, and 4,096 bytes go out at 115200 baud without the board hearing them (its auto-direction transceiver turns its receiver off while it sends) | |
 
 ## Tier 2 tests
@@ -77,7 +77,7 @@ python tests/host/run_bench.py --tier 1 --port COM7      # if it can't pick the 
 
 For each test, `run_bench.py` builds it, closes the console port while esptool flashes it through that port, then opens it again and resets the board (through the port's RTS line, as esptool does) so it sees the test from its first line. Then it starts the test, asks you its yes/no questions, and judges its measurements against `tests/host/limits.csv`. It writes:
 
-- `tests/host/results/<board MAC>_<date>-<time>.csv`: every result, measurement and check, with the board's MAC address and the git commit. They stay on this computer: `tests/host/results/` is in the repo's `.gitignore`.
+- `tests/host/results/<board MAC>_<date>-<time>.csv`: every result, measurement, and check, with the board's MAC address and the git commit. They stay on this computer: `tests/host/results/` is in the repo's `.gitignore`.
 - `tests/host/results/logs/`: each test's build output and raw serial log, with ESP-IDF's own log lines (gitignored).
 
 It exits 0 if everything passed, 1 if anything failed.
@@ -140,7 +140,7 @@ extern "C" void app_main(void) {
 | File | What it does |
 |---|---|
 | `platformio.ini` (`[env:real_hw]`) | The test build: the screens' settings, `-D SCREEN_ADDRESS=1`, Unity. `[env:native]` skips `lib/bench`, and the screens' own builds skip the tests. |
-| `lib/bench/` | Shared by every test: the start handshake, `METRIC`, `PROMPT`, `INFO` and `BENCH,FILE` lines, the board's MAC and reset reason, the host's part of a test. |
+| `lib/bench/` | Shared by every test: the start handshake, `METRIC`, `PROMPT`, `INFO`, and `BENCH,FILE` lines, the board's MAC and reset reason, the host's part of a test. |
 | `tests/host/run_bench.py` | Flashes and runs the tests, answers prompts, judges metrics, writes the results. Checks `test_11`'s files against `src/`, and runs `test_21`'s selftest through the USB-RS485 adapter. |
 | `tests/host/limits.csv` | Pass ranges for the metrics. |
 | `scripts/screen_test.py` | The main board's part over RS485, used by `test_21` (and on its own, see [../README.md](../README.md)). |

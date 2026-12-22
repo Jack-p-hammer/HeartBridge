@@ -15,7 +15,7 @@ The board is built with the **STM32G431VBT6** (JLC's stock). The MCU board's sch
 | CAN Standby | PD3 (85) | GPIO out | 23 | U8 STBY | low = normal, high = standby |
 | USART_TX | PD5 (87) | USART2_TX (AF7) | 33 | U7 THVD1439 D | RS485 to both screens (J15, J16 in parallel) |
 | USART_RX | PD6 (88) | USART2_RX (AF7) | 40 | U7 THVD1439 R | |
-| Screen_Data_Dir | PD4 (86) | USART2_RTS_DE (AF7), or GPIO | 26 | U7 DE and /RE (tied) | high = transmit. Hardware DE can drive it. R19 (10k) pulls it low, so U7 listens until the MCU drives the pin. R20 (10k pull-up) is DNP: with both fitted the line idled at 1.65 V |
+| Screen_Data_Dir | PD4 (86) | USART2_RTS_DE (AF7), or GPIO | 26 | U7 DE and /RE (tied) | high = transmit. Hardware DE can drive it. R20 (10k) pulls it high, so U7 drives the bus until the MCU drives the pin. R19 (10k pull-down) is DNP: with both fitted the line idled at 1.65 V |
 | I2C_SCL | PC8 (67) | I2C3_SCL (AF8) | 5 | U5, U6 LSM6DSV16X; J11 PMM port pin 3 (33 Ohm) | |
 | I2C_SDA | PC9 (68) | I2C3_SDA (AF8) | 3 | U5, U6 LSM6DSV16X; J11 PMM port pin 2 (33 Ohm) | U5 at 0x6B (SA0 high), U6 at 0x6A (SA0 low) |
 | Go_Button | PD8 (55) | GPIO in | 16 | J12 pin 3, 0.1 uF to GND | the "Next" button |
@@ -56,7 +56,7 @@ J2 power:
 ## Smart screens (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B)
 
 - RS485 uses a THVD1406 or MAX13487 transceiver. Both switch direction automatically, so the screen has no DE pin to drive.
-- **Termination: R27 is DNP** (not fitted), although the KiCad files show it fitted. It's 120 Ohm across A-B on the main board, and each screen board already has its own 120 Ohm terminator.
+- **Termination: R27 is DNP** (not fitted). It's 120 Ohm across A-B on the main board, and each screen board already has its own 120 Ohm terminator.
   - The MCU sits at the junction of the Y-split, so the two screens are the ends of the bus. The ends are the only places a terminator belongs.
   - With R27 fitted, the bus would have three 120 Ohm terminators, 40 Ohm in all. That's below the 54 Ohm the RS485 spec sizes drivers for, so U7 draws extra current and the signal swing between A and B shrinks.
   - At 115200 baud over short cables, reflections don't matter either way.

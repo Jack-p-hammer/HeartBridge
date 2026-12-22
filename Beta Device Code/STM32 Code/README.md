@@ -1,66 +1,197 @@
 # HeartBridge beta device: STM32 firmware
 
-This is the port of the Raspberry Pi code (`Raspberry Pi code/src`) to the main board's STM32G431VBT6. The MCU runs the state machine and the GPIO. It drives the moteus over CAN-FD and commands the two smart screens over RS485 (see [SCREEN_PROTOCOL.md](../SCREEN_PROTOCOL.md)).
+The firmware for the MCU board's STM32G431VBT6. It runs the device's state machine, drives the moteus motor controller over CAN-FD, commands the two smart screens over RS485, and watches the IMUs, buttons, and battery.
+
+It's a port of the Raspberry Pi prototype's Python code (`Raspberry Pi code/src`), so comments in the source sometimes refer to "the Pi".
+
+Related documents:
+
+- [Beta Device Code overview](../README.md): how the two firmware projects fit together, and the state machine
+- [PINOUT.md](PINOUT.md): every pin
+- [SCREEN_PROTOCOL.md](../SCREEN_PROTOCOL.md): the messages between the MCU and the screens
+- [Main board](../../hardware/pcb/main-board/README.md) and [MCU board](../../hardware/pcb/mcu-board/README.md): the hardware it runs on
+- [Real-hardware tests](tests/README_TESTING.md) and [unit tests](tests/native/README.md)
+
+> **The firmware is set up for the bench, not for serious testing.** The IMUs are off, and several constants are placeholders. See [Before real use](#before-real-use).
 
 ## Build, flash, console
 
-It's a PlatformIO project (Arduino framework, stm32duino core):
+It's a PlatformIO project (Arduino framework, stm32duino core). Run these from the folder this README is in:
 
 ```
 pio run                       # build
-pio run -t upload             # flash over the ST-LINK on the MCU board's DEBUG1 connector
+pio run -t upload             # flash over an ST-LINK on the MCU board's DEBUG1 connector
 pio device monitor            # console, over the ST-LINK's virtual COM port at 115200
-pio test -e native            # unit tests on this computer, on fake hardware, see tests/native/README.md
-python tests/host/run_bench.py --tier 0   # real-hardware tests over the ST-LINK, see tests/README_TESTING.md
+pio test -e native            # unit tests on this computer, on fake hardware
+python tests/host/run_bench.py --tier 0   # real-hardware tests, over the ST-LINK
 ```
 
-- **Console prints** replace the Pi's log files, since there's no SD card on the MCU. To turn every print off, set `-D DEBUG_PRINT=0` in `platformio.ini`.
-- **USB-C console:** to print over the MCU board's USB-C port instead of the ST-LINK, build and flash `-e mcu_usb_console`.
-- **Smart App Control:** where Windows blocks the toolchain's unsigned `objcopy.exe`, `scripts/use_elf_to_bin.py` builds the `.bin` in Python instead (`scripts/elf_to_bin.py`). The output is the same.
+- **Power:** the MCU board must be seated on a powered main board. Neither the ST-LINK nor USB-C powers it.
+- **Console:** the MCU has no SD card, so its only record is what it prints. To turn every print off, set `-D DEBUG_PRINT=0` in `platformio.ini`.
+- **USB-C console:** to print over the MCU board's USB-C port instead of the ST-LINK, build and flash `-e mcu_usb_console`
 
-## Layout
+Each PlatformIO environment is explained where it's defined, in `platformio.ini`.
 
-The modules match the Pi's. Each is a namespace of free functions with file-local state, and every function that can fail returns an `ErrorCode`.
+## Code structure
 
-| File | Pi equivalent | What it does |
+```mermaid
+flowchart TD
+    main["main.cpp<br/>state machine"] --> actuation["actuation<br/>zeroing, compressions, retraction"]
+    main --> sensing["sensing<br/>IMUs, chest contact, battery check"]
+    main --> hmi["HMI<br/>images, audio, buttons, lasers"]
+    actuation --> motor["motor<br/>moteus over CAN-FD"]
+    actuation --> sensing
+    sensing --> motor
+    sensing --> pmm["pmm<br/>power module and battery"]
+    hmi --> screens["screens<br/>RS485 link"]
+    main -. "per-tick services and init only" .-> motor
+    main -.-> pmm
+```
+
+| File | What it does |
+|---|---|
+| `src/main.cpp` | The state machine and the main loop |
+| `src/actuation.*` | What the end effector does: zeroing, compressions, pause, abort, retraction |
+| `src/sensing.*` | IMU tilt and shove checks, chest contact detection, battery check, and the I2C3 bus. Any other sensors added (hinge limit switches, etc.) will be handled here as well. |
+| `src/HMI.*` | The screens' images and prompts, the buttons and their LEDs, the lasers |
+| `src/motor.*` | The moteus: sends commands at 100 Hz and collects the replies |
+| `src/pmm.*` | The RRC PMM35 and its battery over SMBus: whether the device is on wall power, and the battery's charge, voltage, and current |
+| `src/screens.*` | The RS485 link: a command queue with replies, retries, and errors |
+| `src/Enums/` | `ErrorCode`, `CPRState`, and `ControlMode`, with names for the prints |
+| `src/pins.h` | Every pin |
+| `src/debug_print.h` | `LOG_DEBUG()` to `LOG_CRITICAL()` |
+| `src/system_clock.cpp` | 170 MHz from the 8 MHz crystal |
+| `boards/`, `scripts/` | The board definition, and build scripts |
+| `lib/bench/` | Shared by the real-hardware tests: console output, timing, crash reports |
+| `tests/` | Unit tests (`native/`) and real-hardware tests (`real_hw/`, run by `host/`) |
+
+Conventions:
+
+- **No classes.** Each module is a namespace of free functions, with its state and helpers private to its `.cpp` file.
+- **Every function that can fail returns an `ErrorCode`,** and every caller checks it.
+- **Three tiers.** `main` calls `actuation`, `sensing`, and `HMI`, which call `motor`, `screens`, and `pmm`. `main` skips a tier only to service or start a component.
+- **No threads or RTOS.** Drivers don't block. Each has an `update()` that the main loop calls often.
+
+## Main loop
+
+The state machine ticks every 50 ms (20 Hz). Between ticks, the loop keeps calling the drivers' `update()` functions, about every 100 us, so the moteus gets a command every 10 ms whatever the state is doing.
+
+Each tick:
+
+1. If the last tick ended in an error, switch to the state that error leads to.
+2. Check that the motor, the screens, and the PMM and battery are still answering.
+3. On a state change, turn both buttons off.
+4. Run the state's function. On the first error it stops, and the error goes to step 1.
+
+**Nothing in the loop may block for 100 ms.** The moteus stops the motor if it hears nothing for that long, and the motion then starts again from rest.
+
+## Errors
+
+- **Routing:** `ERROR_STATE_MAP` in `main.cpp` gives each error the state it leads to. A kneel failure goes to `KNEEL_FAILURE` and everything else to `ABORT`. An error missing from the map also aborts, so none can be lost.
+- **Errors are passed up unchanged.** A module returns a lower module's error as it is, so the abort screen can name the actual cause.
+- **Fatal errors** leave the loop: `ERROR_UNKNOWN_IMAGE` (a screen's SD card is missing an image) and `EXIT_UNKNOWN`. The MCU stops the state machine but keeps commanding the retract, with the red LED on.
+- **The abort screen** shows the error's name and the state it happened in. What each name means is in `src/Enums/error_codes.h`.
+
+## How each part works, and why
+
+### Motor and plunger
+
+- **One axis.** The plunger rides one long ball screw driven directly by the moteus's motor. It's assumed to be at the top of its travel at power-up. Positive distance is down, into the chest.
+- **Units:** `actuation` works in meters. `motor.cpp` converts to the moteus's units (revolutions).
+- **Limits:** plunger force is capped at 500 N, and at 50 N while searching for the chest. A target beyond either end of the ball screw is refused.
+- **CAN-FD:** frames go out at 1 Mbps without bit rate switching. The 5 Mbps data phase is still set up, so replies that use it can be read.
+
+### Zeroing
+
+The plunger descends at 2 cm/s until the motor current rises, which means it's found something.
+
+- **Current averaging:** In air, the current ripples by about 0.7 A, 14 times per motor revolution (measured by `test_27_air_descent`), so a single reading can't be compared with a threshold. The firmware takes a baseline over one whole revolution, then compares averages over two ripple cycles with it.
+- **Contact** is three averages in a row more than 0.8 A above the baseline.
+- **It fails** if the plunger reaches its travel limit (`ERROR_ZEROING_NO_CONTACT`) or takes too long (`ERROR_ZEROING_TIMEOUT`). The limit is the ball screw's travel minus compression travel, so there's always room for a full compression into the chest.
+
+### Compressions
+
+110 per minute, with 5.08 cm (2 in) of plunger travel. The American Heart Association recommends 100 to 120 per minute and a chest depth of 5 to 6 cm.
+
+- **The travel isn't the chest depth.** Padding and flex take up some of it, so the chest moves less. How much less this currently is hasn't been measured. Future design iterations will reduce the need to account for this.
+- **Waveform:** the firmware sends only the end point of each stroke, with speed and acceleration limits that make the plunger speed up, cruise, and slow down for a third of the stroke each. In the future, more should be done to ensure this is the best waveform to use.
+- **Pause** returns the plunger to where it found the chest. Abort, reset, and kneel failure retract it to the startup position.
+
+### Tilt and shove checks
+
+Rescuers kneel on the frame to hold it in place. If the frame moves under them, compressions could land in the wrong place. Two checks run on each of the two IMUs, and any one failing is a kneel failure:
+
+- **Tilt:** the frame has tilted more than 5 degrees since it was placed on the patient.
+- **Shove:** the frame is pushed along the floor at more than 2 m/s². The pull of gravity and the shaking from compressions are averaged out first.
+
+The IMUs level themselves to gravity at power-up, so **the device must stand vertical and still as it powers up**, or startup fails. The checks run during zeroing and compressions, and once on entering PAUSE. In the future, they will run continuously in every state downstream of ALIGNMENT.
+
+### Screens and audio
+
+- **Screen commands report back later.** A command is queued and its function returns at once. `HMI::check_screens()` reports any failure on a later tick.
+- **Buttons wait for the prompt.** A state turns its button on only after its audio prompt has played once. The exceptions are Pause during compressions, which must work immediately, and Next in WAIT, which has no prompt.
+- **Prompt lengths come from the screens,** which reply with each file's length, so changing an audio file needs no firmware change.
+
+### Power module and battery
+
+- **WAIT ends when the device leaves the wall.** It hangs in its wall storage like a fire extinguisher, and taking it out is the start signal. This will require a charging connection that disconnects cleanly, likely magnetic. The PMM's "on wall power" reading is debounced first.
+- **If the PMM or battery stops answering, the device aborts,** because they keep it powered.
+- **The battery's voltage is checked once, at startup:** below 25.2 V (3.6 V per cell) the device aborts. A battery that runs low later isn't detected. This will change in the future.
+- **Two PMM settings are written at startup:** the input current limit (4080 mA; 80% of a 24 V, 5 A wall brick) and a charging current cap. They're kept in the PMM's flash, so they're written only if existing flash differs.
+
+### I2C3
+
+The IMUs, PMM, and battery share this bus. Its settings are unusual, for these reasons:
+
+| Setting | Value | Why |
 |---|---|---|
-| `src/main.cpp` | `main.py` | The state machine, ticking at 20 Hz. Each pass of the loop also services the motor and screens. |
-| `src/actuation.*` | `actuation.py` | Zeroing, compressions, pause, abort, retraction. |
-| `src/sensing.*` | `sensing.py` | IMU tilt and shove checks (kneel failure), chest contact by motor current, battery check (the battery's voltage, through `pmm.*`), I2C3. |
-| `src/motor.*` | `moteus_thread.py` | The moteus over FDCAN1. The command loop is `motor::update()`, since there are no threads. |
-| `src/pmm.*` | | The RRC PMM35 battery module over SMBus: the "connected to wall" flag, and the battery's charge, voltage and current. |
-| `src/HMI.*` | `HMI.py` | Screens' images and audio, buttons, lasers. |
-| `src/screens.*` | (pygame) | The RS485 link to the screens: a command queue with replies, retries and errors. |
-| `src/Enums/` | `Enums/` | `ErrorCode`, `CPRState`, `ControlMode`, with names for the prints. |
-| `src/pins.h` | the `*_PIN` constants | Every pin, see [PINOUT.md](PINOUT.md). |
-| `src/debug_print.h` | `logging` | `LOG_DEBUG()` ... `LOG_CRITICAL()`. |
-| `src/system_clock.cpp` | | 170 MHz from the 8 MHz crystal, with FDCAN clocked from PCLK1. |
-| `tests/native/` | `tests/` | Unit tests: the port of the Pi's pytest suite, run on this computer against fake hardware with `pio test -e native` (needs a host GCC). See [tests/native/README.md](tests/native/README.md). |
-| `tests/real_hw/`, `tests/host/` | `PCB validation/` | Real-hardware tests, flashed and run over the ST-LINK by `tests/host/run_bench.py`, in tiers from the bare MCU board to the full system. See [tests/README_TESTING.md](tests/README_TESTING.md). |
-| `lib/bench/` | | Shared by the tests: console lines for `run_bench.py`, timing, the board's ID, and HardFault and `Error_Handler()` reports instead of endless loops. |
+| Speed | 50 kHz | The bus's pull-ups are too weak for 100 kHz. The stm32duino library can't be asked for less than 100 kHz, so `platformio.ini` sets the timing register directly (`I2C_TIMING_SM`) |
+| Wait per call | 30 ms, not 100 ms | A stuck bus blocks the main loop, and at 100 ms the moteus would stop. 30 ms is still longer than an SMBus device may hold the clock (25 ms) |
+| Startup order | PMM before IMUs | The PMM checks the battery's identity after power-up and needs a quiet bus while it does |
+
+With the IMUs on, a stuck bus can still block for longer, because reading them takes many calls. For the next iteration of the main board, the PMM will have its own SMBus port, and these issues can be avoided.
+
+## Before real use
+
+**Safety features that are switched off for the bench:**
+
+| Setting | Where | Now | Needed |
+|---|---|---|---|
+| `SKIP_IMUS` | `platformio.ini` | `1`: both IMUs off, so no tilt or shove checks | `0`. It's off because the IMUs' traffic disturbs the PMM's on I2C3, and because U6 has stopped answering |
+| `KNEEL_FAILURE_ENFORCED` | `sensing.cpp` | `false`: a kneel failure is only printed | `true` |
+
+**Placeholders and values to calibrate:**
+
+| Value | Where | What it needs |
+|---|---|---|
+| `COMPRESSION_DEPTH_CM` | `actuation.cpp` | A check on a manikin that the chest moves 5 to 6 cm at this compression depth |
+| `CONTACT_THRESHOLD_A` (0.8 A) | `sensing.h` | A test that contact at the 50 N cap will result in a large enough spike |
+| Tilt and shove limits | `sensing.cpp` | Refinement tests |
+| `LEVELING_*` limits | `sensing.cpp` | Tuning on the wall mount |
+| `MOTOR_WATCHDOG_MS` (100 ms) | `motor.h` | A check against the moteus's own configuration. It's assumed to be the default |
+
+**Not built yet:**
+
+- **Hinge switches:** `sensing::check_hinges()` always passes, because the switches aren't fitted.
+- **Kneel failure while paused:** the checks run only once, on entering PAUSE.
+- **Battery monitoring during use:** see [Power module and battery](#power-module-and-battery).
+
+**Not confirmed on hardware:**
+
+- CAN-FD replies that use bit rate switching.
+- The tests marked as failed or not run in [tests/README_TESTING.md](tests/README_TESTING.md).
+
+Most of these have a `TODO` or `PLACEHOLDER` comment in the source, next to a fuller explanation. To list them, run `git grep -n "TODO\|PLACEHOLDER" src`.
 
 ## Differences from the Pi code
 
-- **No steppers.** The plunger rides one long ball screw on the moteus. Zeroing is one moteus descent: the plunger starts at the top of the ball screw and descends until the motor current, averaged over its ripple, rises on chest contact (sensing.h's Chest Contact Detection), the travel limit (the ball screw's travel less one compression), or a timeout. `retract_plunger()` takes the place of `retract_carriage()`.
-- **Two IMUs** (LSM6DSV16X, U5 and U6), where the Pi had one BNO085. Each IMU runs the tilt and shove checks, and any check failing on either IMU is a kneel failure. Tilt uses the chip's game rotation vector (SFLP). Both sit on the main board turned the same way, so they share one set of device axes, leveled to gravity at power-up: the device must stand vertical and still as it powers up, or INIT_STARTUP fails (see Startup Leveling in `sensing.cpp`). For the bench, `platformio.ini`'s `SKIP_IMUS=1` turns both IMUs off: no leveling and no tilt or shove check (so no kneel failure), and I2C3 carries only the PMM's SMBus.
-- **The screens reply later.** A screen command is queued and the function returns. `HMI::check_screens()`, called every tick like `check_motor()`, reports a failed command on a later tick. A missing image (`ERROR_UNKNOWN_IMAGE`) is fatal, as on the Pi. Any other screen failure aborts.
-- **The PMM35 and battery abort too.** In INIT_STARTUP, `sensing::init_i2c3_bus()` starts I2C3, then `pmm::init()` runs before the IMUs are started (its wait for the PMM's battery authentication keeps the whole bus quiet). It fails if the PMM or the battery doesn't answer. Afterwards `pmm::get_last_error()`, checked every tick with `check_motor()` and `check_screens()`, reports `ERROR_PMM_NO_REPLY` or `ERROR_BATTERY_NO_REPLY` once one stops answering. Both abort. The Pi had no PMM.
-- **WAIT ends when the device comes off the wall supply**, not on a dual press. It hangs on the wall like a fire extinguisher, the PMM keeping the battery topped up. Once the PMM's debounced wall flag reads disconnected (`sensing::off_wall_power()`), it goes on to STARTUP, straight away if it's already off the wall (powered up on battery, or reset to WAIT in use). Leaving WAIT doesn't wait for audio: STARTUP's prompt cuts off whatever was playing. The dual press now only resets from PAUSE. Until then, Next shows or hides the battery voltage (`sensing::get_battery_voltage()`) on the black screen (`HMI::draw_voltage()`, the screens' `VLT`), redrawn only when the shown tenth of a volt changes. WAIT has no audio prompt, so Next works from the start, without waiting for whatever was last playing. Entering WAIT hides the voltage.
-- **Code tiers:** `main.cpp` calls the middle tier (`actuation`, `sensing`, `HMI`), which calls the component libraries (`motor`, `screens`, `pmm`). Main calls a component library directly only for per-tick servicing and checks, and initialization (`motor::update()`, `pmm::init()`, `pmm::update()`, `pmm::get_last_error()`).
-- **Battery check** (`sensing::battery_check()`): the battery's own Voltage() through the PMM (`sensing::get_battery_voltage()`), not the moteus's supply voltage. No recent reading -> `ERROR_BATTERY_NO_REPLY`.
-- **The DEVICE ERROR screen names the error** that caused the abort and the state it happened in. The names and what each means are in `src/Enums/error_codes.h`.
-- **Errors reach main as they are.** Modules pass a lower module's error on instead of collapsing it into their own code, and an error main has no route for aborts rather than being overwritten by the next tick's checks.
-- **Audio timing** comes from the prompt length each screen replies with.
-- **Fatal errors** halt rather than exit. The MCU keeps commanding the abort retract, with the red LED on. The green LED blinks while the loop runs.
-- **Dropped:** the IMU log, the deprecated streamed compressions and old waveform, `COMPRESSION_PREP`, the ToF and force sensor, and `reset_motor()` / `set_raw_target()` (used only by the demo).
+For anyone comparing the two:
 
-## Not done yet (TODOs in the code)
-
-- **IMU heading** (`sensing.cpp`, `IMU_NOMINAL_DEVICE_AXES`): `init_sensors()` levels the IMUs' device axes to gravity at power-up, so up is measured. Which way the board faces about the vertical can't be measured from gravity: device_x and device_z are placeholders, assuming the IMUs' +X (KiCad's -X) points toward end A. The shove check splits along-body from across-body with them. The leveling limits (`LEVELING_*`) need tuning on the wall mount.
-- **Kneel failure limits** are carried over from the BNO085. Check them with these IMUs.
-- **IMUs off** (`platformio.ini`, `SKIP_IMUS=1`): set for the bench while the IMUs' traffic gets in the PMM's way on I2C3 and U6 doesn't answer. Set it to 0 before the device is used on anyone.
-- **Ball screw constants** (`motor.h`) are still the Pi's placeholders. Set `BALL_SCREW_TRAVEL_M` for the long ball screw.
-- **Chest contact threshold** (`sensing.h`, `CONTACT_THRESHOLD_A`, 0.8 A): set above the free-running current recorded by `test_27_air_descent`. Check that the current on contact, up to the zeroing force cap (`actuation.cpp`'s `ZEROING_DESCENT_MAX_FORCE_N`), gets above the baseline by more than it. The baseline window and the average follow the motor's revolution, so they follow `BALL_SCREW_LEAD_M` too.
-- **Hinge limit switches:** `sensing::check_hinges()` is a placeholder that always passes. It's called when Next is pressed in UNFOLD_CUT_CLOTHES.
-- **RRC PMM35** (SMBus on J11): `src/pmm.*` runs from `main.cpp`. It watches the PMM and battery (aborting if either stops answering) and gives `sensing::battery_check()` the battery's voltage. The threshold (`BATTERY_THRESHOLD_V`, 25.2 V) is the moteus check's 3.6 V a cell, for the RRC3570's 7 cells (full is 29.4 V): calibrate it against the battery. The wall flag starts the device (WAIT). The charge isn't used yet. J11 is wired to the IMUs' I2C3, so `pmm::init()` takes sensing.cpp's bus (`sensing::get_i2c3_bus()`). sensing.cpp runs I2C3 at 50 kHz, within the PMM35's 10 to 100 kHz (Spec 3.5) and slow enough for the pull-ups (the main board's 22k R16 and R22, with the PMM35's own 10k): the PMM35 and battery sit on the bus whenever J11 is plugged in. The core's Wire can't run below 100 kHz by itself, so `platformio.ini`'s `I2C_TIMING_SM` sets the timing. Wire blocks the main loop while the bus hangs, and past the moteus's 0.1 s watchdog the motor stops and starts over from rest (which once read as chest contact), so `platformio.ini`'s `[i2c3]` cuts each Wire call's wait from 100 ms to 30 ms (`I2C_TIMEOUT_TICK`, checked in `sensing.cpp`). With the IMUs on, a hang during `read_sensors()` still blocks for that long per IMU call, and the IMU library makes many.
-- **CAN-FD:** frames go out without bit rate switching, at 1 Mbps. The data phase is set up for 5 Mbps, so replies with BRS are read too. This is untested on the hardware.
+- **No steppers.** One ball screw does the zeroing and the compressions. `retract_plunger()` replaces `retract_carriage()`.
+- **Two IMUs** (LSM6DSV16X) instead of one BNO085.
+- **WAIT ends on leaving the wall supply** instead of both buttons being pressed together. Pressing both now only resets the device, from PAUSE. In WAIT, Next shows or hides the battery voltage.
+- **The PMM and battery are new.** The battery check reads the battery's own voltage through the PMM, not the moteus's supply voltage.
+- **Screen errors arrive on a later tick,** because the screens are separate devices.
+- **Fatal errors halt** the MCU instead of ending the program.
+- **Console prints replace log files.**
+- **Dropped:** the IMU log, streamed compressions and the old waveform, `COMPRESSION_PREP`, the time-of-flight and force sensors, and `reset_motor()` and `set_raw_target()`, which only the demo used.

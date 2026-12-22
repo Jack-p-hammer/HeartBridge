@@ -118,7 +118,7 @@ The firmware is currently set up for the bench. These settings and placeholders 
   | IMU heading axes | `sensing.cpp` | Checking against how the board is mounted |
   | Hinge limit switches, `sensing::check_hinges()` | `sensing.cpp` | The switches, once they're fitted |
 
-The full list is in the STM32 README, under [Before use on anyone](Beta%20Device%20Code/STM32%20Code/README.md#before-use-on-anyone). Some hardware tests haven't run yet, and some failed on their last run. Each project's testing README lists the status of each tier.
+The full list is in the STM32 README, under [Before real use](Beta%20Device%20Code/STM32%20Code/README.md#before-real-use). Each project's testing README lists the status of each tier.
 
 ## Hardware notes
 

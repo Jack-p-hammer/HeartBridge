@@ -77,7 +77,7 @@ All three are fitted on the assembled boards, as KiCad shows.
 | D3 | SMCJ28CA (bidirectional) | The switched supply to the main board and the moteus |
 
 - **Their 28 V standoff voltage is below the battery's 29.4 V full charge.** They start to conduct at 31.1 V or more, so a full battery doesn't make them clamp, but it leaves less than 2 V of margin and is outside the range they're meant to idle in. The main board's TVS diodes are the same types, and were [removed for this reason](../main-board/README.md#assembled-boards-vs-these-files). A replacement would need a standoff voltage above 29.4 V. This will be fixed when this board gets its next revision.
-- **D2 is also the reverse polarity protection.** If the input is connected backwards, D2 conducts and F1 should blow. If D2 is ever removed, the board has no protection against that. However, nothing on the battery voltage line **of the contactor board specifically** requires this. Downstream boards have their own protection.
+- **D2 is also the reverse polarity protection.** If the input is connected backwards, D2 conducts and F1 should blow. **Don't remove D2 without replacing it.** The main board has its own reverse polarity protection, but the moteus doesn't: [mjbots says](https://mjbots.github.io/moteus/guides/electrical-setup) its power input has none, and that reversing it can cause permanent damage.
 
 ### Layout
 

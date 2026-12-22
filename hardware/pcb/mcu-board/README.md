@@ -7,7 +7,7 @@ The MCU board carries the beta device's microcontroller, an STM32G431VBT6, with 
 | Size | 89.4 x 41.8 mm, 1.6 mm thick |
 | Layers | 4: signals and ground pour, ground, 3.3 V, signals and ground pour |
 | Design tool | KiCad 10. Open `CPR Machine MCU Board.kicad_pro` |
-| Assembly | JLCPCB, except J2 and J3 (see [Making more boards](#making-more-boards)) |
+| Assembly | JLCPCB, except J2 and J3, which aren't in its BoM and are fitted separately |
 
 > **The board needs the main board for power.** Neither its USB-C port nor an ST-LINK powers it.
 
@@ -68,6 +68,7 @@ J2 carries more spares: PA2, PA8, PA15, PB7, PB10, PB11, PC0, and PC10 reach the
 ### Microcontroller (MCU0)
 
 - **Peripherals the design uses:** FDCAN for the moteus (CAN-FD), a USART with hardware driver enable for RS485, I2C for the IMUs and PMM, a timer channel for the lasers, and USB.
+- **STM32G431 instead of STM32G441.** The schematic, PCB, and exported BoM name the STM32G441VBT6. JLCPCB had none in stock, so the boards are built with the STM32G431VBT6. It's pin-compatible, and only lacks the AES encryption block, which the firmware doesn't use. All future boards will use the G431.
 - **`VBAT` is tied to 3.3 V,** so there's no battery-backed clock or memory.
 
 ### Power

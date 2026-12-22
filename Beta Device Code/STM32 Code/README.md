@@ -181,7 +181,7 @@ With the IMUs on, a stuck bus can still block for longer, because reading them t
 - CAN-FD replies that use bit rate switching.
 - The tests marked as failed or not run in [tests/README_TESTING.md](tests/README_TESTING.md).
 
-Most of these have a `TODO` or `PLACEHOLDER` comment in the source, next to a fuller explanation. To list them, run `git grep -n "TODO\|PLACEHOLDER" src`.
+Most of these have a `TODO` or `PLACEHOLDER` comment in the source, next to a fuller explanation. To list them, run `git grep --no-index -n "TODO\|PLACEHOLDER" src`.
 
 ## Differences from the Pi code
 

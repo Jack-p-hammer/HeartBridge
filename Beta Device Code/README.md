@@ -65,7 +65,7 @@ Any state can also go to `ABORT`, which the diagram leaves out. Note that, curre
 | `RESET_DEVICE` | The plunger retracts and the CPR timer clears (User testing convenience) |
 | `ABORT` | Unrecoverable error detected in any other state. The plunger retracts, the red LED lights, and the screens name the error (Prototyping convenience). Only a power cycle leaves it |
 
-With the current bench settings the IMUs are off, so `KNEEL_FAILURE` can't happen. This is a result of the current main board version, and will be fixed in the future (See [main board README](hardware/pcb/main-board/README.md)).
+With the current bench settings the IMUs are off, so `KNEEL_FAILURE` can't happen. This is a result of the current main board version, and will be fixed in the future (See [main board README](../hardware/pcb/main-board/README.md)).
 
 ## Design decisions
 

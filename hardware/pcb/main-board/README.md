@@ -1,6 +1,6 @@
 # Main board
 
-The main board is the beta device's carrier board. It takes battery power, makes 5 V and 3.3 V, and connects the [MCU board](../mcu-board/README.md) to everything else: the moteus motor controller, the two smart screens, the battery's power module, the IMUs, the buttons, and the lasers. It has no processor of its own. The MCU board plugs into it and runs the firmware in [`Beta Device Code\STM32 Code`](../../../Beta%20Device%20Code/STM32%20Code/README.md).
+The main board is the beta device's carrier board. It takes battery power, makes 5 V and 3.3 V, and connects the [MCU board](../mcu-board/README.md) to everything else: the moteus motor controller, the two smart screens, the battery's power module, the IMUs, the buttons, and the lasers. It has no processor of its own. The MCU board plugs into it and runs the firmware in [`Beta Device Code/STM32 Code`](../../../Beta%20Device%20Code/STM32%20Code/README.md).
 
 | | |
 |---|---|
@@ -127,7 +127,7 @@ The MCU pin behind each signal is in [`PINOUT.md`](../../../Beta%20Device%20Code
 
 U8 (ATA6563) has a separate logic supply pin, so its bus side runs from 5 V while its MCU side runs at 3.3 V. The bus end is terminated with two 60.4 Ω resistors in series (R28, R32) and 4.7 nF from their midpoint to ground (C19). This split termination gives the usual 120 Ω and also filters common-mode noise, such as a motor drive makes. C20 and C21 (47 pF) and the MMBZ27 diodes (D10, D11) protect and filter each line.
 
-This entire CAN-FDcircuit is pulled from the [MIKROE MCP2518FD Click board](https://www.mikroe.com/mcp2518fd-click), which has been pre-tested with the Arduino library version of the moteus control library.
+This entire CAN-FD circuit is pulled from the [MIKROE MCP2518FD Click board](https://www.mikroe.com/mcp2518fd-click), which has been pre-tested with the Arduino library version of the moteus control library.
 
 The MCU holds `CAN Standby` low for normal operation.
 
@@ -211,16 +211,12 @@ Without D1 and D2, the battery input has no transient clamp. A replacement would
 | `Raspi.kicad_sch` | The MCU connector (J2) and its pin map |
 | `encoder.kicad_sch` | Old encoder inputs, nothing fitted |
 | `CPR Machine Schematic.kicad_dru` | Custom design rules, following JLCPCB's recommendations |
-| `CPR Machine Schematic.csv` | BoM exported from the schematic |
 | `production/CPR_Machine_V4*` | V4 gerbers (made 2026-11-25), and the BoM and placement files exported with them |
 | `production/CPR_Machine_JLC_BOM.csv` | LCSC part numbers and sourcing notes |
-| `production/CPR_Machine_V3*`, `production/backups/` | The previous revision |
 
 What to ignore:
 
 - **Which parts `production/` lists as fitted.** Those files were used to order bare boards only. The schematic says which parts to fit, apart from R16 and R22 (above).
 - **"Raspi" in names** is historical. This board used to connect to a Raspberry Pi.
-- **Sheets not in the design:** `HMI.kicad_sch`, `HMI_No_Raspi.kicad_sch`, `HMI_Teensy.kicad_sch`, `Microcontroller.kicad_sch`, and `MotorControl.kicad_sch` are left from earlier versions. The top sheet doesn't use them.
 - **Circuits drawn but not on the board:** the stepper drivers (200-series references), the encoder inputs (300-series), and the Raspberry Pi backdrive protection (Q501, Q502, and the parts around them) are excluded from the board and BoM. The device no longer has steppers.
-- **`CPR Machine Schematic.pdf` and `.zip`** hold files from March 2026, long before V4. Plot a new PDF from KiCad instead.
 

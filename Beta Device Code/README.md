@@ -53,7 +53,7 @@ Any state can also go to `ABORT`, which the diagram leaves out. Note that, curre
 | State | What happens |
 |---|---|
 | `INIT_STARTUP` | Initializes the motor, screens, power module, and sensors, in that order. Then, checks the battery. The device must be vertical and still when the IMUs are initialized (i.e. in wall storage) |
-| `WAIT` | The device hangs on its charger with black screens. Next shows or hides the battery voltage (user testing convenience). In use, this will be be machine state for months or years straight, and thus will periodically run self-evaluations. |
+| `WAIT` | The device hangs on its charger with black screens. Next shows or hides the battery voltage (user testing convenience). In use, this will be the machine's state for months or years straight, and thus will periodically run self-evaluations. |
 | `STARTUP` | Plays the opening instructions |
 | `UNFOLD_CUT_CLOTHES` | Shows how to unfold the frame |
 | `ALIGNMENT` | Lasers enabled, plays instructions for aligning device to chest |

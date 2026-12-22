@@ -20772,7 +20772,7 @@
 				)
 			)
 		)
-		(property "Value" "+22.2V"
+		(property "Value" "+BATT"
 			(at 222.758 39.624 0)
 			(show_name no)
 			(do_not_autoplace no)

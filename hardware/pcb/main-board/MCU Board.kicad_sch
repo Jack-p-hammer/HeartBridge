@@ -16048,7 +16048,7 @@
 				)
 			)
 		)
-		(property "Value" "STM32G441VBT6"
+		(property "Value" "STM32G431VBT6"
 			(at 222.504 165.862 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -16070,7 +16070,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.st.com/resource/en/datasheet/stm32g441cb.pdf"
+		(property "Datasheet" "https://www.st.com/resource/en/datasheet/stm32g431vb.pdf"
 			(at 167.64 34.29 0)
 			(hide yes)
 			(show_name no)
@@ -16093,7 +16093,7 @@
 				)
 			)
 		)
-		(property "DigiKey Part Number" "497-STM32G441VBT6-ND"
+		(property "DigiKey Part Number" "497-19472-ND"
 			(at 167.64 34.29 0)
 			(hide yes)
 			(show_name no)
@@ -16104,7 +16104,7 @@
 				)
 			)
 		)
-		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stmicroelectronics/STM32G441VBT6/10326715"
+		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stmicroelectronics/STM32G431VBT6/10231566"
 			(at 167.64 34.29 0)
 			(hide yes)
 			(show_name no)

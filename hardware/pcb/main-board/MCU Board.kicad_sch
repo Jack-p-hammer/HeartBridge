@@ -8606,14 +8606,6 @@
 		(uuid "5ccc7ad8-61ad-4246-bc48-787c92df4c24")
 	)
 	(no_connect
-		(at 238.76 87.63)
-		(uuid "609977a7-d2d1-46c1-aa43-9a3ffdfb2331")
-	)
-	(no_connect
-		(at 238.76 57.15)
-		(uuid "63f9b481-e1f4-45be-bf8e-91d3b667cfdd")
-	)
-	(no_connect
 		(at 25.4 93.98)
 		(uuid "67b3d9e9-d041-4d72-9225-4b8a2a315458")
 	)
@@ -8644,10 +8636,6 @@
 	(no_connect
 		(at 35.56 44.45)
 		(uuid "a27cb863-de36-49cc-99b4-bd6850c9efb2")
-	)
-	(no_connect
-		(at 238.76 90.17)
-		(uuid "a2f838ed-98f4-419e-8664-639133adf985")
 	)
 	(no_connect
 		(at 167.64 118.11)
@@ -8690,14 +8678,6 @@
 		(uuid "d7365579-3672-4027-a91a-993e9d27dacc")
 	)
 	(no_connect
-		(at 238.76 49.53)
-		(uuid "da2b57cd-5567-42f4-93cc-ce8895f63469")
-	)
-	(no_connect
-		(at 238.76 82.55)
-		(uuid "e19f55a3-799b-453d-b55b-5e0f3ea0dca1")
-	)
-	(no_connect
 		(at 167.64 80.01)
 		(uuid "e91fbb54-9651-4239-9fff-b46332f5c2d1")
 	)
@@ -8708,6 +8688,56 @@
 	(no_connect
 		(at 238.76 54.61)
 		(uuid "fa6a21e4-2ee7-4fb2-a9ab-d4147611268e")
+	)
+	(wire
+		(pts
+			(xy 238.76 87.63) (xy 243.84 87.63)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "4195def8-e0a2-4d51-b0a7-2b63186f3acb")
+	)
+	(wire
+		(pts
+			(xy 238.76 82.55) (xy 243.84 82.55)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f550ce0b-e8f3-4f49-80ea-8690789d3400")
+	)
+	(wire
+		(pts
+			(xy 238.76 57.15) (xy 243.84 57.15)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "c9ab23c3-795e-454f-b58c-36d4b747155d")
+	)
+	(wire
+		(pts
+			(xy 238.76 90.17) (xy 243.84 90.17)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dc8e7473-a5a5-4fc4-9a6c-1a19ccc67571")
+	)
+	(wire
+		(pts
+			(xy 238.76 49.53) (xy 243.84 49.53)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "7ef5e35f-2ded-4fab-b129-83e84e65a6f4")
 	)
 	(wire
 		(pts
@@ -11392,7 +11422,7 @@
 	)
 	(hierarchical_label "CS2"
 		(shape output)
-		(at 288.29 107.95 0)
+		(at 243.84 49.53 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -11403,7 +11433,7 @@
 	)
 	(hierarchical_label "CS1"
 		(shape output)
-		(at 288.29 105.41 0)
+		(at 243.84 90.17 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -11469,7 +11499,7 @@
 	)
 	(hierarchical_label "MOSI"
 		(shape output)
-		(at 288.29 100.33 0)
+		(at 243.84 82.55 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -11546,7 +11576,7 @@
 	)
 	(hierarchical_label "MISO"
 		(shape input)
-		(at 288.29 102.87 0)
+		(at 243.84 57.15 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -11689,7 +11719,7 @@
 	)
 	(hierarchical_label "SCK"
 		(shape output)
-		(at 288.29 97.79 0)
+		(at 243.84 87.63 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -11905,28 +11935,6 @@
 				)
 			)
 		)
-		(property "DigiKey Part Number" "541-10.0KHCT-ND"
-			(at 281.94 59.69 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/vishay-dale/CRCW060310K0FKEA/1174782"
-			(at 281.94 59.69 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
 		(property "Cable" ""
 			(at 281.94 59.69 90)
 			(hide yes)
@@ -12021,7 +12029,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "077c6bb0-7dc2-4e75-a8e6-b466eb1891ef")
-		(property "Reference" "#PWR035"
+		(property "Reference" "#PWR0401"
 			(at 128.27 144.78 0)
 			(hide yes)
 			(show_name no)
@@ -12088,7 +12096,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR035")
+					(reference "#PWR0401")
 					(unit 1)
 				)
 			)
@@ -12106,7 +12114,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "089d8a9f-71a0-4be2-b4ea-49017a8c7d60")
-		(property "Reference" "#PWR030"
+		(property "Reference" "#PWR0402"
 			(at 24.13 125.73 0)
 			(hide yes)
 			(show_name no)
@@ -12173,7 +12181,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR030")
+					(reference "#PWR0402")
 					(unit 1)
 				)
 			)
@@ -12452,7 +12460,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "0a361618-62e2-4586-8184-a373bf4ba4ea")
-		(property "Reference" "#PWR017"
+		(property "Reference" "#PWR0403"
 			(at 158.75 120.65 0)
 			(hide yes)
 			(show_name no)
@@ -12520,7 +12528,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR017")
+					(reference "#PWR0403")
 					(unit 1)
 				)
 			)
@@ -12886,7 +12894,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "0e34873d-2a22-4702-8a5f-bc998d716cc3")
-		(property "Reference" "#PWR09"
+		(property "Reference" "#PWR0404"
 			(at 115.57 87.63 0)
 			(hide yes)
 			(show_name no)
@@ -12953,7 +12961,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR09")
+					(reference "#PWR0404")
 					(unit 1)
 				)
 			)
@@ -12971,7 +12979,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "1254cda2-05e2-4b6c-9c31-e5f0aa0c0756")
-		(property "Reference" "#PWR051"
+		(property "Reference" "#PWR0405"
 			(at 29.21 189.23 0)
 			(hide yes)
 			(show_name no)
@@ -13038,7 +13046,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR051")
+					(reference "#PWR0405")
 					(unit 1)
 				)
 			)
@@ -13588,7 +13596,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "1ded0562-80c7-43f0-bd0e-3357ad407962")
-		(property "Reference" "#PWR08"
+		(property "Reference" "#PWR0406"
 			(at 142.24 85.09 0)
 			(hide yes)
 			(show_name no)
@@ -13655,7 +13663,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR08")
+					(reference "#PWR0406")
 					(unit 1)
 				)
 			)
@@ -13752,7 +13760,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "2ace3f5b-ff8c-4708-a269-783d99dfbb2f")
-		(property "Reference" "#PWR03"
+		(property "Reference" "#PWR0407"
 			(at 252.73 36.83 0)
 			(hide yes)
 			(show_name no)
@@ -13820,7 +13828,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR03")
+					(reference "#PWR0407")
 					(unit 1)
 				)
 			)
@@ -13838,7 +13846,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "30a6c37b-c82a-4425-bf27-e5b4ea629497")
-		(property "Reference" "#PWR034"
+		(property "Reference" "#PWR0408"
 			(at 62.23 132.08 0)
 			(hide yes)
 			(show_name no)
@@ -13905,7 +13913,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR034")
+					(reference "#PWR0408")
 					(unit 1)
 				)
 			)
@@ -14371,7 +14379,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "37f72fa8-9064-45b2-9355-cefb2a322687")
-		(property "Reference" "#PWR050"
+		(property "Reference" "#PWR0409"
 			(at 41.91 165.1 0)
 			(hide yes)
 			(show_name no)
@@ -14437,7 +14445,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR050")
+					(reference "#PWR0409")
 					(unit 1)
 				)
 			)
@@ -14456,7 +14464,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "3bdd291f-c416-4f07-9546-7ae319d0a0c5")
-		(property "Reference" "#PWR06"
+		(property "Reference" "#PWR0410"
 			(at 48.26 62.23 0)
 			(hide yes)
 			(show_name no)
@@ -14523,7 +14531,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR06")
+					(reference "#PWR0410")
 					(unit 1)
 				)
 			)
@@ -14892,7 +14900,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "3fcffa63-7c4b-44c4-a079-ac234afd9cbf")
-		(property "Reference" "#PWR036"
+		(property "Reference" "#PWR0411"
 			(at 133.35 209.55 0)
 			(hide yes)
 			(show_name no)
@@ -14959,7 +14967,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR036")
+					(reference "#PWR0411")
 					(unit 1)
 				)
 			)
@@ -14977,7 +14985,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "43856766-13a7-4a9a-8f18-7754c49f22f3")
-		(property "Reference" "#PWR039"
+		(property "Reference" "#PWR0412"
 			(at 195.58 209.55 0)
 			(hide yes)
 			(show_name no)
@@ -15044,7 +15052,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR039")
+					(reference "#PWR0412")
 					(unit 1)
 				)
 			)
@@ -15061,7 +15069,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "47a3f4e5-a9c3-4528-9754-21920649fc7e")
-		(property "Reference" "#PWR022"
+		(property "Reference" "#PWR0413"
 			(at 142.24 128.27 0)
 			(hide yes)
 			(show_name no)
@@ -15127,7 +15135,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR022")
+					(reference "#PWR0413")
 					(unit 1)
 				)
 			)
@@ -15145,7 +15153,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "4a604620-18e1-428d-976e-354b2a56e979")
-		(property "Reference" "#PWR020"
+		(property "Reference" "#PWR0414"
 			(at 250.19 128.27 0)
 			(hide yes)
 			(show_name no)
@@ -15213,7 +15221,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR020")
+					(reference "#PWR0414")
 					(unit 1)
 				)
 			)
@@ -15409,7 +15417,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "4bc2e383-56d7-4d39-aa5f-1fa6cdc4e9c6")
-		(property "Reference" "#PWR024"
+		(property "Reference" "#PWR0415"
 			(at 99.06 144.78 0)
 			(hide yes)
 			(show_name no)
@@ -15476,7 +15484,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR024")
+					(reference "#PWR0415")
 					(unit 1)
 				)
 			)
@@ -16438,7 +16446,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "6dbf7cc7-a8f2-4db9-9b9a-e162b1c6584b")
-		(property "Reference" "#PWR05"
+		(property "Reference" "#PWR0416"
 			(at 298.45 53.34 0)
 			(hide yes)
 			(show_name no)
@@ -16505,7 +16513,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR05")
+					(reference "#PWR0416")
 					(unit 1)
 				)
 			)
@@ -17220,7 +17228,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "8190417a-38c0-4f02-92d4-1ee80b963d76")
-		(property "Reference" "#PWR018"
+		(property "Reference" "#PWR0417"
 			(at 92.71 125.73 0)
 			(hide yes)
 			(show_name no)
@@ -17287,7 +17295,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR018")
+					(reference "#PWR0417")
 					(unit 1)
 				)
 			)
@@ -17621,17 +17629,6 @@
 				)
 			)
 		)
-		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/vishay-dale/CRCW060310K0FKEA/1174782"
-			(at 143.51 232.41 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
 		(property "Cable" ""
 			(at 143.51 232.41 0)
 			(hide yes)
@@ -17900,7 +17897,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "892012c2-4f0a-4735-b332-c6fc5ed8bfc9")
-		(property "Reference" "#PWR042"
+		(property "Reference" "#PWR0418"
 			(at 77.47 127 0)
 			(hide yes)
 			(show_name no)
@@ -17967,7 +17964,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR042")
+					(reference "#PWR0418")
 					(unit 1)
 				)
 			)
@@ -19110,7 +19107,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "9d5eeea9-d0d8-416c-a275-495af88bc466")
-		(property "Reference" "#PWR048"
+		(property "Reference" "#PWR0419"
 			(at 68.58 88.9 0)
 			(hide yes)
 			(show_name no)
@@ -19177,7 +19174,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR048")
+					(reference "#PWR0419")
 					(unit 1)
 				)
 			)
@@ -20165,7 +20162,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "bc19cc4c-a789-4bff-a86b-fe04475ef44e")
-		(property "Reference" "#PWR016"
+		(property "Reference" "#PWR0420"
 			(at 127 125.73 0)
 			(hide yes)
 			(show_name no)
@@ -20232,7 +20229,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR016")
+					(reference "#PWR0420")
 					(unit 1)
 				)
 			)
@@ -20250,7 +20247,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "bd1bb604-9487-4ec0-ba42-cc2ac26df47a")
-		(property "Reference" "#PWR037"
+		(property "Reference" "#PWR0421"
 			(at 123.19 209.55 0)
 			(hide yes)
 			(show_name no)
@@ -20317,7 +20314,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR037")
+					(reference "#PWR0421")
 					(unit 1)
 				)
 			)
@@ -20336,7 +20333,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "bd842a8e-45b6-41ba-954d-7ec9472b4716")
-		(property "Reference" "#PWR04"
+		(property "Reference" "#PWR0422"
 			(at 339.09 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -20403,7 +20400,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR04")
+					(reference "#PWR0422")
 					(unit 1)
 				)
 			)
@@ -20420,7 +20417,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "be7610ff-53af-407f-b86d-48067b75e8cd")
-		(property "Reference" "#PWR038"
+		(property "Reference" "#PWR0423"
 			(at 198.12 189.23 0)
 			(hide yes)
 			(show_name no)
@@ -20487,7 +20484,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR038")
+					(reference "#PWR0423")
 					(unit 1)
 				)
 			)
@@ -20505,7 +20502,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "bef3877d-b0fd-40ee-b959-d911a2b5ea2d")
-		(property "Reference" "#PWR047"
+		(property "Reference" "#PWR0424"
 			(at 68.58 86.36 0)
 			(hide yes)
 			(show_name no)
@@ -20572,7 +20569,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR047")
+					(reference "#PWR0424")
 					(unit 1)
 				)
 			)
@@ -20950,7 +20947,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "c28ce5a2-6a5f-4979-b381-5bb705e19ab3")
-		(property "Reference" "#PWR045"
+		(property "Reference" "#PWR0425"
 			(at 245.11 207.01 0)
 			(hide yes)
 			(show_name no)
@@ -21017,7 +21014,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR045")
+					(reference "#PWR0425")
 					(unit 1)
 				)
 			)
@@ -21271,7 +21268,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "cac0a980-4107-493e-9f49-e3392ef3d74d")
-		(property "Reference" "#PWR052"
+		(property "Reference" "#PWR0426"
 			(at 41.91 189.23 0)
 			(hide yes)
 			(show_name no)
@@ -21338,7 +21335,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR052")
+					(reference "#PWR0426")
 					(unit 1)
 				)
 			)
@@ -21356,7 +21353,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "cca57be8-1a25-41e1-af0f-96de8fd4cbdb")
-		(property "Reference" "#PWR046"
+		(property "Reference" "#PWR0427"
 			(at 267.97 207.01 0)
 			(hide yes)
 			(show_name no)
@@ -21423,7 +21420,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR046")
+					(reference "#PWR0427")
 					(unit 1)
 				)
 			)
@@ -21450,7 +21447,7 @@
 				)
 			)
 		)
-		(property "Value" "LDK130M33RY"
+		(property "Value" "LDK130M33R"
 			(at 169.926 203.708 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -21485,28 +21482,6 @@
 			)
 		)
 		(property "Description" ""
-			(at 134.62 191.77 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "DigiKey Part Number" "497-17800-1-ND"
-			(at 134.62 191.77 0)
-			(hide yes)
-			(show_name no)
-			(do_not_autoplace no)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-			)
-		)
-		(property "DigiKey URL" "https://www.digikey.com/en/products/detail/stmicroelectronics/LDK130M33RY/8257596"
 			(at 134.62 191.77 0)
 			(hide yes)
 			(show_name no)
@@ -21625,7 +21600,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "d2c28693-f997-40ad-888c-1e716bf5f5a0")
-		(property "Reference" "#PWR031"
+		(property "Reference" "#PWR0428"
 			(at 30.48 125.73 0)
 			(hide yes)
 			(show_name no)
@@ -21692,7 +21667,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR031")
+					(reference "#PWR0428")
 					(unit 1)
 				)
 			)
@@ -22137,7 +22112,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "d73a2be7-41ca-4dcb-abc5-21901fe070a3")
-		(property "Reference" "#PWR049"
+		(property "Reference" "#PWR0429"
 			(at 29.21 165.1 0)
 			(hide yes)
 			(show_name no)
@@ -22203,7 +22178,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR049")
+					(reference "#PWR0429")
 					(unit 1)
 				)
 			)
@@ -22574,7 +22549,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "dbfafa6c-8cb8-4b81-a6a4-da1d4b100988")
-		(property "Reference" "#PWR027"
+		(property "Reference" "#PWR0430"
 			(at 158.75 153.67 0)
 			(hide yes)
 			(show_name no)
@@ -22642,7 +22617,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR027")
+					(reference "#PWR0430")
 					(unit 1)
 				)
 			)
@@ -22834,7 +22809,7 @@
 		(in_pos_files yes)
 		(dnp no)
 		(uuid "e08061d1-2bea-4135-87b6-24e9c4786a09")
-		(property "Reference" "#PWR043"
+		(property "Reference" "#PWR0431"
 			(at 222.25 187.96 0)
 			(hide yes)
 			(show_name no)
@@ -22901,7 +22876,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR043")
+					(reference "#PWR0431")
 					(unit 1)
 				)
 			)
@@ -23485,7 +23460,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "e44161b3-dd36-447f-86d5-bc7280c24131")
-		(property "Reference" "#PWR013"
+		(property "Reference" "#PWR0432"
 			(at 250.19 100.33 0)
 			(hide yes)
 			(show_name no)
@@ -23553,7 +23528,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR013")
+					(reference "#PWR0432")
 					(unit 1)
 				)
 			)
@@ -23571,7 +23546,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "e56b6f98-c6d3-4410-8aa1-4429ad9c449d")
-		(property "Reference" "#PWR044"
+		(property "Reference" "#PWR0433"
 			(at 222.25 207.01 0)
 			(hide yes)
 			(show_name no)
@@ -23638,7 +23613,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR044")
+					(reference "#PWR0433")
 					(unit 1)
 				)
 			)
@@ -24204,7 +24179,7 @@
 		(dnp no)
 		(fields_autoplaced yes)
 		(uuid "f08892cd-a184-44d7-8a3c-d9be87bce416")
-		(property "Reference" "#PWR014"
+		(property "Reference" "#PWR0434"
 			(at 142.24 110.49 0)
 			(hide yes)
 			(show_name no)
@@ -24270,7 +24245,7 @@
 			)
 			(project "CPR Machine Schematic"
 				(path "/8991fc77-975f-4978-a089-6b2a5e33f59b/1f730503-b8c2-448d-bae5-7a585589e4d3"
-					(reference "#PWR014")
+					(reference "#PWR0434")
 					(unit 1)
 				)
 			)
